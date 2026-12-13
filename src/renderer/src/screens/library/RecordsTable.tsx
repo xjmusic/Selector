@@ -228,6 +228,13 @@ const RecordRow = memo(function RecordRow({ record, actions, selected, onToggle,
         </span>
       )
     }
+    if (status === 'prepared' && record.prep.quick) {
+      return (
+        <span className="pill pill-dot pill-prepared" title="Prepared from its suggestions without being heard. It plays; open it in Prepare to check it by ear and confirm." data-testid="record-quick">
+          Prepared · not heard
+        </span>
+      )
+    }
     return <StatusPill status={status} />
   }
 

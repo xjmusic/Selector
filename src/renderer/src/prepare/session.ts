@@ -38,10 +38,12 @@ export interface PrepareSession {
   /** What the confirmation is doing right now, for the progress line. */
   confirmStage: string | null
   /**
-   * The human has dealt with the grid of the open record in this sitting (see prepareSteps.ts). Not stored
-   * with the record: it is about this visit, and a chosen Prime Drop stands in for it afterwards.
+   * The human has listened to the grid of the open record (or said it sounds right) since it last changed
+   * (see prepareSteps.ts). Not stored with the record: it is about this visit.
    */
   gridChecked: boolean
+  /** The human said "Breaks sound right" for the open record in this sitting (see prepareSteps.ts). */
+  breaksChecked: boolean
   /**
    * The human has set the meter or the downbeat of the open record themselves, so a suggestion must keep
    * to it instead of estimating the bar phase from the audio.
@@ -84,6 +86,7 @@ export const usePrepare = create<PrepareSession>(() => ({
   confirming: false,
   confirmStage: null,
   gridChecked: false,
+  breaksChecked: false,
   meterIsHumans: false,
   suggestionsPlaced: false,
   suggestionNotes: [],
@@ -164,6 +167,7 @@ export function openRecord(record: SelectorRecord): void {
     confirming: false,
     confirmStage: null,
     gridChecked: false,
+    breaksChecked: false,
     // A stored meter that differs from the default, or labels set against it, can only be the human's doing.
     meterIsHumans:
       record.prep.meter !== undefined &&
@@ -177,7 +181,7 @@ export function openRecord(record: SelectorRecord): void {
 export function closeRecord(): void {
   if (saveTimer !== undefined) clearTimeout(saveTimer)
   saveTimer = undefined
-  usePrepare.setState({ recordId: null, history: createHistory(EMPTY_PREP), saved: null, selectedMarkerId: null, saveState: 'idle', saveError: null, gridChecked: false, meterIsHumans: false, suggestionsPlaced: false, suggestionNotes: [], step: null })
+  usePrepare.setState({ recordId: null, history: createHistory(EMPTY_PREP), saved: null, selectedMarkerId: null, saveState: 'idle', saveError: null, gridChecked: false, breaksChecked: false, meterIsHumans: false, suggestionsPlaced: false, suggestionNotes: [], step: null })
 }
 
 /** Applies an edit as one undo step (or folds it into the previous step, see CommitOptions.key). */
@@ -190,10 +194,12 @@ export function editPrep(reduce: (prep: Preparation) => Preparation, options?: C
   const meterChanged =
     next.meter !== present.meter &&
     (next.meter?.beatsPerBar !== present.meter?.beatsPerBar || next.meter?.downbeatOffset !== present.meter?.downbeatOffset || next.meter?.beatUnit !== present.meter?.beatUnit)
+  const gridChanged = next.grid !== present.grid && (next.grid?.bpm !== present.grid?.bpm || next.grid?.firstBeatSec !== present.grid?.firstBeatSec)
   usePrepare.setState({
     history: commit(session.history, next, options),
-    // Any edit is the human working on the record: a pro who goes straight to the labels is never held at "check the grid".
-    gridChecked: true,
+    // A grid that just changed has not been heard yet: the step asks for a listen (or "Grid sounds right") again.
+    // Label edits say nothing about the grid and do not tick it.
+    ...(gridChanged || meterChanged ? { gridChecked: false } : {}),
     ...(meterChanged ? { meterIsHumans: true } : {}),
     // Once the human has worked on the markers, a draft is never placed unasked again (not even after they delete them all).
     ...(next.markers !== present.markers ? { suggestionsPlaced: true } : {}),
@@ -204,6 +210,11 @@ export function editPrep(reduce: (prep: Preparation) => Preparation, options?: C
 /** "Grid sounds right": the human has listened and is moving on. */
 export function markGridChecked(): void {
   if (state().recordId && !state().gridChecked) usePrepare.setState({ gridChecked: true })
+}
+
+/** "Breaks sound right": the human has listened to the suggested Breaks around the Prime Drop. */
+export function markBreaksChecked(): void {
+  if (state().recordId && !state().breaksChecked) usePrepare.setState({ breaksChecked: true })
 }
 
 /** Published by the workbench so that the tutorial can follow along without recomputing the structure. */

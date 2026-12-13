@@ -31,6 +31,7 @@ import {
   confirmPrepared,
   flushSave,
   isDirty,
+  markBreaksChecked,
   markGridChecked,
   openRecord,
   placeSuggestions,
@@ -121,6 +122,7 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
   const confirming = usePrepare((s) => s.confirming)
   const confirmStage = usePrepare((s) => s.confirmStage)
   const gridChecked = usePrepare((s) => s.gridChecked)
+  const breaksChecked = usePrepare((s) => s.breaksChecked)
   const meterIsHumans = usePrepare((s) => s.meterIsHumans)
   const suggestionsPlaced = usePrepare((s) => s.suggestionsPlaced)
   const suggestionNotes = usePrepare((s) => s.suggestionNotes)
@@ -258,7 +260,9 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
   const commands = useMemo<Commands | null>(() => (bench ? createCommands(bench, () => facts.current) : null), [bench])
 
   const status = statusOf(record)
-  const isPrepared = status === 'prepared' && prep.confirmed && !dirty
+  // A record accepted from its suggestions plays, but is not done here until somebody has listened and confirmed.
+  const quick = prep.confirmed && prep.quick === true
+  const isPrepared = status === 'prepared' && prep.confirmed && !quick && !dirty
   const canConfirm = structure.valid && !confirming && !isPrepared
   const nextRef = useRef(onNextUnprepared)
   nextRef.current = onNextUnprepared
@@ -279,7 +283,7 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
 
   // The four steps, from real state (prepareSteps.ts). Published so the tutorial can follow along.
   const analysing = job !== undefined && job.phase !== 'done' && job.phase !== 'error'
-  const stepInput: PrepareStepInput = { prep, structure, isPrepared, gridChecked, analysing, audioReady: audio.status === 'ready' }
+  const stepInput: PrepareStepInput = { prep, structure, isPrepared, gridChecked, breaksChecked, analysing, audioReady: audio.status === 'ready' }
   const steps = prepareSteps(stepInput)
   const step = currentPrepareStep(steps)
   const stepCopy = prepareStepCopy(step, stepInput, suggestedCount, meter.beatsPerBar)
@@ -307,7 +311,11 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
     if (!commands || !stepCopy.action || audio.status === 'error') return
     if (step === 'grid') markGridChecked()
     else if (step === 'prime') commands.markPrime()
-    else if (step === 'breaks') commands.addLabel('break')
+    else if (step === 'breaks') {
+      // With both Breaks in place the step asks to hear them; without, its button adds the missing one.
+      if (structure.prime && structure.valid) markBreaksChecked()
+      else commands.addLabel('break')
+    }
     else if (step === 'confirm') confirmRef.current()
   }
   const stepActionRef = useRef(stepAction)
@@ -462,8 +470,14 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
         onNext={onNextUnprepared}
       />
 
-      {(analysing || job?.phase === 'error' || audio.status !== 'ready' || confirming || wasConfirmed || saveState === 'error') && (
+      {(analysing || job?.phase === 'error' || audio.status !== 'ready' || confirming || wasConfirmed || quick || saveState === 'error') && (
         <div className="prep-notices">
+          {quick && !confirming && (
+            <div className="prep-notice prep-notice-warn" role="status" data-testid="prepare-quick-notice">
+              <Glyph name="alert" size={14} />
+              <span>Accepted from its suggestions without being heard: it already plays in sets. Go through the steps by ear and Confirm, and it is marked as checked.</span>
+            </div>
+          )}
           {confirming && (
             <div className="prep-notice" role="status">
               <span className="spinner prep-spinner-sm" />

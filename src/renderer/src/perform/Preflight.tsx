@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { PlaylistId } from '@shared/types'
+import { suggestTargetBpm, tempoExclusion } from '@core/selection'
+import type { PlaylistId, SelectorRecord } from '@shared/types'
 import { getAnalysisCached, loadAnalyses, useAnalysis } from '../audio/analysisService'
 import { DEMO_STAGE_LABEL as DEMO_STAGE, addDemoRecords, useDemoJob } from '../audio/demoJob'
 import { ProviderIcon } from '../components/badges'
+import { ConfirmDialog } from '../components/Modal'
 import { OutputPicker } from '../components/OutputPicker'
+import { acceptQuick, planQuickAccept } from '../prepare/quickAccept'
+import { usePrepare } from '../prepare/session'
 import { normalizeSetting, parseSettingInput, SETTING_LIMITS } from '../screens/settings/settingsFields'
 import { sessionActions, useSession } from '../session/store'
 import { useLibrary } from '../state/library'
@@ -20,8 +24,11 @@ const barsOfBeats = (beats: number): string => {
 }
 
 /** README 9a: the tempo is chosen before playback and the session sticks to it. */
-function TempoField({ disabled }: { disabled: boolean }) {
+function TempoField({ disabled, bpms }: { disabled: boolean; bpms: readonly number[] }) {
   const targetBpm = useLibrary((s) => s.settings.targetBpm)
+  const maxStretchPercent = useLibrary((s) => s.settings.maxStretchPercent)
+  const limitsOfTempo = SETTING_LIMITS.targetBpm
+  const suggestion = suggestTargetBpm(bpms, maxStretchPercent / 100, targetBpm, limitsOfTempo)
   const [text, setText] = useState(String(targetBpm))
   useEffect(() => setText(String(targetBpm)), [targetBpm])
   const limits = SETTING_LIMITS.targetBpm
@@ -61,8 +68,23 @@ function TempoField({ disabled }: { disabled: boolean }) {
         </button>
         <span className="pf-tempo-unit">BPM</span>
       </div>
+      {suggestion && suggestion.bpm !== targetBpm && (
+        <div className="pf-tempo-suggest" data-testid="perform-tempo-suggestion">
+          <span>
+            Suggested for this playlist: <strong className="num">{suggestion.bpm}</strong> BPM, which brings{' '}
+            <span className="num">
+              {suggestion.fits} of {suggestion.total}
+            </span>{' '}
+            within ±<span className="num">{maxStretchPercent}%</span> (furthest stretch <span className="num">{(suggestion.largestStretch * 100).toFixed(1)}%</span>).
+          </span>
+          <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => commit(suggestion.bpm)} data-testid="perform-tempo-use-suggestion">
+            Use {suggestion.bpm}
+          </button>
+        </div>
+      )}
       <span className="field-hint">
-        Every record is time-stretched to this tempo without changing its pitch, and the session sticks to it ({limits.min}–{limits.max}).
+        Every record is time-stretched to this tempo without changing its pitch, and the session sticks to it ({limits.min}–{limits.max}). Records more than ±{maxStretchPercent}% away are left out of
+        the automatic picks (Settings).
       </span>
     </div>
   )
@@ -140,6 +162,24 @@ export function Preflight() {
 
   const loaded = selected !== undefined && loadedFor === selected.id
   const summary = selected ? summarisePlaylist(selected, library.records, getAnalysisCached, loaded) : null
+  const openInPrepare = usePrepare((s) => s.recordId)
+  const [quickAsk, setQuickAsk] = useState(false)
+  const [quickProgress, setQuickProgress] = useState<{ done: number; total: number } | null>(null)
+  const selectedRecords = useMemo((): SelectorRecord[] => {
+    if (!selected) return []
+    const byId = new Map(library.records.map((r) => [r.id, r]))
+    return [...new Set(selected.recordIds)].map((id) => byId.get(id)).filter((r): r is SelectorRecord => r !== undefined)
+  }, [selected, library.records])
+  const quickPlan = loaded ? planQuickAccept(selectedRecords, getAnalysisCached, openInPrepare) : null
+  // Tempos the set would be played from: the records' own grids, else what was detected for the ones not prepared yet.
+  const tempos = selectedRecords
+    .map((record) => record.prep.grid?.bpm ?? getAnalysisCached(record.id)?.suggestedGrid?.bpm)
+    .filter((bpm): bpm is number => bpm !== undefined && bpm > 0)
+  const offTempo = selectedRecords.flatMap((record) => {
+    if (!record.prep.confirmed || !record.prep.grid) return []
+    const reason = tempoExclusion(record.prep.grid.bpm, settings.targetBpm, settings.maxStretchPercent / 100)
+    return reason ? [{ record, reason }] : []
+  })
   const anyPlayable = coarse.some((s) => likelyPlayable(s) > 0)
   const playable = summary ? likelyPlayable(summary) : 0
 
@@ -168,6 +208,25 @@ export function Preflight() {
       toast.error(`The session could not start: ${errorMessage(error)}`)
     } finally {
       setStarting(false)
+    }
+  }
+
+  const runQuick = async (): Promise<void> => {
+    if (!quickPlan || quickProgress) return
+    setQuickAsk(false)
+    setQuickProgress({ done: 0, total: quickPlan.ready.length })
+    try {
+      const result = await acceptQuick(quickPlan.ready, (done, total) => setQuickProgress({ done, total }))
+      const left = result.refused.length
+      if (result.accepted.length > 0) {
+        toast.success(
+          `${result.accepted.length} ${result.accepted.length === 1 ? 'record is' : 'records are'} ready to play, marked "not checked by ear".${left > 0 ? ` ${left} left for you to prepare: the reasons are listed.` : ''}`,
+        )
+      } else if (left > 0) toast.error(`No record could be prepared from its suggestions: ${result.refused[0].reason}.`)
+    } catch (error) {
+      toast.error(`Accepting the suggestions stopped: ${errorMessage(error)}`)
+    } finally {
+      setQuickProgress(null)
     }
   }
 
@@ -262,7 +321,7 @@ export function Preflight() {
               {playable === 1 && <p className="pf-note pf-note-warn">Only one record is playable: it would be mixed into itself. Prepare more records for a real set.</p>}
               {playable === 2 && <p className="pf-note pf-note-warn">Two records will alternate. Prepare a third and XJ Selector starts choosing.</p>}
               <div className="pf-pre-setup">
-                <TempoField disabled={starting} />
+                <TempoField disabled={starting} bpms={tempos} />
                 <OutputPicker compact />
               </div>
               <div className="pf-pre-actions">
@@ -299,13 +358,91 @@ export function Preflight() {
                 <p className="faint">Both numbers can be changed in Settings.</p>
               </details>
 
+              {quickPlan && (quickPlan.ready.length > 0 || quickProgress) && (
+                <div className="pf-quick" data-testid="perform-quick">
+                  <p>
+                    <strong className="num">{quickPlan.ready.length}</strong> {quickPlan.ready.length === 1 ? 'record that is' : 'records that are'} not prepared yet{' '}
+                    {quickPlan.ready.length === 1 ? 'has' : 'have'} clear suggestions: a steady grid and a Drop that stands out. Accept them to play now and check each by ear later in Prepare.
+                    {quickPlan.refused.length + quickPlan.waiting.length > 0 && (
+                      <span className="faint">
+                        {' '}
+                        {quickPlan.refused.length + quickPlan.waiting.length} other{quickPlan.refused.length + quickPlan.waiting.length === 1 ? '' : 's'} need{quickPlan.refused.length + quickPlan.waiting.length === 1 ? 's' : ''} you
+                        (reasons below).
+                      </span>
+                    )}
+                  </p>
+                  {quickProgress ? (
+                    <div className="pf-pre-loading" role="status">
+                      <span className="faint num">
+                        Preparing {Math.min(quickProgress.done + 1, quickProgress.total)} of {quickProgress.total}…
+                      </span>
+                      <div className="progress">
+                        <span style={{ width: `${Math.round((quickProgress.done / Math.max(1, quickProgress.total)) * 100)}%` }} />
+                      </div>
+                    </div>
+                  ) : (
+                    <button type="button" className="btn btn-primary btn-sm" disabled={starting || status === 'playing'} onClick={() => setQuickAsk(true)} data-testid="perform-quick-accept">
+                      Accept suggestions for {quickPlan.ready.length} {quickPlan.ready.length === 1 ? 'record' : 'records'}
+                    </button>
+                  )}
+                </div>
+              )}
+              {quickAsk && quickPlan && (
+                <ConfirmDialog
+                  title={`Accept suggestions for ${quickPlan.ready.length} ${quickPlan.ready.length === 1 ? 'record' : 'records'}?`}
+                  message={
+                    <>
+                      <p>
+                        Each gets its detected beat grid, the suggested Drops and Breaks, and the most likely Drop as its Prime Drop, exactly as Prepare would suggest them. They play like any
+                        prepared record and are marked <strong>not checked by ear</strong> until you open one in Prepare and confirm it.
+                      </p>
+                      <p className="faint">Records whose tempo wavers, whose tag disagrees with the detected tempo, or whose drop is unclear are left for you.</p>
+                    </>
+                  }
+                  confirmLabel="Accept suggestions"
+                  onConfirm={() => void runQuick()}
+                  onClose={() => setQuickAsk(false)}
+                />
+              )}
+
+              {status === 'stopped' && lastSession.log.length > 0 && (
+                <details className="pf-pre-last" open data-testid="perform-last-session">
+                  <summary>
+                    Last session: stopped at bar <span className="num">{formatBarBeat(Math.max(0, lastBeat), 4)}</span> (<span className="num">{formatElapsed(lastBeat, lastSession.targetBpm)}</span>) after{' '}
+                    {/* The plan keeps only its last few plays; the history counts every record that was replaced on the deck, plus the one playing at the stop. */}
+                    <span className="num">{lastSession.history.length + 1}</span> {lastSession.history.length === 0 ? 'record' : 'records'} at <span className="num">{lastSession.targetBpm}</span> BPM
+                  </summary>
+                  <LogPanel />
+                </details>
+              )}
+
+              {offTempo.length > 0 && (
+                <>
+                  <h3 className="pf-h" title="README 9a: every record is stretched to the session tempo; past the limit in Settings the machine does not pick it">
+                    Too far from {settings.targetBpm} BPM <span className="num">{offTempo.length}</span>
+                  </h3>
+                  <ul className="pf-excluded" data-testid="perform-off-tempo">
+                    {offTempo.map(({ record, reason }) => (
+                      <li key={record.id}>
+                        <span className="truncate">{record.title}</span>
+                        <span className="pf-search-reason">{reason} You can still pick it by hand.</span>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+
               {summary.unplayable.length > 0 && (
                 <>
                   <h3 className="pf-h">
                     Not playable <span className="num">{summary.unplayable.length}</span>
                   </h3>
                   <ul className="pf-excluded pf-pre-unplayable">
-                    {summary.unplayable.map(({ record, reason }) => (
+                    {summary.unplayable.map(({ record, reason: playReason }) => {
+                      // For a record not prepared yet, why it could not simply be accepted says what to look at first.
+                      const why = quickPlan?.refused.find((r) => r.record.id === record.id)?.reason
+                      const reason = why ? `${playReason}: ${why}` : playReason
+                      return (
                       <li key={record.id}>
                         <span className="truncate" title={`${record.title} — ${record.artists.join(', ') || 'Unknown artist'}`}>
                           {record.title} <span className="faint">— {record.artists.join(', ') || 'Unknown artist'}</span>
@@ -315,7 +452,8 @@ export function Preflight() {
                           {record.audio ? 'Prepare' : 'Find audio'}
                         </button>
                       </li>
-                    ))}
+                      )
+                    })}
                   </ul>
                 </>
               )}
@@ -328,16 +466,6 @@ export function Preflight() {
           )}
         </section>
 
-        {status === 'stopped' && lastSession.log.length > 0 && (
-          <section className="pf-pre-last" aria-label="Last session">
-            <p className="pf-note">
-              Last session stopped at bar <span className="num">{formatBarBeat(Math.max(0, lastBeat), 4)}</span> (<span className="num">{formatElapsed(lastBeat, lastSession.targetBpm)}</span>) after{' '}
-              {/* The plan keeps only its last few plays; the history counts every record that was replaced on the deck, plus the one playing at the stop. */}
-              <span className="num">{lastSession.history.length + 1}</span> {lastSession.history.length === 0 ? 'record' : 'records'} at <span className="num">{lastSession.targetBpm}</span> BPM.
-            </p>
-            <LogPanel />
-          </section>
-        )}
       </div>
     </div>
   )
