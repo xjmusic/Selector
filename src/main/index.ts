@@ -4,8 +4,9 @@ import type { MainContext } from './context'
 import type { ProviderWindows } from './providers'
 import { broadcast, handle, registerHandlers, trustWindow } from './ipc'
 import { installMediaProtocol, registerMediaScheme } from './media'
-import { PRODUCT_NAME, installAppMenu } from './menu'
+import { PRODUCT_NAME, installAppMenu, setTipsVisibleInMenu } from './menu'
 import type { MenuCommand } from '@shared/ipc'
+import type { OnboardingPatch } from '@shared/types'
 import { SmokeRun } from './smoke'
 import { LibraryStore } from './store/LibraryStore'
 import { SecretStore } from './store/SecretStore'
@@ -133,6 +134,8 @@ async function start(): Promise<void> {
   const settings = new SettingsStore(userDataDir, defaultLibraryDir)
   await settings.load()
   const library = await openLibrary(settings, defaultLibraryDir)
+  // Someone coming from a version without the tutorial is not walked through what they have already done.
+  await settings.upgradeOnboarding(library.snapshot())
   const secrets = new SecretStore(userDataDir, safeStorage)
 
   const ctx: MainContext = {
@@ -143,6 +146,7 @@ async function start(): Promise<void> {
     handle,
     getMainWindow: () => mainWindow,
     userDataDir,
+    onOnboardingChanged: (onboarding) => setTipsVisibleInMenu(!onboarding.tipsHidden),
   }
 
   installMediaProtocol(library)
@@ -173,14 +177,36 @@ async function start(): Promise<void> {
   // Settings screen), as for its own buttons.
   const menuCommand = (command: MenuCommand): void => {
     showMainWindow()
-    broadcast({ type: 'menu-command', command })
+    // A window opened just now (macOS, after its last one was closed) has nobody listening yet.
+    const contents = mainWindow?.webContents
+    if (contents?.isLoading()) contents.once('did-finish-load', () => broadcast({ type: 'menu-command', command }))
+    else broadcast({ type: 'menu-command', command })
   }
-  installAppMenu({
-    revealLibrary: () => void shell.openPath(library.libraryDir),
-    importFiles: () => menuCommand('import-files'),
-    importFolder: () => menuCommand('import-folder'),
-    openSettings: () => menuCommand('open-settings'),
-  })
+  const changeOnboarding = async (patch: OnboardingPatch): Promise<void> => {
+    const onboarding = await settings.updateOnboarding(patch)
+    broadcast({ type: 'onboarding-changed', onboarding })
+    setTipsVisibleInMenu(!onboarding.tipsHidden)
+  }
+  installAppMenu(
+    {
+      revealLibrary: () => void shell.openPath(library.libraryDir),
+      importFiles: () => menuCommand('import-files'),
+      importFolder: () => menuCommand('import-folder'),
+      openSettings: () => menuCommand('open-settings'),
+      showWelcome: () => menuCommand('show-welcome'),
+      // From the menu no confirmation is asked: the menu itself is the way back.
+      setTipsVisible: (visible) => {
+        showMainWindow()
+        void changeOnboarding({ tipsHidden: !visible }).catch((error: unknown) => console.error('[main] could not change the tutorial tips', error))
+      },
+      restartTutorial: () => {
+        void changeOnboarding({ reset: true })
+          .then(() => menuCommand('tutorial-restarted'))
+          .catch((error: unknown) => console.error('[main] could not restart the tutorial', error))
+      },
+    },
+    { tipsVisible: !settings.getOnboarding().tipsHidden },
+  )
   started = true
   openMainWindow()
   reportRecovery(library)

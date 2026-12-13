@@ -14,6 +14,8 @@ import type {
   ImportResult,
   KeptDownloadInfo,
   LibrarySnapshot,
+  OnboardingPatch,
+  OnboardingState,
   Playlist,
   PlaylistId,
   Preparation,
@@ -52,6 +54,10 @@ export type MenuCommand =
   | 'import-folder'
   /** Settings… (Ctrl/Cmd+,). */
   | 'open-settings'
+  /** Help → Show Welcome: the two welcome pages again (does not count as a first launch). */
+  | 'show-welcome'
+  /** Help → Restart Tutorial has been carried out by the main process; the renderer says so. */
+  | 'tutorial-restarted'
 
 export interface ImportOptions {
   /** Chosen by the renderer so progress events and `cancelImport` can refer to the import before it resolves. */
@@ -98,6 +104,8 @@ export type AppEvent =
   | { type: 'import-progress'; progress: ImportProgress }
   /** An item of the application menu that the renderer carries out. */
   | { type: 'menu-command'; command: MenuCommand }
+  /** Tutorial progress changed (a milestone, hide/show from the menu, restart). */
+  | { type: 'onboarding-changed'; onboarding: OnboardingState }
 
 export interface AppInfo {
   version: string
@@ -259,6 +267,13 @@ export interface SelectorApi {
     set(patch: Partial<Settings>): Promise<Settings>
   }
 
+  /** The welcome and the built-in tutorial: their progress, kept per install. */
+  onboarding: {
+    get(): Promise<OnboardingState>
+    /** Validated and stamped by the main process; every change is followed by `onboarding-changed`. */
+    update(patch: OnboardingPatch): Promise<OnboardingState>
+  }
+
   /** Subscribes to push events from the main process. Returns an unsubscribe function. */
   onEvent(listener: (event: AppEvent) => void): () => void
 }
@@ -304,6 +319,7 @@ export const API_SHAPE = {
   playlists: ['listRemote', 'setSync', 'syncNow'],
   acquire: ['findOnBeatport', 'cancel'],
   settings: ['get', 'set'],
+  onboarding: ['get', 'update'],
 } as const satisfies { [K in Exclude<keyof SelectorApi, 'onEvent'>]: readonly (keyof SelectorApi[K])[] }
 
 export const channelOf = (namespace: string, method: string): string => `selector:${namespace}.${method}`

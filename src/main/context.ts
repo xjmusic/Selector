@@ -1,5 +1,6 @@
 import type { BrowserWindow } from 'electron'
 import type { API_SHAPE, AppEvent, SelectorApi } from '@shared/ipc'
+import type { OnboardingState } from '@shared/types'
 import type { LibraryStore } from './store/LibraryStore'
 import type { SecretStore } from './store/SecretStore'
 import type { SettingsStore } from './store/SettingsStore'
@@ -40,4 +41,6 @@ export interface MainContext {
   getMainWindow(): BrowserWindow | null
   /** Electron's userData folder (settings.json, secrets.json; put provider caches here). */
   userDataDir: string
+  /** Called after the renderer changed the tutorial's progress: keeps the Help menu's "Show Tutorial Tips" tick in step. */
+  onOnboardingChanged?(onboarding: OnboardingState): void
 }

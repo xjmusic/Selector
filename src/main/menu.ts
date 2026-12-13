@@ -6,7 +6,8 @@ const HOMEPAGE = 'https://github.com/xjmusic/Selector'
 /**
  * Deliberately small: the standard roles the OS expects (clipboard shortcuts
  * only work on macOS if an Edit menu exists), plus the one thing every music
- * program is expected to have under File: adding music (Ctrl/Cmd+O).
+ * program is expected to have under File: adding music (Ctrl/Cmd+O), and
+ * under Help the ways back to the welcome and the tutorial.
  */
 export interface AppMenuActions {
   revealLibrary(): void
@@ -15,9 +16,23 @@ export interface AppMenuActions {
   importFolder(): void
   /** Settings… (Ctrl/Cmd+,): the renderer opens its Settings screen. */
   openSettings(): void
+  /** Help → Show Welcome: the renderer shows the two welcome pages again. */
+  showWelcome(): void
+  /** Help → Show Tutorial Tips (a checkbox): `visible` is its new state. */
+  setTipsVisible(visible: boolean): void
+  /** Help → Restart Tutorial. */
+  restartTutorial(): void
 }
 
-export function installAppMenu(actions: AppMenuActions): void {
+/** Id of the Help menu's "Show Tutorial Tips" checkbox, so the main process can keep its tick in step. */
+export const TUTORIAL_TIPS_ITEM = 'tutorial-tips'
+
+export interface AppMenuState {
+  /** Whether the tutorial tips are showing, for the tick of "Show Tutorial Tips". */
+  tipsVisible: boolean
+}
+
+export function installAppMenu(actions: AppMenuActions, state: AppMenuState = { tipsVisible: true }): void {
   const isMac = process.platform === 'darwin'
   // Where each platform keeps it: the application menu on macOS, the end of Edit elsewhere. Ctrl/Cmd+, is the
   // shortcut every DJ application and most others use for their preferences.
@@ -91,6 +106,18 @@ export function installAppMenu(actions: AppMenuActions): void {
     {
       role: 'help',
       submenu: [
+        // The way back to the tutorial after "Hide all tutorial tips", and to the welcome after it was skipped.
+        { label: 'Show Welcome', click: () => actions.showWelcome() },
+        {
+          id: TUTORIAL_TIPS_ITEM,
+          label: 'Show Tutorial Tips',
+          type: 'checkbox',
+          checked: state.tipsVisible,
+          // Electron has already flipped the tick when this runs.
+          click: (item) => actions.setTipsVisible(item.checked),
+        },
+        { label: 'Restart Tutorial', click: () => actions.restartTutorial() },
+        { type: 'separator' },
         { label: `${PRODUCT_NAME} on GitHub`, click: () => void shell.openExternal(HOMEPAGE) },
         // On macOS "About" lives in the application menu above.
         ...(isMac ? [] : [{ type: 'separator' } satisfies MenuItemConstructorOptions, { role: 'about', label: `About ${PRODUCT_NAME}` } satisfies MenuItemConstructorOptions]),
@@ -98,4 +125,10 @@ export function installAppMenu(actions: AppMenuActions): void {
     },
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
+
+/** Sets the tick of Help → Show Tutorial Tips, e.g. after the tips were hidden from inside the app. */
+export function setTipsVisibleInMenu(visible: boolean): void {
+  const item = Menu.getApplicationMenu()?.getMenuItemById(TUTORIAL_TIPS_ITEM)
+  if (item) item.checked = visible
 }
