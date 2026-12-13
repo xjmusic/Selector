@@ -82,7 +82,6 @@ registerSmokeCheck('onboarding', async () => {
     smokeAssert(byTestId('guide-bar-text')?.textContent?.includes('Import your music'), `the guide bar text reads "${byTestId('guide-bar-text')?.textContent}"`)
     smokeAssert(Math.round(bar.getBoundingClientRect().height) === 40, `the guide bar is ${bar.getBoundingClientRect().height} px tall, not 40`)
     await smokeWaitFor('the ring around the drop zone', () => ringAround('[data-tutorial="library-dropzone"]'), 3000)
-    await smokeWaitFor('the callout beside the drop zone', () => byTestId('coach-callout')?.style.visibility !== 'hidden' && byTestId('coach-callout'))
 
     // 5. On another screen: "Next: …" with a button that goes there, and the ring on the rail item.
     for (const screen of ['prepare', 'perform', 'connections', 'settings'] as const) {

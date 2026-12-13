@@ -10,8 +10,7 @@ import type { PrepareStepId } from '../prepare/prepareSteps'
 export const COPY = {
   step1: {
     lead: 'Import your music.',
-    text: 'Drop a folder or files anywhere on this window.',
-    dropzoneCallout: 'Start here. Three records are enough for a first mix.',
+    text: 'Drop a folder or files anywhere on this window. Three records are enough for a first mix.',
     importCallout: 'Or click here to choose files or a folder.',
     offLead: 'Next: import your music.',
     importingLead: 'Importing your music…',
@@ -67,6 +66,11 @@ export const COPY = {
     oneText: 'XJ Selector never repeats the most recently played half of a playlist, so three is where it starts choosing.',
     twoLead: 'One more to go.',
     twoText: 'With two records the set would just ping-pong between them.',
+    /** On the second and third record the strip's help line says what to do; the bar says why three. */
+    whyThree: (recordNumber: number): string =>
+      recordNumber === 2
+        ? 'Why three: XJ Selector never repeats the most recently played half of a playlist.'
+        : 'The last one: with only two records the set would just ping-pong between them.',
     nextCallout: 'Next record (N). The second one goes faster.',
     importMoreLead: (missing: number): string => `Import at least ${missing} more.`,
     importMoreText: 'Three records is where XJ Selector starts choosing what comes next.',
@@ -78,7 +82,6 @@ export const COPY = {
   step4: {
     lead: 'Press Start.',
     text: 'Then keep your hands off for the first minute: it mixes by itself.',
-    startCallout: 'Every record is time-stretched to this tempo with its pitch untouched. Think sync with key lock, always on.',
     preparingLead: 'Getting the first records ready…',
     preparingText: (bpm: number): string => `at ${Math.round(bpm * 10) / 10} BPM, time-stretched with the pitch untouched.`,
     offLead: 'Three records are ready.',

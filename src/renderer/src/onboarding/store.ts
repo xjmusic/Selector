@@ -138,7 +138,10 @@ async function update(patch: OnboardingPatch): Promise<void> {
 }
 
 function setOnboarding(onboarding: OnboardingState): void {
-  useOnboarding.setState({ onboarding })
+  // A reset can come from the menu, the guide bar or another window: whichever it was, the celebration that already
+  // played belongs to the previous run, so the new run's completion gets its own.
+  if (!onboarding.completedAt && state().celebrationOver) useOnboarding.setState({ onboarding, celebrationOver: false, collapsed: {} })
+  else useOnboarding.setState({ onboarding })
   scheduleRecompute()
 }
 

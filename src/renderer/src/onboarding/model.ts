@@ -137,7 +137,7 @@ function step1(facts: TutorialFacts, completed: OnboardingState['completed']): G
     if (facts.demo.prepared > 0) {
       if (facts.screen === 'perform') {
         if (facts.session.status === 'preparing') return { tone: 'demo', lead: COPY.step4.preparingLead, text: COPY.step4.preparingText(facts.session.targetBpm), key: 'demo:preparing' }
-        return { tone: 'demo', lead: COPY.demo.startLead, text: COPY.demo.startText, coach: { anchor: dom('perform-start'), callout: { text: COPY.step4.startCallout, side: 'right' } }, key: 'demo:start' }
+        return { tone: 'demo', lead: COPY.demo.startLead, text: COPY.demo.startText, coach: { anchor: dom('perform-start') }, key: 'demo:start' }
       }
       const params: NavParams | undefined = facts.demo.playlistId ? { playlistId: facts.demo.playlistId } : undefined
       return { tone: 'demo', lead: COPY.demo.readyLead, text: COPY.demo.readyText, ...goTo('perform', params), key: 'demo:ready' }
@@ -148,7 +148,8 @@ function step1(facts: TutorialFacts, completed: OnboardingState['completed']): G
   if (facts.screen !== 'library') {
     return completed.demoWatched !== undefined ? { ...base, lead, text, ...goTo('library'), key: '1:off' } : { ...base, lead: COPY.step1.offLead, text: '', ...goTo('library'), key: '1:off' }
   }
-  if (facts.libraryEmpty) return { ...base, lead, text, coach: { anchor: dom('library-dropzone'), callout: { text: COPY.step1.dropzoneCallout, side: 'bottom' } }, key: '1:zone' }
+  // The drop zone says what to do in large type already; a callout beside it would only cover the line under it.
+  if (facts.libraryEmpty) return { ...base, lead, text, coach: { anchor: dom('library-dropzone') }, key: '1:zone' }
   return { ...base, lead, text, coach: { anchor: dom('library-import'), callout: { text: COPY.step1.importCallout, side: 'bottom' } }, key: '1:button' }
 }
 
@@ -160,7 +161,14 @@ function prepareView(facts: TutorialFacts, step: 2 | 3, recordNumber: number): G
   const copy = COPY.prepare.steps[id]
   const lead = COPY.prepare.lead(recordNumber, PREPARE_STEP_TITLE[id])
   const key = `${step}:prepare:${id}`
-  const base = { tone: 'step' as const, step, lead, text: copy.text, key }
+  // From the second record on, the human has seen every callout once and the strip's help line says what to do;
+  // the bar uses the first step of the record to say why three, and the coach marks are rings only.
+  const repeat = recordNumber > 1
+  const base = { tone: 'step' as const, step, lead, text: repeat && id === 'grid' ? COPY.step3.whyThree(recordNumber) : copy.text, key }
+  if (repeat) {
+    const anchor = { grid: 'prepare-play', prime: 'prepare-detail', breaks: 'prepare-verdict', confirm: 'prepare-confirm' }[id]
+    return { ...base, coach: { anchor: dom(anchor), ...(id === 'prime' ? { edge: 'top' as const } : {}) } }
+  }
   switch (id) {
     case 'grid':
       return { ...base, coach: { anchor: dom('prepare-play'), callout: { text: copy.callout, side: 'top' } } }
@@ -232,7 +240,9 @@ function step4(facts: TutorialFacts): GuideView {
     return { ...base, lead: COPY.step4.demoPlayingLead, text: COPY.step4.demoPlayingText(facts.bestPlaylist?.name ?? 'your playlist'), key: '4:demo-playing' }
   }
   if (facts.screen === 'perform') {
-    return { ...base, lead: COPY.step4.lead, text: COPY.step4.text, coach: { anchor: dom('perform-start'), callout: { text: COPY.step4.startCallout, side: 'right' } }, key: '4:start' }
+    // Ring only: the tempo field right above Start already says what the callout would (stretched, pitch untouched),
+    // and a callout beside Start would cover the line that says the first records are loaded.
+    return { ...base, lead: COPY.step4.lead, text: COPY.step4.text, coach: { anchor: dom('perform-start') }, key: '4:start' }
   }
   return { ...base, lead: COPY.step4.offLead, text: COPY.step4.offText, ...goTo('perform', facts.bestPlaylist ? { playlistId: facts.bestPlaylist.id } : undefined), key: '4:off' }
 }
@@ -278,6 +288,8 @@ function doneView(facts: TutorialFacts, completed: OnboardingState['completed'])
   let coach: Coach | undefined
   if (facts.screen === 'perform' && facts.session.status === 'playing') {
     if (!bonus.touched) coach = { anchor: dom('perform-kill'), callout: { text: COPY.done.killCallout, side: 'top' } }
+    // Once the next record is locked in Reroll is disabled, so the mark moves to a fade handle, which stays editable.
+    else if (!bonus.planEdited && (facts.session.phase === 'locked' || facts.session.phase === 'mixing')) coach = { anchor: virtual('perform-fade-handle') }
     else if (!bonus.planEdited) coach = { anchor: dom('perform-reroll'), callout: { text: COPY.done.rerollCallout, side: 'left' } }
   }
   return { tone: 'done', lead: COPY.done.lead, text: COPY.done.text, bonus, action: { kind: 'celebrated', label: COPY.actions.done }, ...(coach ? { coach } : {}), key: 'done' }

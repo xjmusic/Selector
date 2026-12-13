@@ -9,6 +9,7 @@
 import type { PlaylistId, Settings, Transition } from '@shared/types'
 import { createDemoRecords, type DemoSpec } from '../audio/demo'
 import { getPlayContext, preparedBytes, sessionActions, sessionClock, useSession } from '../session/store'
+import { virtualAnchorRect } from '../onboarding/anchorRegistry'
 import { registerSmokeCheck, smokeAssert, smokeWaitFor } from '../smoke'
 import { useLibrary } from '../state/library'
 import { useNav } from '../state/nav'
@@ -324,6 +325,19 @@ registerSmokeCheck(
       smokeAssert(stripOf(useSession.getState().upcomingPlayId) === 'B', 'the rerolled next record did not take the strip of the record it replaced')
       smokeAssert(stripOf(useSession.getState().currentPlayId) === 'A', 'the playing deck changed strip when the next record was rerolled')
       smokeAssert(document.querySelectorAll('[data-testid^="perform-deck-"][data-slot]').length === document.querySelectorAll('.pf-decks > *').length, 'a deck strip has no slot')
+
+      // --- tutorial anchors drawn on the canvas: the JOIN line and a fade handle of the planned transition, from the
+      // timeline's own layout, land inside the canvas (the coach ring would otherwise circle empty space) ---------
+      const canvasBox = canvas.getBoundingClientRect()
+      for (const id of ['perform-join', 'perform-fade-handle'] as const) {
+        const anchor = await smokeWaitFor(`the ${id} anchor`, () => virtualAnchorRect(id))
+        const middleX = anchor.x + anchor.w / 2
+        const middleY = anchor.y + anchor.h / 2
+        smokeAssert(
+          middleX >= canvasBox.left && middleX <= canvasBox.right && middleY >= canvasBox.top && middleY <= canvasBox.bottom,
+          `the ${id} anchor (${JSON.stringify(anchor)}) is outside the timeline canvas (${JSON.stringify(canvasBox)})`,
+        )
+      }
 
       probe.paint()
       const measurements = { ink: Number(ink.toFixed(4)), candidates: rows.length, canvas: [canvas.width, canvas.height], draggedTo: after.inEnd, startAfterLoadingMs: startMs, clockBeat: Number(sessionClock().toFixed(2)) }

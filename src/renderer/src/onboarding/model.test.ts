@@ -179,11 +179,11 @@ describe('guideView', () => {
     expect(guideView(onboarding([], { tipsHidden: true }), buildFacts(input(empty)))).toBeNull()
   })
 
-  it('step 1 on the empty Library: the drop zone, with a callout', () => {
+  it('step 1 on the empty Library: a ring on the drop zone, which speaks for itself', () => {
     const view = guideView(onboarding(), buildFacts(input(empty)))
     expect(view).toMatchObject({ tone: 'step', step: 1, lead: 'Import your music.' })
-    expect(view?.coach?.anchor).toEqual({ kind: 'dom', selector: '[data-tutorial="library-dropzone"]' })
-    expect(view?.coach?.callout?.side).toBe('bottom')
+    expect(view?.text).toContain('Three records are enough')
+    expect(view?.coach).toEqual({ anchor: { kind: 'dom', selector: '[data-tutorial="library-dropzone"]' } })
   })
 
   it('on the wrong screen: "Next: …", a button to go there, and a ring on its rail item', () => {
@@ -252,6 +252,10 @@ describe('guideView', () => {
       const library = libraryOf([{ name: 'A', records: [record({ prepared: true }), open, record()] }])
       const view = guideView(done2, buildFacts(input(library, { screen: 'prepare', prepare: { recordId: open.id, step: 'prime' } })))
       expect(view?.lead).toBe('Record 2 of 3 · Mark your favourite part.')
+      // Seen once already: a ring, no callout.
+      expect(view?.coach).toEqual({ anchor: { kind: 'dom', selector: '[data-tutorial="prepare-detail"]' }, edge: 'top' })
+      const grid = guideView(done2, buildFacts(input(library, { screen: 'prepare', prepare: { recordId: open.id, step: 'grid' } })))
+      expect(grid?.text).toContain('Why three')
     })
 
     it('too few records imported: asks for more', () => {
@@ -279,7 +283,7 @@ describe('guideView', () => {
       const off = guideView(ready, buildFacts(input(library)))
       expect(off?.action).toEqual({ kind: 'go', label: 'Go to Perform', screen: 'perform', params: { playlistId: 'p1' } })
       const on = guideView(ready, buildFacts(input(library, { screen: 'perform' })))
-      expect(on).toMatchObject({ step: 4, lead: 'Press Start.', coach: { anchor: { selector: '[data-tutorial="perform-start"]' }, callout: { side: 'right' } } })
+      expect(on).toMatchObject({ step: 4, lead: 'Press Start.', coach: { anchor: { selector: '[data-tutorial="perform-start"]' } } })
     })
 
     it('step 5 follows the live phases: before lock-in, locked in, the mix', () => {
@@ -334,6 +338,12 @@ describe('guideView', () => {
       const touched = guideView(onboarding([...ALL_REQUIRED, 'touched']), playing())
       expect(touched?.coach?.anchor).toEqual({ kind: 'dom', selector: '[data-tutorial="perform-reroll"]' })
       expect(guideView(onboarding([...ALL_REQUIRED, 'touched', 'planEdited']), playing())?.coach).toBeUndefined()
+    })
+
+    it('points at a fade handle instead of Reroll while the next record is locked in (Reroll is disabled then)', () => {
+      const locked = buildFacts(input(library, { screen: 'perform', session: playingSession(library, a, b, 40) }))
+      expect(locked.session.phase).toBe('locked')
+      expect(guideView(onboarding([...ALL_REQUIRED, 'touched']), locked)?.coach).toEqual({ anchor: { kind: 'virtual', id: 'perform-fade-handle' } })
     })
 
     it('goes quiet once celebrated, or once its time in this run is over', () => {

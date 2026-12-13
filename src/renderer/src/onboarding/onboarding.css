@@ -25,6 +25,17 @@
   flex: none;
 }
 
+/* The hide confirmation and the options menu render inside the bar: they must not inherit its single line. */
+.guide-bar .modal-scrim,
+.guide-bar [role='menu'] {
+  white-space: normal;
+}
+
+.guide-bar-chip {
+  text-transform: none;
+  letter-spacing: 0.02em;
+}
+
 .guide-bar .guide-bar-text {
   flex: 1 1 auto;
   min-width: 0;
@@ -341,6 +352,8 @@ body:has(.modal-scrim) .coach-layer,
   align-items: center;
   gap: var(--space-3);
   font-size: var(--text-l);
+  letter-spacing: 0;
+  text-transform: none;
   color: var(--text-1);
 }
 

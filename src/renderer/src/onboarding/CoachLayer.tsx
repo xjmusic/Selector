@@ -104,7 +104,13 @@ function useDomAnchor(selector: string | null, edge: Coach['edge']): Box | null 
 }
 
 function ringStyle(box: Box): React.CSSProperties {
-  return { left: box.x - RING_GAP, top: box.y - RING_GAP, width: box.w + RING_GAP * 2, height: box.h + RING_GAP * 2 }
+  // Kept inside the window: a target that runs off the edge (a chip clipped by a narrow panel) still gets a closed
+  // ring around the part that shows, rather than one whose edge is cut off by the window.
+  const left = Math.max(1, box.x - RING_GAP)
+  const top = Math.max(1, box.y - RING_GAP)
+  const right = Math.min(window.innerWidth - 1, box.x + box.w + RING_GAP)
+  const bottom = Math.min(window.innerHeight - 1, box.y + box.h + RING_GAP)
+  return { left, top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) }
 }
 
 /**
