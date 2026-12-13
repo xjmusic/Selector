@@ -93,6 +93,13 @@ export interface Marker {
   beat: number
   kind: MarkerKind
   label?: string
+  /**
+   * Placed by the app as a suggestion and not yet touched by the human
+   * (README 8c: the human expert labels). Cleared when the human moves,
+   * relabels or designates the label, and on every label when the human
+   * confirms the record. Display only: validation and playback ignore it.
+   */
+  suggested?: boolean
 }
 
 /** Everything the human expert sets while preparing a record (README 8). */
