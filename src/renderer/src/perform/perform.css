@@ -411,6 +411,16 @@
   color: var(--text-2);
 }
 
+.pf-keys-chip {
+  flex: none;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  background: transparent;
+}
+
 .pf-role-current {
   background: var(--accent);
   color: var(--text-on-accent);
@@ -478,6 +488,11 @@
 .pf-facts dd em {
   font-style: normal;
   color: var(--accent-text);
+}
+
+.pf-facts dd em.pf-stretch-hard {
+  color: var(--warn);
+  font-weight: 700;
 }
 
 .pf-facts-wide {

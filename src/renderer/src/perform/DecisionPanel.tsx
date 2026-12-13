@@ -198,11 +198,19 @@ export function DecisionPanel() {
           <input
             className="input"
             type="search"
-            placeholder={canChange ? 'Pick manually: search this playlist…' : 'Manual pick unavailable'}
+            placeholder={canChange ? 'Pick manually: search, then Enter…' : 'Manual pick unavailable'}
             value={search}
             disabled={!canChange}
             title={canChange ? undefined : lockReason}
             onChange={(event) => setSearch(event.target.value)}
+            onKeyDown={(event) => {
+              // Enter plays the first record that can be played, as in any search box with one obvious answer.
+              if (event.key !== 'Enter') return
+              const first = searchResults.find((result) => result.reason === null)
+              if (!first) return
+              event.preventDefault()
+              void pick(first.record.id)
+            }}
             data-testid="perform-search"
           />
         </div>

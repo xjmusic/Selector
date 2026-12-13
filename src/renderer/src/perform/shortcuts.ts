@@ -82,7 +82,7 @@ export interface ShortcutHelp {
 
 export const SHORTCUT_HELP: { title: string; items: ShortcutHelp[] }[] = [
   {
-    title: 'Deck playing now (hold Shift for the other deck)',
+    title: 'The deck marked KEYS: the one whose bass you hear (hold Shift for the other deck)',
     items: [
       { keys: ['Q', 'W', 'E'], text: 'Kill switch Low / Mid / High (toggle)' },
       { keys: ['A'], text: 'Pitch dip while held' },

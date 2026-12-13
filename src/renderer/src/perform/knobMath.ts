@@ -1,4 +1,5 @@
 /** Arithmetic of the rotary controls: drag, wheel and keyboard to value, value to angle and label. */
+import { filterFrequencies } from '../engine/graph'
 
 export interface KnobRange {
   min: number
@@ -78,9 +79,23 @@ export function eqLabel(value: number): string {
 /** Below this the engine bypasses the filter completely. */
 export const FILTER_BYPASS = 0.03
 
+/** Sample rate the filter label is worked out at; only the Nyquist cap of the low-pass depends on it, far above what is shown. */
+const LABEL_SAMPLE_RATE = 48_000
+
+/** "450 Hz", "1.2 kHz", "12 kHz": a cutoff as a DJ reads it. */
+export function formatCutoff(hz: number): string {
+  if (hz < 1000) return `${Math.round(hz / 10) * 10 || Math.round(hz)} Hz`
+  return `${(hz / 1000).toFixed(hz < 10_000 ? 1 : 0)} kHz`
+}
+
+/**
+ * The filter knob's reading: the real cutoff of the sweep (`filterFrequencies`), so "HP 80" can no longer be
+ * read as 80 Hz when it meant 80% of the travel.
+ */
 export function filterLabel(value: number): string {
   if (Math.abs(value) < FILTER_BYPASS) return 'OFF'
-  return `${value < 0 ? 'LP' : 'HP'} ${Math.round(Math.abs(value) * 100)}`
+  const { lowpassHz, highpassHz } = filterFrequencies(value, LABEL_SAMPLE_RATE)
+  return value < 0 ? `LP ${formatCutoff(lowpassHz)}` : `HP ${formatCutoff(highpassHz)}`
 }
 
 export const percentLabel = (value: number): string => `${Math.round(value * 100)}%`

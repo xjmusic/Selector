@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assignDeckSlots, shownDecks, slotName, type DeckRoles } from './deckSlots'
+import { assignDeckSlots, keyboardDecks, shownDecks, slotName, type DeckRoles } from './deckSlots'
 
 const roles = (outgoingPlayId: string | null, currentPlayId: string | null, upcomingPlayId: string | null): DeckRoles => ({ outgoingPlayId, currentPlayId, upcomingPlayId })
 
@@ -107,5 +107,16 @@ describe('assignDeckSlots', () => {
 
   it('names the strips', () => {
     expect([0, 1, 2].map(slotName)).toEqual(['A', 'B', 'C'])
+  })
+})
+
+describe('keyboardDecks', () => {
+  const pair = { outgoingPlayId: 'out', currentPlayId: 'now', upcomingPlayId: null }
+  it('plays the outgoing record until the low swap, since its bass is the one heard', () => {
+    expect(keyboardDecks(pair, 100, 99.5)).toEqual({ main: 'out', other: 'now' })
+    expect(keyboardDecks(pair, 100, 100)).toEqual({ main: 'now', other: 'out' })
+  })
+  it('plays the current record when nothing is mixing out', () => {
+    expect(keyboardDecks({ outgoingPlayId: null, currentPlayId: 'now', upcomingPlayId: 'next' }, null, 10)).toEqual({ main: 'now', other: 'next' })
   })
 })

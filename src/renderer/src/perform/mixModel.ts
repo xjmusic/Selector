@@ -112,6 +112,15 @@ export function stretchPercent(originalBpm: number, targetBpm: number): number {
   return originalBpm > 0 ? (targetBpm / originalBpm - 1) * 100 : 0
 }
 
+/**
+ * A stretch beyond this many percent is shown in the warning colour: past it a
+ * time-stretch starts to colour the sound, and a record that far off the set's
+ * tempo is worth a second look (README 9a).
+ */
+export const STRETCH_WARN_PERCENT = 8
+
+export const isHardStretch = (percent: number): boolean => Math.abs(percent) > STRETCH_WARN_PERCENT
+
 export function formatStretch(percent: number): string {
   const rounded = Math.round(percent * 10) / 10
   if (rounded === 0) return '±0.0%'

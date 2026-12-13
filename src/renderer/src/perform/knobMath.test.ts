@@ -73,8 +73,12 @@ describe('labels', () => {
   it('names the filter side and reports the bypass zone', () => {
     expect(filterLabel(0)).toBe('OFF')
     expect(filterLabel(0.02)).toBe('OFF')
-    expect(filterLabel(-0.5)).toBe('LP 50')
-    expect(filterLabel(1)).toBe('HP 100')
+    // The cutoff of the sweep in Hz, never a bare number that reads as Hz when it is a percentage.
+    expect(filterLabel(-1)).toBe('LP 90 Hz')
+    expect(filterLabel(1)).toBe('HP 9.0 kHz')
+    expect(filterLabel(-0.5)).toMatch(/^LP \d+(\.\d)? kHz$/)
+    expect(filterLabel(0.8)).toMatch(/^HP \d.\d kHz$/)
+    expect(filterLabel(0.1)).toMatch(/^HP \d+ Hz$/)
   })
 
   it('maps levels onto a −48…0 dB meter', () => {

@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import type { PlayId } from '@shared/types'
-import { sessionActions, useSession } from '../session/store'
+import { sessionActions, sessionNow, useSession } from '../session/store'
 import { toast } from '../state/toasts'
 import { controlKeepsKey, modalIsOpen } from '../components/keyTarget'
 import { DecisionPanel } from './DecisionPanel'
 import { DeckStrip } from './DeckStrip'
-import { assignDeckSlots, shownDecks, slotName } from './deckSlots'
+import { assignDeckSlots, keyboardDecks, shownDecks, slotName } from './deckSlots'
 import { performDeckAction } from './deckActions'
 import { HelpOverlay } from './HelpOverlay'
 import { performLayout } from './layout'
@@ -94,7 +94,8 @@ function useShortcuts(): void {
       switch (action.type) {
         case 'deck': {
           const view = useSession.getState()
-          const playId: PlayId | null = action.deck === 'main' ? view.currentPlayId : (view.outgoingPlayId ?? view.upcomingPlayId)
+          const targets = keyboardDecks(view, lowSwapOfCurrent(), sessionNow())
+          const playId: PlayId | null = action.deck === 'main' ? targets.main : targets.other
           if (!playId || held.has(event.code)) return
           const release = performDeckAction(playId, action.action)
           if (release) held.set(event.code, release)
@@ -134,10 +135,20 @@ function useShortcuts(): void {
   }, [])
 }
 
+/** The low swap of the transition into the record playing now, which is when the keys move over to it. */
+function lowSwapOfCurrent(): number | null {
+  const view = useSession.getState()
+  const transition = view.session.transitions.find((t) => t.toPlayId === view.currentPlayId)
+  return transition ? transition.lowSwapMasterBeat : null
+}
+
 function Decks({ max }: { max: number }) {
   const currentPlayId = useSession((s) => s.currentPlayId)
   const upcomingPlayId = useSession((s) => s.upcomingPlayId)
   const outgoingPlayId = useSession((s) => s.outgoingPlayId)
+  // Once a beat is often enough to move the keyboard badge across at the low swap.
+  useSession((s) => s.beat)
+  const keysOn = keyboardDecks({ outgoingPlayId, currentPlayId, upcomingPlayId }, lowSwapOfCurrent(), sessionNow()).main
   const shown = shownDecks({ outgoingPlayId, currentPlayId, upcomingPlayId }, max)
   // Which strip each play sits in is remembered from render to render: a play stays in its strip for its whole
   // life, only its badge (NEXT, NOW, OUT) changes. The assignment is idempotent, so a repeated render is harmless.
@@ -157,7 +168,7 @@ function Decks({ max }: { max: number }) {
         const deck = shown.find((d) => d.playId === playId)
         const name = slotName(index)
         return deck ? (
-          <DeckStrip key={deck.playId} playId={deck.playId} role={deck.role} otherPlayId={deck.other} slot={name} />
+          <DeckStrip key={deck.playId} playId={deck.playId} role={deck.role} otherPlayId={deck.other} slot={name} keys={deck.playId === keysOn} />
         ) : (
           // A free strip keeps its place, so the decks beside it do not move when a record leaves or arrives.
           <div key={`free-${name}`} className="pf-deck" data-testid="perform-deck-free" data-slot={name}>

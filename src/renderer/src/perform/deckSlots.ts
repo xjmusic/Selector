@@ -65,3 +65,19 @@ export function assignDeckSlots(previous: readonly (PlayId | null)[], shown: rea
 
 /** 'A', 'B', 'C', … */
 export const slotName = (index: number): string => String.fromCharCode(65 + index)
+
+/**
+ * Which deck the performance keys play. Without Shift they act on the record
+ * that drives the floor, and that is the one whose bass is heard: during a
+ * blend the outgoing record keeps it until the low swap, even though the
+ * incoming one is already "now" on the timeline. A DJ who hits Q to kill the
+ * lows means the lows they hear. Shift takes the other deck of the pair.
+ * `lowSwapMasterBeat` is that of the transition into the current play, if any.
+ */
+export function keyboardDecks(roles: DeckRoles, lowSwapMasterBeat: number | null, nowMasterBeat: number): { main: PlayId | null; other: PlayId | null } {
+  const { outgoingPlayId, currentPlayId, upcomingPlayId } = roles
+  if (outgoingPlayId && currentPlayId && lowSwapMasterBeat !== null && nowMasterBeat < lowSwapMasterBeat) {
+    return { main: outgoingPlayId, other: currentPlayId }
+  }
+  return { main: currentPlayId, other: outgoingPlayId ?? upcomingPlayId }
+}
