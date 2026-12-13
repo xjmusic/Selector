@@ -166,8 +166,10 @@ export function openRecord(record: SelectorRecord): void {
     saveError: null,
     confirming: false,
     confirmStage: null,
-    gridChecked: false,
-    breaksChecked: false,
+    // Confirmed by hand when it was last saved: its grid and Breaks were heard then. Only a later edit of the grid
+    // (which resets this) asks for another listen. A record accepted from its suggestions was never heard.
+    gridChecked: record.prep.confirmed && !record.prep.quick,
+    breaksChecked: record.prep.confirmed && !record.prep.quick,
     // A stored meter that differs from the default, or labels set against it, can only be the human's doing.
     meterIsHumans:
       record.prep.meter !== undefined &&

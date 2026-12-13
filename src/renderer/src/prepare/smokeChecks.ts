@@ -17,6 +17,7 @@ import { useNav } from '../state/nav'
 import { Audition } from './audition'
 import { clicksBetween } from './metronome'
 import { addMarker, deleteMarker, moveMarker, setGrid, setMarkerLabel, setPrimeDrop } from './prepEdit'
+import { acceptQuick, planQuickAccept } from './quickAccept'
 import { closeRecord, confirmPrepared, currentPrep, editPrep, flushSave, isDirty, openRecord, redoEdit, setAutoNext, undoEdit, usePrepare } from './session'
 import { buildPyramid, sampleEnvelope } from './waveformLod'
 
@@ -267,6 +268,11 @@ registerSmokeCheck(
         const text = rows().map((row) => row.textContent ?? '').join(' ')
         return /Preprime/i.test(text) && /Postprime/i.test(text)
       })
+      // The Breaks around it are still suggestions: the step waits for the human to say they sound right, never ticks itself.
+      await smokeWaitFor('the strip to ask about the suggested Breaks', () => strip()?.dataset.step === 'breaks')
+      const breaksAction = document.querySelector<HTMLButtonElement>('[data-testid="prepare-breaks-action"]')
+      smokeAssert(breaksAction?.textContent?.includes('Breaks sound right'), `the Breaks step offers "${breaksAction?.textContent ?? 'nothing'}", expected "Breaks sound right"`)
+      press('prepare-breaks-action')
       await smokeWaitFor('the strip to reach Confirm', () => strip()?.dataset.step === 'confirm')
       smokeAssert(recordOf(longId) && statusOf(recordOf(longId) as SelectorRecord) === 'acquired', 'the record became prepared without Confirm')
       press('prepare-confirm')
@@ -279,6 +285,81 @@ registerSmokeCheck(
     } finally {
       setAutoNext(autoNextBefore)
       audition.dispose()
+      useNav.getState().go(navBefore.screen, { recordId: navBefore.recordId })
+      await flushSave().catch(() => false)
+      closeRecord()
+      if (playlistId) {
+        const playlist = (await api.get()).playlists.find((p) => p.id === playlistId)
+        for (const id of playlist?.recordIds ?? []) await api.deleteRecord(id).catch(() => undefined)
+        await api.deletePlaylist(playlistId).catch(() => undefined)
+      }
+    }
+  },
+  60000,
+)
+
+/**
+ * "Accept suggestions" for records nobody has opened: a crate imported a minute ago is playable without
+ * forty trips through Prepare, every record so prepared says it was not heard, and the suggestion lands
+ * the Prime Drop on the record's real drop.
+ */
+registerSmokeCheck(
+  'quick-accept',
+  async () => {
+    const api = window.selector.library
+    await useLibrary.getState().init()
+    const spec: DemoSpec = {
+      title: 'Smoke Quick',
+      bpm: 124,
+      keyTonic: 5,
+      mode: 'minor',
+      seed: 31,
+      structure: [
+        { kind: 'intro', bars: 8 },
+        { kind: 'break', bars: 8 },
+        { kind: 'drop', bars: 16, prime: true },
+        { kind: 'break', bars: 8 },
+        { kind: 'drop', bars: 8 },
+        { kind: 'outro', bars: 8 },
+      ],
+    }
+    const nav = useNav.getState()
+    const navBefore = { screen: nav.screen, recordId: nav.recordId }
+    let playlistId: string | undefined
+    try {
+      playlistId = await createDemoRecords({ specs: [spec], playlistName: `Smoke quick ${Date.now()}` })
+      const recordId = useLibrary.getState().library.playlists.find((p) => p.id === playlistId)?.recordIds[0]
+      smokeAssert(recordId, 'the demo record was not created')
+      const demo = recordOf(recordId)
+      const truthGrid = demo?.prep.grid
+      const truthPrime = demo?.prep.markers.find((m) => m.id === demo.prep.primeDropMarkerId)
+      smokeAssert(demo?.audio && truthGrid && truthPrime, 'the demo record has no grid or Prime Drop')
+      // As it would arrive from an import: analysed, nothing set by a human.
+      await api.savePrep(recordId, { markers: [], confirmed: false })
+      await smokeWaitFor('the record to arrive unprepared', () => {
+        const record = recordOf(recordId)
+        return record !== undefined && statusOf(record) !== 'prepared' && record.prep.grid === undefined
+      })
+      const plan = planQuickAccept([recordOf(recordId) as SelectorRecord], getAnalysisCached)
+      smokeAssert(plan.ready.length === 1, `the record was not offered for quick preparation: ${plan.refused.map((r) => r.reason).join('; ') || (plan.waiting.length ? 'still waiting for its analysis' : 'no reason')}`)
+      const result = await acceptQuick(plan.ready)
+      smokeAssert(result.accepted.length === 1, `the suggestions were not accepted: ${result.refused.map((r) => r.reason).join('; ')}`)
+      await smokeWaitFor('the record to be prepared, marked as not heard', () => {
+        const record = recordOf(recordId)
+        return record !== undefined && statusOf(record) === 'prepared' && record.prep.quick === true
+      })
+      const quick = recordOf(recordId) as SelectorRecord
+      const prime = quick.prep.markers.find((m) => m.id === quick.prep.primeDropMarkerId)
+      const grid = quick.prep.grid
+      smokeAssert(prime && grid, 'the accepted record has no Prime Drop or grid')
+      const primeSec = beatToSec(grid, prime.beat)
+      const truthSec = beatToSec(truthGrid, truthPrime.beat)
+      smokeAssert(Math.abs(primeSec - truthSec) < 0.05, `the accepted Prime Drop is at ${primeSec.toFixed(2)} s, the record's drop at ${truthSec.toFixed(2)} s`)
+      // Opened in Prepare it says it was not heard, and the grid step asks for a listen.
+      useNav.getState().go('prepare', { recordId })
+      await smokeWaitFor('the Prepare screen to say the record was accepted unheard', () => document.querySelector('[data-testid="prepare-quick-notice"]'), 10000)
+      smokeAssert(document.querySelector<HTMLElement>('[data-tutorial="prepare-steps"]')?.dataset.step === 'grid', 'a record accepted unheard shows its grid as checked')
+    } finally {
       useNav.getState().go(navBefore.screen, { recordId: navBefore.recordId })
       await flushSave().catch(() => false)
       closeRecord()
