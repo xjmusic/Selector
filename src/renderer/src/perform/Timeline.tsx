@@ -8,7 +8,7 @@ import type { DeckEffect } from '../engine/deckCore'
 import { deckLive, getPlayContext, sessionActions, sessionClock, sessionLock, sessionNow, useSession } from '../session/store'
 import { useLibrary } from '../state/library'
 import { toast } from '../state/toasts'
-import { drawTimeline, readPalette, type Palette, type PlayRole, type PlayScene, type TimelineLive, type TimelineScene } from './drawTimeline'
+import { LOW_MATCH_TITLE, drawTimeline, overLowMatchLabel, readPalette, type Palette, type PlayRole, type PlayScene, type TimelineLive, type TimelineScene } from './drawTimeline'
 import { onFrame } from './frame'
 import { registerVirtualAnchors } from '../onboarding/anchorRegistry'
 import type { VirtualAnchorId } from '../onboarding/model'
@@ -354,6 +354,9 @@ export function Timeline() {
     const handle = hit(x, y)
     const id = handle?.id ?? null
     event.currentTarget.style.cursor = handle ? (handle.disabled ? 'not-allowed' : 'ew-resize') : 'default'
+    // A canvas has one title; it explains the low-match strip while the pointer is on its label.
+    const title = overLowMatchLabel(layoutTimeline(size.current.height), x, y) ? LOW_MATCH_TITLE : ''
+    if (event.currentTarget.title !== title) event.currentTarget.title = title
     if (id !== pointer.current.hoverId) {
       pointer.current.hoverId = id
       paintRef.current()

@@ -12,6 +12,8 @@ import {
   playStartMasterBeat,
   primeDropMasterBeat,
   recordBeatOf,
+  sessionBarBeat,
+  moveEditMessage,
 } from './session'
 import { audioEndMasterBeat } from './timeline'
 import { LATE_FADE_IN_BEATS, bandGainsAt, gainsAt, isValidMove } from './transition'
@@ -816,7 +818,8 @@ describe('the executing side of the plan', () => {
     expect(planner.getState().log).toHaveLength(before + 1)
     // The entry says where the drag is now, and when.
     expect(edits()[0].masterBeat).toBe(0.6)
-    expect(edits()[0].message).toContain(`${s.toFixed(2)}→${(s + 6).toFixed(2)}`)
+    // In the session's bars, with where the fade was before the drag began.
+    expect(edits()[0].message).toContain(`incoming fades in over ${sessionBarBeat(transition.moves.high.inStart)}–${sessionBarBeat(s + 6)} (was ${sessionBarBeat(transition.moves.high.inStart)}–${sessionBarBeat(transition.moves.high.inEnd)})`)
     expect(planner.getUpcomingTransition()?.moves.high.inEnd).toBe(s + 6)
 
     // Another band is another drag…
@@ -834,7 +837,7 @@ describe('the executing side of the plan', () => {
     const last = snapshot[snapshot.length - 1]
     planner.editMove(transition.id, 'high', { inEnd: s + 5 }, 2)
     expect(snapshot[snapshot.length - 1]).toBe(last)
-    expect(last.message).toContain(`${(s + 4).toFixed(2)}`)
+    expect(last.message).toContain(`–${sessionBarBeat(s + 4)} (was`)
     // A reroll makes a new transition: its first edit is a new entry even for the same band.
     expect(planner.reroll(2).ok).toBe(true)
     const next = planner.getUpcomingTransition()
@@ -971,5 +974,14 @@ describe('the executing side of the plan', () => {
       }
       expect(playEndMasterBeat(state.plays[0])).toBeLessThanOrEqual(audioEndMasterBeat(first))
     }
+  })
+})
+
+describe('moveEditMessage', () => {
+  it('says what moved, in bars, and where it was', () => {
+    const before = { outStart: 64, outEnd: 96, inStart: 32, inEnd: 64 }
+    expect(moveEditMessage('low', before, { ...before, inEnd: 56 })).toBe('Low move edited: incoming fades in over 9.1–15.1 (was 9.1–17.1).')
+    expect(moveEditMessage('high', before, { ...before, outStart: 66.5 })).toBe('High move edited: outgoing fades out over 17.3+.50–25.1 (was 17.1–25.1).')
+    expect(moveEditMessage('mid', before, before)).toBe('Mid move edited: back where it was.')
   })
 })

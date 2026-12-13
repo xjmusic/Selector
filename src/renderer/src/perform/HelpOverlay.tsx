@@ -63,7 +63,7 @@ export function HelpOverlay({ onClose }: { onClose(): void }) {
                 <dt>
                   <i className="pf-key-swap" />
                 </dt>
-                <dd>Dotted red line: the low swap, placed where the two records’ low patterns are most alike (the LOW SIM strip).</dd>
+                <dd>Dotted red line: the low swap, placed where the two records’ low patterns are most alike (the LOW MATCH strip).</dd>
               </div>
             </dl>
           </section>

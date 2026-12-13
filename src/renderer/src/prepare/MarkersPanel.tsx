@@ -27,7 +27,7 @@ interface MarkersPanelProps {
 }
 
 /** The vocabulary in one line, for someone who knows cue points and not these words yet. */
-const LEGEND = 'Break: where another record can mix in or out. Drop: a main section. Prime Drop: your favourite one, like a cue at the drop; it always plays alone.'
+const LEGEND = 'Break: a part with less going on, where another record can mix in or out (a breakdown, or in hip-hop often a verse with the drums still in). Drop: a main section, such as the hook. Prime Drop: your favourite one, like a cue at the drop; it always plays alone.'
 
 const ROLE_PILL: Partial<Record<SectionRole, { className: string; text: string; title: string }>> = {
   'prime-drop': { className: 'pill pill-prime', text: 'Prime Drop', title: 'Your favourite part of the record: always played solo, nothing is mixed over it' },

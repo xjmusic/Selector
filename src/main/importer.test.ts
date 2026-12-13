@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ImportProgress, ImportSkipReason } from '@shared/types'
-import { Importer, contentKeyOf } from './importer'
+import { Importer, articleFor, contentKeyOf } from './importer'
 import { LibraryStore } from './store/LibraryStore'
 
 /** File-name endings whose sniff is held back this many ms, to make the workers finish out of file order. */
@@ -148,6 +148,9 @@ describe('Importer', () => {
     expect(second.imported).toHaveLength(1)
     expect(reasons(second.skipped)).toEqual({ duplicate: 2 })
     expect(second.alreadyInLibrary).toEqual([first.imported[0], first.imported[0]])
+    // Which record it matched is named: a renamed copy does not say so by its file name.
+    const title = library.getRecord(first.imported[0])?.title ?? ''
+    expect(second.skipped.map((s) => s.detail)).toEqual([expect.stringContaining(`Same audio as "${title}"`), expect.stringContaining(`Same audio as "${title}"`)])
     expect(library.snapshot().records).toHaveLength(2)
     // The record that was already there now also sits in the folder's playlist.
     const again = library.snapshot().playlists.find((p) => p.name === 'Again')
@@ -273,5 +276,12 @@ describe('contentKeyOf', () => {
     expect(await key(big((b) => void (b[b.length - 10] = 1)))).not.toBe(plain)
     // The middle is not read: that is the price of not hashing gigabytes, and why the key never justifies a delete.
     expect(await key(big((b) => void (b[350 * 1024] = 1)))).toBe(plain)
+  })
+})
+
+describe('articleFor', () => {
+  it('reads format names as they are said', () => {
+    expect(['MP3', 'm4a', 'AAC', 'AIFF', 'OGG'].map(articleFor)).toEqual(['an', 'an', 'an', 'an', 'an'])
+    expect(['FLAC', 'wav'].map(articleFor)).toEqual(['a', 'a'])
   })
 })

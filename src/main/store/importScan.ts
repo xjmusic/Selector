@@ -52,6 +52,9 @@ const fold = (path: string): string => (process.platform === 'win32' ? path.toLo
  * folder that cannot be read costs only itself. Never throws for anything it
  * finds on disk: what was not taken is in `skipped`, with the reason.
  */
+/** Playlist files from other players (M3U, M3U8, PLS, Serato and rekordbox exports are folders or databases, not files). */
+const PLAYLIST_FILE = /\.(m3u8?|pls)$/i
+
 export async function scanSources(paths: readonly string[], options: ScanOptions): Promise<ScanResult> {
   const files: ScannedFile[] = []
   const skipped: ImportSkip[] = []
@@ -62,6 +65,11 @@ export async function scanSources(paths: readonly string[], options: ScanOptions
   let namedNotAudio = 0
   let unnamedNotAudio = 0
   const notAudio = (name: string): void => {
+    // A playlist file is the one non-audio file a DJ meant to bring: say what became of it rather than "not audio".
+    if (PLAYLIST_FILE.test(name)) {
+      skipped.push({ name, reason: 'not-audio', detail: 'A playlist file: playlists are not imported yet. Import the folder its tracks are in; each folder becomes a playlist.' })
+      return
+    }
     if (namedNotAudio < MAX_NAMED_NOT_AUDIO) {
       namedNotAudio++
       skipped.push({ name, reason: 'not-audio' })

@@ -14,7 +14,7 @@ import {
   shiftGrid,
   snapToBeat,
   stretchGridTo,
-} from './gridMath'
+ playheadLabel } from './gridMath'
 
 const grid: BeatGrid = { bpm: 120, firstBeatSec: 0.1 }
 const fourFour: Meter = { beatsPerBar: 4, beatUnit: 4, downbeatOffset: 0 }
@@ -110,5 +110,13 @@ describe('positions and times', () => {
     expect(sameGrid(grid, { bpm: 120.01, firstBeatSec: 0.1 })).toBe(false)
     expect(sameGrid(undefined, undefined)).toBe(true)
     expect(sameGrid(grid, undefined)).toBe(false)
+  })
+})
+
+describe('playheadLabel', () => {
+  it('says nothing about bars before the first beat', () => {
+    const meter = { beatsPerBar: 4, beatUnit: 4, downbeatOffset: 0 }
+    expect(playheadLabel(meter, -1)).toBe('—')
+    expect(playheadLabel(meter, 0)).toBe('1.1')
   })
 })

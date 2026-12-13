@@ -123,7 +123,8 @@ export class SessionPlanner {
   /** Records barred from selection by `excludeRecord`, with the reason shown in every decision. */
   private readonly excluded = new Map<RecordId, string>()
   /** The log entry of the fade drag in progress, so the drag stays one entry however many steps it takes. */
-  private lastMoveEdit: { transitionId: TransitionId; band: Band; entry: LogEntry } | undefined
+  /** The drag being logged: its entry, and the move as it was before the drag began (for "was …"). */
+  private lastMoveEdit: { transitionId: TransitionId; band: Band; entry: LogEntry; from: BandMove } | undefined
   /** Titles of the records that were planned, so the log can still name one after it was deleted from the library. */
   private readonly plannedTitles = new Map<RecordId, string>()
 
@@ -509,18 +510,20 @@ export class SessionPlanner {
       ...edited,
       rationale: [...transition.rationale.filter((line) => !line.startsWith(editNote(band))), `${editNote(band)} by hand.`],
     })
-    const message = `${capitalise(band)} move edited: outgoing fades ${next.outStart.toFixed(2)}→${next.outEnd.toFixed(2)}, incoming fades ${next.inStart.toFixed(2)}→${next.inEnd.toFixed(2)} (master beats).`
     // A drag arrives as one edit per snapped step. As long as nothing else has been logged since the last step of the
     // same band of the same transition, it is still that drag: its one entry is brought up to date instead of repeated.
     const drag = this.lastMoveEdit
-    if (drag && drag.transitionId === transitionId && drag.band === band && this.log[this.log.length - 1] === drag.entry) {
+    const continuing = drag !== undefined && drag.transitionId === transitionId && drag.band === band && this.log[this.log.length - 1] === drag.entry
+    const from = continuing && drag ? drag.from : current
+    const message = moveEditMessage(band, from, next)
+    if (continuing && drag) {
       const entry: LogEntry = { masterBeat: Math.max(nowMasterBeat, drag.entry.masterBeat), kind: 'user', message }
       this.log[this.log.length - 1] = entry
-      this.lastMoveEdit = { transitionId, band, entry }
+      this.lastMoveEdit = { transitionId, band, entry, from }
       this.dirty = true
     } else {
       this.write(nowMasterBeat, 'user', message)
-      this.lastMoveEdit = { transitionId, band, entry: this.log[this.log.length - 1] }
+      this.lastMoveEdit = { transitionId, band, entry: this.log[this.log.length - 1], from }
     }
     this.commit()
     return OK
@@ -828,4 +831,33 @@ function capitalise(text: string): string {
 
 function editNote(band: Band): string {
   return `${capitalise(band)} move placed`
+}
+
+/**
+ * A master beat as the session's bar.beat (bars of four, counted from 1, as
+ * the log and the timeline ruler show them), with the part of a beat when a
+ * drag ended between beats.
+ */
+export function sessionBarBeat(masterBeat: number): string {
+  const whole = Math.floor(masterBeat + 1e-6)
+  const rest = masterBeat - whole
+  const label = `${Math.floor(whole / 4) + 1}.${(((whole % 4) + 4) % 4) + 1}`
+  return rest > 0.01 ? `${label}+${rest.toFixed(2).replace(/^0/, '')}` : label
+}
+
+/**
+ * What a hand edit of a fade changed, in the session's bars: only the side
+ * that moved, with where it was before. "892.00→892.00" told a DJ nothing.
+ */
+export function moveEditMessage(band: Band, before: BandMove, after: BandMove): string {
+  const span = (start: number, end: number): string => `${sessionBarBeat(start)}–${sessionBarBeat(end)}`
+  const parts: string[] = []
+  if (before.inStart !== after.inStart || before.inEnd !== after.inEnd) {
+    parts.push(`incoming fades in over ${span(after.inStart, after.inEnd)} (was ${span(before.inStart, before.inEnd)})`)
+  }
+  if (before.outStart !== after.outStart || before.outEnd !== after.outEnd) {
+    parts.push(`outgoing fades out over ${span(after.outStart, after.outEnd)} (was ${span(before.outStart, before.outEnd)})`)
+  }
+  const label = band.charAt(0).toUpperCase() + band.slice(1)
+  return `${label} move edited: ${parts.length > 0 ? parts.join('; ') : 'back where it was'}.`
 }
