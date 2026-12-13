@@ -13,7 +13,7 @@
 }
 
 .records-table .col-status {
-  width: 124px;
+  width: 140px;
 }
 
 .records-table .col-bpm {
@@ -116,12 +116,13 @@
     display: none;
   }
 
+  /* Wide enough for the longest pill, "Can't read file". */
   .records-table .col-status {
-    width: 120px;
+    width: 138px;
   }
 
   .records-table .col-markers {
-    width: 150px;
+    width: 140px;
   }
 
   .records-table .col-actions {

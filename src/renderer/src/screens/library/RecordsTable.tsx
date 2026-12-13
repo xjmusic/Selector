@@ -61,7 +61,6 @@ interface Props {
 export const ROW_HEIGHT = 47
 /** Shorter lists are rendered whole: nothing to gain, and every row stays findable with Ctrl+F-style tooling. */
 const WINDOW_FROM_ROWS = 120
-const COLUMN_COUNT = 9
 
 const ACQUIRE_LABEL: Partial<Record<AcquireStatus['stage'], string>> = {
   searching: 'Searching Beatport',
@@ -411,9 +410,14 @@ export function RecordsTable({ records, sort, onSort, actions, selection, remova
           </tr>
         </thead>
         <tbody>
+          {/*
+            The rows not rendered, as one tall row above and one below. A single cell, deliberately without colSpan:
+            narrow windows hide columns, and a cell spanning more columns than are showing would add columns to
+            this fixed-layout table and squeeze the title.
+          */}
           {range.start > 0 && (
             <tr className="records-spacer" aria-hidden="true">
-              <td colSpan={COLUMN_COUNT} style={{ height: range.start * ROW_HEIGHT }} />
+              <td style={{ height: range.start * ROW_HEIGHT }} />
             </tr>
           )}
           {shown.map((record) => (
@@ -428,7 +432,7 @@ export function RecordsTable({ records, sort, onSort, actions, selection, remova
           ))}
           {range.end < records.length && (
             <tr className="records-spacer" aria-hidden="true">
-              <td colSpan={COLUMN_COUNT} style={{ height: (records.length - range.end) * ROW_HEIGHT }} />
+              <td style={{ height: (records.length - range.end) * ROW_HEIGHT }} />
             </tr>
           )}
         </tbody>
