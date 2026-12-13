@@ -106,7 +106,10 @@ export const sessionActions = {
   start: (playlistId: PlaylistId): Promise<CommandResult> => getSessionController().start(playlistId),
   stop: (): void => getSessionController().stop(),
   /** Opens the audio output ahead of Start (see `SessionController.warm`). */
-  warm: (): void => getSessionController().warm(),
+  warm: (): void => {
+    getSessionController().warm()
+    void engine?.wake().catch(() => undefined)
+  },
   /** Loads the first two records of the session Start would begin on this playlist (see `SessionController.prime`). */
   prime: (playlistId: PlaylistId): Promise<void> => getSessionController().prime(playlistId),
   /** Lets go of what `prime` loaded and lets the output go idle: nobody is about to press Start. */

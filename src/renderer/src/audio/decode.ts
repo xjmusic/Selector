@@ -5,8 +5,9 @@
  * which is what Beatport sells for lossless purchases, so anything it rejects
  * is offered to the pure decoders in src/dsp.
  */
-import { decodeAiff, decodeWav, sniffAudioFormat } from '@dsp/decode'
+import { decodeAiff, decodeWav, plainWavSampleRate, sniffAudioFormat } from '@dsp/decode'
 import { audioUrl } from '@shared/ipc'
+import { discardBuffers } from './discard'
 import { getDeckDspClient } from './dspClient'
 import type { RecordId } from '@shared/types'
 
@@ -18,6 +19,11 @@ export interface LoadedAudio {
   channels: Float32Array[]
   sampleRate: number
   durationSec: number
+  /**
+   * True when nothing else refers to `channels`: whoever is done with them may
+   * free them at once (see discard.ts), which detaches them.
+   */
+  owned?: boolean
 }
 
 let decodeSampleRate = 48000
@@ -79,9 +85,11 @@ async function decodeWithPlatform(bytes: ArrayBuffer): Promise<LoadedAudio> {
  *
  * - AIFF goes straight to the pure decoder: Chromium cannot read it, and
  *   finding that out cost a copy of the whole file each time.
- * - WAV is tried on Chromium first (it resamples to the device rate, so the
- *   deck plays it sample for sample) and falls back to the pure decoder for
- *   the variants Chromium rejects; this is the one format that needs the copy.
+ * - WAV at the device's own sample rate goes straight to the pure decoder
+ *   too. At any other rate it is tried on Chromium first (which converts to
+ *   the device rate, so the deck plays it sample for sample) and falls back to
+ *   the pure decoder for the variants Chromium rejects; this is the one case
+ *   that needs the copy.
  * - Everything else is Chromium's alone.
  */
 export async function decodeAudioBytes(bytes: ArrayBuffer, what = 'audio', decodePcm: PcmDecoder = decodePcmOffThread): Promise<LoadedAudio> {
@@ -99,11 +107,19 @@ export async function decodeAudioBytes(bytes: ArrayBuffer, what = 'audio', decod
   }
   if (format === 'aiff') return pure('aiff', bytes)
   if (format === 'wav') {
+    // Plain PCM at the very rate the decks play at needs nothing Chromium adds (it would only convert the rate):
+    // the pure decoder reads it sample for sample in the worker, the file is handed over instead of copied, and
+    // Chromium's own working copies never exist. For a seven-minute WAV that is some 400 MB less at the peak.
+    if (plainWavSampleRate(bytes) === decodeSampleRate) return pure('wav', bytes)
+    let decoded: LoadedAudio
     try {
-      return await decodeWithPlatform(bytes.slice(0))
+      decoded = await decodeWithPlatform(bytes.slice(0))
     } catch {
       return pure('wav', bytes)
     }
+    // The fallback was not needed: the file itself (76 MB for seven minutes) goes now, not at the next collection.
+    discardBuffers([bytes])
+    return decoded
   }
   try {
     return await decodeWithPlatform(bytes)
@@ -143,5 +159,6 @@ export async function loadRecordAudio(recordId: RecordId, cacheBust?: string, ti
     )
   }
   const bytes = await response.arrayBuffer()
-  return decodeAudioBytes(bytes, `audio of ${name}`)
+  // Decoded here and now for this caller alone.
+  return { ...(await decodeAudioBytes(bytes, `audio of ${name}`)), owned: true }
 }

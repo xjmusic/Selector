@@ -68,7 +68,7 @@ export function deckLoadingWords(status: string, progress: number, targetBpm: nu
 export function primeWords(primed: { total: number; ready: number; progress: number; settled: boolean }): string {
   const records = `${primed.total} record${primed.total === 1 ? '' : 's'}`
   if (!primed.settled) return `Loading ${primed.total === 1 ? 'the first record' : `the first ${records}`}… ${Math.round(primed.progress * 100)}%`
-  if (primed.ready === primed.total) return primed.total === 1 ? 'The first record is loaded: Start is instant.' : `The first ${records} are loaded: Start is instant.`
+  if (primed.ready === primed.total) return primed.total === 1 ? 'The first record is loaded.' : `The first ${records} are loaded.`
   // Whatever could not be loaded is reported, with its reason, by the start itself.
   return primed.ready > 0 ? `${primed.ready} of ${records} loaded.` : ''
 }

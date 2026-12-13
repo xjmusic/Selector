@@ -79,6 +79,43 @@ const WAVE_FORMAT_PCM = 1
 const WAVE_FORMAT_IEEE_FLOAT = 3
 const WAVE_FORMAT_EXTENSIBLE = 0xfffe
 
+/**
+ * The sample rate of a WAV file that `decodeWav` can read, from its header
+ * alone; null for anything else (not a WAV, a compressed WAV, a sample size
+ * `decodeWav` refuses). Lets a caller decide where to decode a file without
+ * reading its audio.
+ */
+export function plainWavSampleRate(data: Bytes): number | null {
+  const view = viewOf(data)
+  if (fourCC(view, 0) !== 'RIFF' || fourCC(view, 8) !== 'WAVE') return null
+  let offset = 12
+  while (offset + 8 <= view.byteLength) {
+    const size = view.getUint32(offset + 4, true)
+    const body = offset + 8
+    if (fourCC(view, offset) === 'fmt ') {
+      if (size < 16 || body + 16 > view.byteLength) return null
+      let format = view.getUint16(body, true)
+      const channelCount = view.getUint16(body + 2, true)
+      const sampleRate = view.getUint32(body + 4, true)
+      const blockAlign = view.getUint16(body + 12, true)
+      const bits = view.getUint16(body + 14, true)
+      if (format === WAVE_FORMAT_EXTENSIBLE) {
+        if (size < 40 || body + 26 > view.byteLength) return null
+        format = view.getUint16(body + 24, true)
+      }
+      if (channelCount < 1 || !(sampleRate > 0)) return null
+      const bytesPerSample = blockAlign > 0 ? blockAlign / channelCount : Math.ceil(bits / 8)
+      if (!Number.isInteger(bytesPerSample)) return null
+      if (format === WAVE_FORMAT_IEEE_FLOAT) return bytesPerSample === 4 || bytesPerSample === 8 ? sampleRate : null
+      if (format === WAVE_FORMAT_PCM) return bytesPerSample >= 1 && bytesPerSample <= 4 ? sampleRate : null
+      return null
+    }
+    if (fourCC(view, offset) === 'data') return null
+    offset = body + size + (size & 1)
+  }
+  return null
+}
+
 /** Decodes RIFF/WAVE: PCM 8/16/24/32-bit, IEEE float 32/64-bit, plain or WAVE_FORMAT_EXTENSIBLE. */
 export function decodeWav(data: Bytes): DecodedAudio {
   const view = viewOf(data)

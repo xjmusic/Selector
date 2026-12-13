@@ -11,6 +11,8 @@
  *   prepareDeck → scheduleDeck → applyTransition (in) → … → applyTransition (out)
  *   → setPlayEnd → (ends by itself) or releaseDeck
  */
+import { discardBuffers } from '../audio/discard'
+import { entriesToEvict, sparesToDrop } from './preparedCache'
 import { masterBeatOf, recordBeatOf } from '@core/timeline'
 import { BANDS } from '@shared/types'
 import type { Band, Play, PlayId, RecordAnalysis, SelectorRecord, Transition } from '@shared/types'
@@ -32,7 +34,7 @@ import {
   userGainFor,
   type MasterBus,
 } from './graph'
-import { cutForStretch, finishPreparedDeck, prepareKey, type PreparedDeck } from './prepare'
+import { cutForStretch, finishPreparedDeck, prepareKey, type CutForStretch, type PreparedDeck } from './prepare'
 
 /** Shortest time between `start()` and master beat 0: room to get the first deck's start message to the audio thread. */
 export const MIN_START_LEAD_SEC = 0.15
@@ -228,6 +230,8 @@ export class MixEngine {
   /** Prepared audio not yet handed to a deck, most recently used last. */
   private readonly prepared = new Map<string, PreparedDeck>()
   private readonly preparing = new Map<string, PrepareJob>()
+  /** Settles when the preparation that is running (if any) is over; see `obtainPrepared`. */
+  private preparingTurn: Promise<void> = Promise.resolve()
   private readonly incomingByPlay = new Map<PlayId, Transition>()
   private readonly outgoingByPlay = new Map<PlayId, Transition>()
   /** Plays whose deck must come on silent because their transition is being withheld (see `holdDeckSilent`). */
@@ -235,6 +239,8 @@ export class MixEngine {
   private readonly listeners = new Set<(event: MixEngineEvent) => void>()
   private stopTimer: ReturnType<typeof setTimeout> | undefined
   private readonly clockFallback: () => ClockFallback
+  /** A screen wants the output open although nothing plays (see `wake`). */
+  private keepAwake = false
   /** Set while the session runs on the stand-in clock because the context's own does not advance. */
   private simulated: TimeSource | null = null
   private simulatedTimer: ReturnType<typeof setInterval> | undefined
@@ -350,9 +356,25 @@ export class MixEngine {
    * `start` resumes it; the context, worklet and limiter stay loaded.
    */
   idle(): void {
+    this.keepAwake = false
     const context = this.context
     if (!context || this.clock || this.stopTimer !== undefined) return
     if (context.state === 'running') void context.suspend().catch(() => undefined)
+  }
+
+  /**
+   * Opens the output if it is not open yet and keeps it running although
+   * nothing plays: a screen that is about to play (pre-flight) or that shows
+   * what the device reports (Settings → Audio) is up. A context that was let
+   * go idle reports no latency and costs a resume on Start. Undone by `idle`.
+   */
+  async wake(): Promise<void> {
+    this.keepAwake = true
+    await this.init()
+    const context = this.context
+    // Under SELECTOR_SMOKE_NO_AUDIO=1 the output must stay closed, as on a machine without one.
+    if (!context || !this.keepAwake || this.clock || this.clockFallback() === 'force') return
+    if (context.state === 'suspended') await context.resume().catch(() => undefined)
   }
 
   /**
@@ -418,8 +440,8 @@ export class MixEngine {
     this.stopTimer = setTimeout(
       () => {
         this.stopTimer = undefined
-        // Nothing is playing: let the device go idle until the next start.
-        void context.suspend().catch(() => undefined)
+        // Nothing is playing: let the device go idle until the next start, unless a screen that is about to play is up.
+        if (!this.keepAwake) void context.suspend().catch(() => undefined)
       },
       (STOP_FADE_SEC + 0.03) * 1000,
     )
@@ -685,15 +707,27 @@ export class MixEngine {
       // Room is made before the new audio is built rather than after: the build itself peaks at about three times
       // the size of the result (decoded record, cut, stretched), on top of whatever is being kept.
       this.trimSpares(MAX_PREPARED_ENTRIES - 1)
-      const promise = (async (): Promise<PreparedDeck> => {
-        await this.init()
-        // The decoded record (about 160 MB for seven minutes) is only needed until the part that will be heard has
-        // been cut out of it. It lives in this block alone, so nothing holds on to it while the stretch runs.
-        const cut = cutForStretch(record, play, targetBpm, await this.loadAudio(record))
-        if (abort.signal.aborted) throw new DOMException('Preparation was cancelled.', 'AbortError')
+      const build = async (): Promise<PreparedDeck> => {
+        // The decoded record (about 160 MB for seven minutes) is only needed as the stretcher's input. It is handed
+        // to the worker itself, never copied here, and goes when that worker is replaced after the job.
+        const audio = await this.loadAudio(record)
+        let cut: CutForStretch
+        try {
+          // Audio decoded for this deck alone goes to the stretcher as it is; anything else is copied first.
+          cut = cutForStretch(record, play, targetBpm, audio, { take: audio.owned === true })
+        } catch (error) {
+          if (audio.owned) discardBuffers(audio.channels)
+          throw error
+        }
+        // Channels beyond the two a deck plays are not handed on; freed now rather than at the next collection.
+        if (audio.owned) discardBuffers(audio.channels.slice(2))
+        if (abort.signal.aborted) {
+          discardBuffers(cut.channels)
+          throw new DOMException('Preparation was cancelled.', 'AbortError')
+        }
         for (const listener of progress) listener(LOAD_SHARE)
         const channels = await this.dsp.stretch(
-          { channels: cut.channels, sampleRate: cut.sampleRate, ratio: cut.span.ratio },
+          { channels: cut.channels, sampleRate: cut.sampleRate, ratio: cut.span.ratio, ...(cut.skipFrames > 0 ? { skipFrames: cut.skipFrames } : {}) },
           {
             signal: abort.signal,
             onProgress: (fraction) => {
@@ -703,9 +737,30 @@ export class MixEngine {
         )
         const prepared = finishPreparedDeck(record, play, targetBpm, cut, channels)
         // Finished for nobody (every play that wanted it was rerolled away while the last message was in flight).
-        if (abort.signal.aborted) throw new DOMException('Preparation was cancelled.', 'AbortError')
+        if (abort.signal.aborted) {
+          discardBuffers(prepared.channels)
+          throw new DOMException('Preparation was cancelled.', 'AbortError')
+        }
         this.remember(prepared)
         return prepared
+      }
+      const promise = (async (): Promise<PreparedDeck> => {
+        await this.init()
+        // One record at a time, from reading its file to the end of its stretch. Each step holds two to three
+        // times the size of the record for a moment; two records side by side (the first two of a session, or a
+        // reroll on top of the record after it) doubled the peak for nothing, since the stretches queue anyway.
+        const before = this.preparingTurn
+        let finished: () => void = () => undefined
+        this.preparingTurn = new Promise<void>((resolve) => {
+          finished = resolve
+        })
+        await before
+        try {
+          if (abort.signal.aborted) throw new DOMException('Preparation was cancelled.', 'AbortError')
+          return await build()
+        } finally {
+          finished()
+        }
       })()
       const started: PrepareJob = { promise, abort, users: 0, progress }
       job = started
@@ -742,17 +797,32 @@ export class MixEngine {
    * record is locked in) or when nobody is about to start a session.
    */
   dropSparePrepared(): void {
+    this.trimSpares(0)
+  }
+
+  /** Keys of the prepared records a play is waiting for; these are never dropped. */
+  private preparedInUse(): Set<string> {
     const inUse = new Set<string>()
     for (const slot of this.slots.values()) if (slot.status === 'ready' || slot.status === 'preparing') inUse.add(slot.key)
-    for (const key of [...this.prepared.keys()]) if (!inUse.has(key)) this.prepared.delete(key)
+    return inUse
+  }
+
+  /**
+   * Drops a prepared record no play is waiting for and frees its audio at
+   * once. (A deck that is playing took the arrays with it when it was
+   * scheduled; what is left of those here is already empty.)
+   */
+  private forget(key: string): void {
+    const entry = this.prepared.get(key)
+    if (!entry) return
+    this.prepared.delete(key)
+    const held = [...this.slots.values()].some((slot) => slot.prepared === entry && slot.status !== 'scheduled')
+    if (!held) discardBuffers(entry.channels)
   }
 
   /** Keeps at most `keep` prepared records that no play is waiting for, the most recently used ones. */
   private trimSpares(keep: number): void {
-    const inUse = new Set<string>()
-    for (const slot of this.slots.values()) if (slot.status === 'ready' || slot.status === 'preparing') inUse.add(slot.key)
-    const spares = [...this.prepared.keys()].filter((key) => !inUse.has(key))
-    for (const key of spares.slice(0, Math.max(0, spares.length - keep))) this.prepared.delete(key)
+    for (const key of sparesToDrop([...this.prepared.keys()], this.preparedInUse(), keep)) this.forget(key)
   }
 
   /** Bytes of stretched audio held ready on the main thread (decks that are playing own theirs in the audio thread). */
@@ -765,16 +835,8 @@ export class MixEngine {
   private remember(prepared: PreparedDeck): void {
     this.prepared.delete(prepared.key)
     this.prepared.set(prepared.key, prepared)
-    const inUse = new Set<string>()
-    for (const slot of this.slots.values()) if (slot.status === 'ready' || slot.status === 'preparing') inUse.add(slot.key)
-    let bytes = 0
-    for (const entry of this.prepared.values()) bytes += entry.bytes
-    for (const [key, entry] of this.prepared) {
-      if (this.prepared.size <= MAX_PREPARED_ENTRIES && bytes <= MAX_PREPARED_BYTES) break
-      if (inUse.has(key)) continue
-      this.prepared.delete(key)
-      bytes -= entry.bytes
-    }
+    const entries = [...this.prepared.values()].map((entry) => ({ key: entry.key, bytes: entry.bytes }))
+    for (const key of entriesToEvict(entries, this.preparedInUse(), { maxEntries: MAX_PREPARED_ENTRIES, maxBytes: MAX_PREPARED_BYTES })) this.forget(key)
   }
 
   // --- scheduling ---------------------------------------------------------------
@@ -878,7 +940,7 @@ export class MixEngine {
 
   private releaseAll(): void {
     for (const playId of [...this.slots.keys()]) this.releaseDeck(playId)
-    this.prepared.clear()
+    for (const key of [...this.prepared.keys()]) this.forget(key)
     this.silentUntilTransition.clear()
   }
 

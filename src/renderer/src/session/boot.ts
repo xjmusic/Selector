@@ -6,6 +6,7 @@
  */
 import { startOutputDevices } from '../audio/outputDevices'
 import { useLibrary } from '../state/library'
+import './outputSmokeChecks'
 import './smokeChecks'
 import { getSessionController } from './store'
 

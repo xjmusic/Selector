@@ -6,7 +6,8 @@ import type { BeatGrid, RecordAnalysis, RecordId } from '@shared/types'
 export type DspJob =
   | { op: 'analyze'; recordId: RecordId; channels: Float32Array[]; sampleRate: number; grid?: BeatGrid }
   | { op: 'refresh'; analysis: RecordAnalysis; channels: Float32Array[]; sampleRate: number; grid: BeatGrid }
-  | { op: 'stretch'; channels: Float32Array[]; sampleRate: number; ratio: number }
+  /** `skipFrames`: leading frames of `channels` that are not part of what is stretched (the record before the play starts). */
+  | { op: 'stretch'; channels: Float32Array[]; sampleRate: number; ratio: number; skipFrames?: number }
   | { op: 'synth'; options: SynthOptions; wav: boolean }
   | { op: 'decode'; bytes: ArrayBuffer; format: 'wav' | 'aiff' }
 

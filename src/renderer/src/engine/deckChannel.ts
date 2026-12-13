@@ -3,6 +3,7 @@
  * record, its node graph and the automation of its band gains. Shared by the
  * live engine and the offline renderer so both run the same code.
  */
+import { discardBuffers } from '../audio/discard'
 import { masterBeatOf } from '@core/timeline'
 import { fadeLawOf } from '@core/transition'
 import { BANDS } from '@shared/types'
@@ -206,7 +207,13 @@ export class DeckChannel {
     if (this.disposed) return
     this.send({ type: 'dispose' })
     this.disposed = true
-    this.node.port.onmessage = null
+    // The worklet's last message hands the audio back; it is freed here and now (see discard.ts).
+    const port = this.node.port
+    port.onmessage = (event: MessageEvent<DeckReport>) => {
+      if (event.data.type !== 'returned') return
+      port.onmessage = null
+      discardBuffers(event.data.channels)
+    }
     try {
       this.node.disconnect()
     } catch {

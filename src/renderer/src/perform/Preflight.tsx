@@ -13,9 +13,10 @@ import { LogPanel } from './LogPanel'
 import { deckLoadingWords, defaultPlaylistId, likelyPlayable, primeWords, summarisePlaylist } from './preflightModel'
 import { formatBarBeat, formatElapsed } from './timelineMath'
 
-const formatBarsOfBeats = (beats: number): string => {
+/** Beats as bars of 4/4, the unit a DJ counts a lead-in with. */
+const barsOfBeats = (beats: number): string => {
   const bars = beats / 4
-  return `${Number.isInteger(bars) ? bars : bars.toFixed(2)} bar${bars === 1 ? '' : 's'}`
+  return Number.isInteger(bars) ? String(bars) : bars.toFixed(2)
 }
 
 /** README 9a: the tempo is chosen before playback and the session sticks to it. */
@@ -286,7 +287,7 @@ export function Preflight() {
                     <strong>No repeats for a while.</strong> The most recently played <span className="num">{Math.round(settings.recentExclusionRatio * 100)}%</span> of the playlist is never picked next.
                   </li>
                   <li>
-                    <strong>Lock-in.</strong> You can swap the next record until <span className="num">{formatBarsOfBeats(settings.lockLeadBeats)}</span> (<span className="num">{settings.lockLeadBeats}</span> beats)
+                    <strong>Lock-in.</strong> You can swap the next record until <span className="num">{barsOfBeats(settings.lockLeadBeats)}</span> {settings.lockLeadBeats === 4 ? 'bar' : 'bars'} (<span className="num">{settings.lockLeadBeats}</span> beats)
                     before its mix starts; after that only the fades can be changed.
                   </li>
                   <li>

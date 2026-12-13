@@ -51,7 +51,10 @@ scope.onmessage = (event) => {
         break
       }
       case 'stretch': {
-        const result = timeStretch(job.channels, job.sampleRate, job.ratio, { onProgress: (fraction) => onProgress(fraction) })
+        // A view, not a copy: the whole decoded record was handed over so that the page never holds it twice.
+        const skip = job.skipFrames ?? 0
+        const input = skip > 0 ? job.channels.map((channel) => channel.subarray(skip)) : job.channels
+        const result = timeStretch(input, job.sampleRate, job.ratio, { onProgress: (fraction) => onProgress(fraction) })
         scope.postMessage({ id, type: 'result', result }, buffersOf(result))
         break
       }

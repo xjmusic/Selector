@@ -73,21 +73,28 @@ export interface PrepareInput {
 /** The part of a record a play can be heard in, cut out of the decoded audio and ready for the stretcher. */
 export interface CutForStretch {
   span: StretchSpan
-  /** Copies the caller owns: the stretcher may take (detach) them. */
+  /** Arrays the caller owns: the stretcher may take (detach) them. */
   channels: Float32Array[]
+  /** Leading frames of `channels` that are before the span and must be left out of the stretch. */
+  skipFrames: number
   sampleRate: number
 }
 
 /**
- * Cuts the span to stretch out of the decoded audio. The result does not refer
- * to `audio`, so the caller can let the whole decoded record go before the
- * stretch starts.
+ * The span to stretch, out of the decoded audio.
+ *
+ * By default it is copied out, so the result does not refer to `audio` (which
+ * may be shared, or a view the decoder owns). With `take` the decoded arrays
+ * themselves are handed on, with the number of frames to skip: for audio that
+ * was decoded for this deck alone, which saves holding a seven-minute record
+ * twice (160 MB each) for the moment between the copy and the release.
  */
 export function cutForStretch(
   record: SelectorRecord,
   play: Pick<Play, 'startRecordBeat'>,
   targetBpm: number,
   audio: { channels: readonly Float32Array[]; sampleRate: number },
+  options: { take?: boolean } = {},
 ): CutForStretch {
   const grid = record.prep.grid
   if (!grid) throw new Error(`"${record.title}" has no beat grid, so it cannot be brought to the session tempo.`)
@@ -96,8 +103,9 @@ export function cutForStretch(
   if (span.startFrame >= audio.channels[0].length) {
     throw new Error(`"${record.title}" starts at beat ${play.startRecordBeat}, which is past the end of its audio.`)
   }
+  if (options.take) return { span, channels: audio.channels.slice(0, 2), skipFrames: span.startFrame, sampleRate: audio.sampleRate }
   // Copies: the decoded audio may be shared (and may be a view the decoder owns), while the stretcher takes what it is given.
-  return { span, channels: audio.channels.slice(0, 2).map((channel) => channel.slice(span.startFrame)), sampleRate: audio.sampleRate }
+  return { span, channels: audio.channels.slice(0, 2).map((channel) => channel.slice(span.startFrame)), skipFrames: 0, sampleRate: audio.sampleRate }
 }
 
 export function finishPreparedDeck(
