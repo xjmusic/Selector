@@ -1,10 +1,24 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ImportProgress, ImportSkipReason } from '@shared/types'
 import { Importer, contentKeyOf } from './importer'
 import { LibraryStore } from './store/LibraryStore'
+
+/** File-name endings whose sniff is held back this many ms, to make the workers finish out of file order. */
+const slowSniff = vi.hoisted(() => new Map<string, number>())
+vi.mock('./store/audioTags', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./store/audioTags')>()
+  return {
+    ...real,
+    sniffAudio: async (path: string) => {
+      const delay = [...slowSniff].find(([ending]) => path.endsWith(ending))?.[1]
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
+      return real.sniffAudio(path)
+    },
+  }
+})
 
 let root: string
 let library: LibraryStore
@@ -147,6 +161,23 @@ describe('Importer', () => {
     expect(result.imported).toHaveLength(1)
     expect(reasons(result.skipped)).toEqual({ duplicate: 1 })
     expect(readdirSync(join(root, 'library', 'records'))).toHaveLength(1)
+  })
+
+  it('keeps the first copy in folder order, however late it is read', async () => {
+    put('Twice/01 - Artist - First.wav', wav(5))
+    put('Twice/02 - Artist - Middle.wav', wav(6))
+    put('Twice/sub/later copy.wav', wav(5))
+    slowSniff.set('First.wav', 80)
+    try {
+      const result = await importer.run([join(root, 'music', 'Twice')], { importId: 'a' })
+      expect(result.imported).toHaveLength(2)
+      expect(result.skipped).toEqual([expect.objectContaining({ name: 'later copy.wav', reason: 'duplicate' })])
+      const playlist = library.snapshot().playlists[0]
+      const titles = playlist.recordIds.map((id) => library.snapshot().records.find((r) => r.id === id)?.title)
+      expect(titles).toEqual(['First', 'Middle'])
+    } finally {
+      slowSniff.clear()
+    }
   })
 
   it('recognises a file imported before content keys were stored', async () => {

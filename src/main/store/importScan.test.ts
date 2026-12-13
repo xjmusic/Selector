@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { scanSources } from './importScan'
+import { MAX_NAMED_NOT_AUDIO, scanSources } from './importScan'
 
 let root: string
 const put = (relative: string, content = 'x'): string => {
@@ -61,6 +61,14 @@ describe('scanSources', () => {
     const { files, skipped } = await scanSources([join(root, 'Many')], { maxFiles: 10 })
     expect(files).toHaveLength(10)
     expect(skipped).toEqual([expect.objectContaining({ reason: 'too-many', name: '2 more files' })])
+  })
+
+  it('names only so many non-audio files and counts the rest', async () => {
+    for (let i = 0; i < MAX_NAMED_NOT_AUDIO + 3; i++) put(`Docs/${i}.txt`)
+    const { files, skipped } = await scanSources([join(root, 'Docs')], { maxFiles: 10 })
+    expect(files).toHaveLength(0)
+    expect(skipped).toHaveLength(MAX_NAMED_NOT_AUDIO + 1)
+    expect(skipped[skipped.length - 1]).toEqual({ name: '3 more files', reason: 'not-audio', count: 3 })
   })
 
   it('takes a file once however often it is named, and stays out of excluded folders', async () => {

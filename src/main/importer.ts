@@ -149,6 +149,12 @@ export class Importer {
     }
     /** Content key → index of the first file of this batch that has it. */
     const firstInBatch = new Map<string, number>()
+    /**
+     * claimTurns[i] settles once file i has made (or given up) its claim on its content. Workers take files in index
+     * order, so file i only ever waits on files already being worked on: no deadlock, and cancellation cannot strand it.
+     */
+    const passClaimTurn: (() => void)[] = []
+    const claimTurns: Promise<void>[] = Array.from({ length: total }, (_, i) => new Promise<void>((settle) => void (passClaimTurn[i] = settle)))
 
     const findExisting = async (key: string, sizeBytes: number): Promise<RecordId | undefined> => {
       const direct = known.get(key)
@@ -175,6 +181,7 @@ export class Importer {
       const skip = (reason: ImportSkip['reason'], detail?: string): Outcome => ({ kind: 'skip', skip: { name, reason, ...(detail ? { detail } : {}) } })
       let dir: string | undefined
       let claimed: string | undefined
+      const passTurn = passClaimTurn[fileIndex]
       try {
         const format = audioFormatOf(file.path)
         const sniff = await sniffAudio(file.path)
@@ -187,11 +194,15 @@ export class Importer {
         const target = targetOf(file)
         const existing = await findExisting(contentKey, file.sizeBytes)
         if (existing) return { kind: 'link', link: { recordId: existing, target }, name }
+        // Claims are made in file order: without waiting, a later copy of the same content whose hash happened to finish
+        // first would become the record, with its own name, and the folder's playlist would lose its order.
+        if (fileIndex > 0) await claimTurns[fileIndex - 1]
         // Claimed synchronously after the last await above, so two workers cannot both take the same content as new.
         const earlier = firstInBatch.get(contentKey)
         if (earlier !== undefined) return { kind: 'repeat', ofIndex: earlier, target, name }
         firstInBatch.set(contentKey, fileIndex)
         claimed = contentKey
+        passTurn()
 
         // Tags are a convenience: a reader that fails leaves the file name to go by.
         const tags: AudioTags = await readAudioTags(file.path).catch(() => ({ sources: [] }))
@@ -232,6 +243,10 @@ export class Importer {
         // Let a later copy of the same content have its own try.
         if (claimed !== undefined && firstInBatch.get(claimed) === fileIndex) firstInBatch.delete(claimed)
         return skip('unreadable', messageOf(error))
+      } finally {
+        // A file that never reached its claim (damaged, unsupported, already in the library, failed) must not hold up
+        // the files after it. Passing twice is harmless.
+        passTurn()
       }
     }
 
@@ -264,6 +279,13 @@ export class Importer {
             links.push(outcome.link)
             result.skipped.push({ name: outcome.name, reason: 'duplicate' })
           } else if (outcome.kind === 'repeat') {
+            // Its first occurrence comes earlier in file order, so its outcome is known. If that copy failed, this file
+            // shares its fate rather than being called a duplicate of a record that does not exist.
+            const firstOutcome = outcomes[outcome.ofIndex]
+            if (firstOutcome?.kind === 'skip') {
+              result.skipped.push({ ...firstOutcome.skip, name: outcome.name })
+              continue
+            }
             pendingRepeats.push(outcome)
             result.skipped.push({ name: outcome.name, reason: 'duplicate', detail: 'The same file is in this import twice.' })
           } else result.skipped.push(outcome.skip)

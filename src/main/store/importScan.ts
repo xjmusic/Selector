@@ -12,6 +12,11 @@ export const MAX_AUDIO_FILE_BYTES = 2 * 1024 * 1024 * 1024
 const SKIPPED_FOLDERS = new Set(['$recycle.bin', 'system volume information', '__macosx', 'node_modules'])
 /** Files every OS scatters through music folders; passed over without a word, like dot-files. */
 const SILENT_FILES = new Set(['thumbs.db', 'desktop.ini', 'ehthumbs.db'])
+/**
+ * Non-audio files listed by name; the rest are only counted. Someone who drops their whole Documents folder would
+ * otherwise have every file in it named in a result that is held in memory and sent to the window.
+ */
+export const MAX_NAMED_NOT_AUDIO = 500
 
 export interface ScannedFile {
   path: string
@@ -54,6 +59,14 @@ export async function scanSources(paths: readonly string[], options: ScanOptions
   const seenDirs = new Set<string>()
   const excluded = (options.exclude ?? []).map((dir) => fold(resolve(dir)))
   let overflow = 0
+  let namedNotAudio = 0
+  let unnamedNotAudio = 0
+  const notAudio = (name: string): void => {
+    if (namedNotAudio < MAX_NAMED_NOT_AUDIO) {
+      namedNotAudio++
+      skipped.push({ name, reason: 'not-audio' })
+    } else unnamedNotAudio++
+  }
 
   const isExcluded = (dir: string): boolean =>
     excluded.some((root) => {
@@ -64,7 +77,7 @@ export async function scanSources(paths: readonly string[], options: ScanOptions
   const takeFile = (path: string, sizeBytes: number, topFolder: string | undefined): void => {
     const name = basename(path)
     if (!isAudioFileName(name)) {
-      skipped.push({ name, reason: 'not-audio' })
+      notAudio(name)
       return
     }
     if (sizeBytes === 0) {
@@ -122,7 +135,7 @@ export async function scanSources(paths: readonly string[], options: ScanOptions
           subfolders.push(full)
         } else if (entry.isFile()) {
           if (!isAudioFileName(name)) {
-            skipped.push({ name, reason: 'not-audio' })
+            notAudio(name)
             continue
           }
           const stat = await fs.stat(full).catch(() => null)
@@ -156,11 +169,16 @@ export async function scanSources(paths: readonly string[], options: ScanOptions
     }
   }
 
+  if (unnamedNotAudio > 0) {
+    skipped.push({ name: `${unnamedNotAudio} more file${unnamedNotAudio === 1 ? '' : 's'}`, reason: 'not-audio', count: unnamedNotAudio })
+  }
   if (overflow > 0) {
     skipped.push({
       name: `${overflow} more file${overflow === 1 ? '' : 's'}`,
       reason: 'too-many',
       detail: `One import takes at most ${options.maxFiles} files. Import the rest in a second go.`,
+      // So the summary counts the files left out, not this one line.
+      count: overflow,
     })
   }
   return { files, skipped }
