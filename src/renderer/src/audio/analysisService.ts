@@ -174,6 +174,17 @@ const DECODED_KEEP_MS = 45_000
 let decoded: { key: string; audio: LoadedAudio } | null = null
 let decodedTimer: ReturnType<typeof setTimeout> | undefined
 
+/**
+ * Lets go of the decoded record kept for grid nudges (about 160 MB for seven
+ * minutes of audio). Called when a session starts: its memory is needed for
+ * the decks, and nobody nudges a grid in that moment.
+ */
+export function releaseDecodedAudio(): void {
+  decoded = null
+  if (decodedTimer !== undefined) clearTimeout(decodedTimer)
+  decodedTimer = undefined
+}
+
 async function decodedAudioOf(record: SelectorRecord): Promise<LoadedAudio> {
   const key = `${record.id}|${record.audio?.importedAt ?? ''}`
   if (decoded?.key !== key) {

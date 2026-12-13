@@ -9,6 +9,7 @@
  * The transport position doubles as the workbench's edit cursor, so it exists
  * (and can be moved) before the audio has finished decoding.
  */
+import { contextOptionsFor, currentSinkId, moveContextTo, registerOutputSink } from '../audio/outputDevices'
 import type { BeatGrid, Meter, RecordId } from '@shared/types'
 import { loadRecordAudio } from '../audio/decode'
 import { clicksBetween } from './metronome'
@@ -166,9 +167,17 @@ export class Audition {
     return this.audio
   }
 
+  private unregisterSink: (() => void) | null = null
+
   private ensureContext(): AudioContext {
     if (!this.context) {
-      const context = new AudioContext({ latencyHint: 'interactive' })
+      // The audition plays through the same output as the mix (Settings → Audio), and follows it when it changes.
+      const context = new AudioContext(contextOptionsFor(currentSinkId()))
+      this.unregisterSink = registerOutputSink({
+        setSink: async (sinkId) => {
+          if (this.context === context) await moveContextTo(context, sinkId)
+        },
+      })
       this.musicBus = new GainNode(context, { gain: this.musicLevel })
       this.clickBus = new GainNode(context, { gain: this.clickEnabled ? this.clickLevel : 0 })
       this.musicBus.connect(context.destination)
@@ -329,6 +338,8 @@ export class Audition {
     this.listeners.clear()
     const context = this.context
     this.context = null
+    this.unregisterSink?.()
+    this.unregisterSink = null
     if (context) void context.close().catch(() => undefined)
   }
 }

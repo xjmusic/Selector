@@ -79,6 +79,12 @@ export interface SessionEngine {
   getDeckState(playId: PlayId, options?: { meters?: boolean }): DeckState | undefined
   getDeckIds(): PlayId[]
   subscribe(listener: (event: MixEngineEvent) => void): () => void
+  /** Opens the audio output and loads what a session needs, ahead of `start`, so the click on Start does not pay for it. */
+  init?(): Promise<void>
+  /** Lets the output go idle again when no session came of the warm-up. */
+  idle?(): void
+  /** Frees prepared audio no deck is waiting for (records rerolled away from, a first pick that was not used). */
+  dropSparePrepared?(): void
 }
 
 export interface SessionControllerDeps {
@@ -181,6 +187,26 @@ export interface SessionView {
   lastError: string | null
   /** 0..1 while `preparing`: progress of the first deck. */
   startProgress: number
+  /** The records being loaded ahead of Start for the playlist shown in pre-flight; null when nothing is. */
+  primed: PrimeView | null
+}
+
+/**
+ * The first two records of the session that Start would begin, loaded while
+ * the human is still looking at the pre-flight panel. README 9b's random
+ * first pick is made here, a moment earlier than the click, and kept: Start
+ * then plays exactly these (as long as the playlist and tempo are the same).
+ */
+export interface PrimeView {
+  playlistId: PlaylistId
+  /** Records being loaded: one or two. */
+  total: number
+  /** How many of them are ready to play. */
+  ready: number
+  /** 0..1 over all of them. */
+  progress: number
+  /** Nothing more will happen: every record is either ready or could not be loaded. */
+  settled: boolean
 }
 
 /** A deck by play id, or by its role in the mix right now. */
@@ -245,6 +271,7 @@ export function idleSessionView(targetBpm: number): SessionView {
     alert: null,
     lastError: null,
     startProgress: 0,
+    primed: null,
   }
 }
 
@@ -296,6 +323,28 @@ interface Hold {
   announced: boolean
   /** The planner has been asked to re-time the transition for the late join. */
   retimed?: boolean
+}
+
+/** One record loaded ahead of Start. */
+interface PrimedDeck {
+  /** The play as the planner will make it again, under an id of its own so it never collides with a session's. */
+  play: Play
+  progress: number
+  state: 'loading' | 'ready' | 'failed'
+}
+
+interface Primed {
+  playlistId: PlaylistId
+  bpm: number
+  /** The random numbers the planner drew for these picks; replayed at Start so it draws the same ones. */
+  tape: number[]
+  decks: PrimedDeck[]
+}
+
+/** Draws from `tape` until it is used up, then from `rng`. */
+function replayRng(tape: readonly number[], rng: () => number): () => number {
+  let index = 0
+  return () => (index < tape.length ? tape[index++] : rng())
 }
 
 /** A record whose audio could not be prepared this session. */
@@ -357,6 +406,11 @@ export class SessionController {
   private readonly controlLogTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private resumeBackground: (() => void) | null = null
   private readonly unsubscribeEngine: () => void
+  private primed: Primed | null = null
+  /** Bumped whenever priming starts or is abandoned, so an older one that is still loading analyses gives up. */
+  private primeToken = 0
+  /** The transition whose lock-in last had the spare prepared audio dropped. */
+  private sparesDroppedFor: TransitionId | undefined
 
   private view: SessionView
   private readonly listeners = new Set<(view: SessionView) => void>()
@@ -425,6 +479,113 @@ export class SessionController {
     return this.pinned.get(recordId)
   }
 
+  // --- before the start --------------------------------------------------------------
+
+  /**
+   * Opens the audio output ahead of time. Creating the AudioContext blocks the
+   * main thread for about a quarter of a second on Windows (measured); done
+   * when the Perform screen appears, the click on Start no longer waits for it.
+   */
+  warm(): void {
+    void this.engine.init?.().catch(() => undefined)
+  }
+
+  /**
+   * Picks the first two records of the session that Start would begin on this
+   * playlist and loads them now (decode + stretch: 0.6–1.5 s for long files),
+   * so that Start only has to start the clock. Safe to call again and again:
+   * the same playlist at the same tempo is left alone, anything else replaces
+   * what was primed. Does nothing while a session is starting or playing.
+   */
+  async prime(playlistId: PlaylistId): Promise<void> {
+    if (this.busy()) return
+    const settings = { ...this.deps.getSettings() }
+    const bpm = settings.targetBpm
+    if (!(bpm > 0) || !Number.isFinite(bpm)) return
+    if (this.primed && this.primed.playlistId === playlistId && this.primed.bpm === bpm) return
+    this.cancelPrime()
+    const token = ++this.primeToken
+    const playlist = this.deps.getLibrary().playlists.find((p) => p.id === playlistId)
+    if (!playlist) return
+    this.warm()
+    await this.deps.loadAnalyses(this.analysableIds(playlist.recordIds)).catch(() => undefined)
+    if (token !== this.primeToken || this.busy()) return
+
+    const tape: number[] = []
+    const planner = new SessionPlanner({
+      settings,
+      rng: () => {
+        const value = this.rng()
+        tape.push(value)
+        return value
+      },
+      getLibrary: () => this.deps.getLibrary(),
+      getAnalysis: this.lookupAnalysis,
+    })
+    if (!planner.start(playlistId).ok) return
+    const library = this.deps.getLibrary()
+    const primed: Primed = { playlistId, bpm, tape, decks: [] }
+    this.primed = primed
+    const plays = [planner.getCurrentPlay(), planner.getUpcomingPlay()].filter((play): play is Play => play !== undefined)
+    plays.forEach((planned, index) => {
+      const record = library.records.find((r) => r.id === planned.recordId)
+      if (!record) return
+      const deck: PrimedDeck = { play: { ...planned, id: `prime-${token}-${index}` }, progress: 0, state: 'loading' }
+      primed.decks.push(deck)
+      const mine = (): boolean => this.primed === primed
+      const onProgress = (fraction: number): void => {
+        const rounded = Math.round(Math.min(1, Math.max(0, fraction)) * 20) / 20
+        if (!mine() || deck.state !== 'loading' || rounded === deck.progress) return
+        deck.progress = rounded
+        this.publish()
+      }
+      this.engine.prepareDeck(deck.play, record, this.lookupAnalysis(record.id), { targetBpm: bpm, onProgress }).then(
+        () => {
+          if (!mine()) return
+          deck.state = 'ready'
+          deck.progress = 1
+          this.publish()
+        },
+        () => {
+          // Not reported here: Start prepares the record again and says what is wrong with it, with its retries.
+          if (!mine()) return
+          deck.state = 'failed'
+          this.publish()
+        },
+      )
+    })
+    this.publish()
+  }
+
+  /** Lets go of what `prime` loaded (the human left pre-flight, or chose another playlist or tempo). */
+  cancelPrime(): void {
+    this.primeToken += 1
+    const primed = this.primed
+    if (!primed) return
+    this.primed = null
+    for (const deck of primed.decks) this.engine.releaseDeck(deck.play.id)
+    // Released decks leave their audio in the engine's cache for a moment; nobody is about to ask for it.
+    if (!this.busy()) this.engine.dropSparePrepared?.()
+    this.publish()
+  }
+
+  /** A session is starting or playing. A method, because the status changes across every await. */
+  private busy(): boolean {
+    return this.status === 'preparing' || this.status === 'playing'
+  }
+
+  private primeView(): PrimeView | null {
+    const primed = this.primed
+    if (!primed || primed.decks.length === 0) return null
+    const previous = this.view.primed
+    const total = primed.decks.length
+    const ready = primed.decks.filter((deck) => deck.state === 'ready').length
+    const progress = primed.decks.reduce((sum, deck) => sum + (deck.state === 'loading' ? deck.progress : 1), 0) / total
+    const settled = primed.decks.every((deck) => deck.state !== 'loading')
+    if (previous && previous.playlistId === primed.playlistId && previous.total === total && previous.ready === ready && previous.progress === progress && previous.settled === settled) return previous
+    return { playlistId: primed.playlistId, total, ready, progress, settled }
+  }
+
   // --- lifecycle ------------------------------------------------------------------
 
   /**
@@ -441,6 +602,20 @@ export class SessionController {
     this.settings = { ...this.deps.getSettings() }
     const settings = this.settings
     const bpm = settings.targetBpm
+    // What pre-flight loaded ahead for this playlist and tempo is taken over: the planner is given the same random
+    // numbers, so it makes the same picks and finds their audio ready. Anything else that was primed is let go.
+    this.primeToken += 1
+    let primed = this.primed
+    this.primed = null
+    if (primed && (primed.playlistId !== playlistId || primed.bpm !== bpm)) {
+      for (const deck of primed.decks) this.engine.releaseDeck(deck.play.id)
+      primed = null
+    }
+    const releasePrimed = (): void => {
+      for (const deck of primed?.decks ?? []) this.engine.releaseDeck(deck.play.id)
+      primed = null
+    }
+    this.sparesDroppedFor = undefined
     this.sessionBpm = bpm
     this.playlistId = playlistId
     this.effectiveSession = { ...EMPTY_SESSION, targetBpm: bpm }
@@ -448,35 +623,47 @@ export class SessionController {
     this.pinned = new Map()
     this.lastError = null
     this.status = 'preparing'
-    this.statusDetail = 'Loading the analyses of the playlist…'
+    this.statusDetail = 'Reading the playlist…'
     this.markAllDirty()
     this.publish()
 
-    if (!(bpm > 0) || !Number.isFinite(bpm)) return this.fail(`The target tempo (${bpm} BPM) is not valid. Set it in Settings, then start again.`)
+    if (!(bpm > 0) || !Number.isFinite(bpm)) {
+      releasePrimed()
+      return this.fail(`The target tempo (${bpm} BPM) is not valid. Set it in Settings, then start again.`)
+    }
     const playlist = this.deps.getLibrary().playlists.find((p) => p.id === playlistId)
-    if (!playlist) return this.fail('That playlist no longer exists. Choose another one in the library.')
+    if (!playlist) {
+      releasePrimed()
+      return this.fail('That playlist no longer exists. Choose another one in the library.')
+    }
 
     this.resumeBackground = this.deps.holdBackground?.() ?? null
     try {
       await this.deps.loadAnalyses(this.analysableIds(playlist.recordIds))
     } catch (error) {
+      releasePrimed()
       if (stale()) return stopped()
       return this.fail(`The analyses of playlist "${playlist.name}" could not be read: ${messageOf(error)}`)
     }
-    if (stale()) return stopped()
+    if (stale()) {
+      releasePrimed()
+      return stopped()
+    }
 
     // What went wrong in an earlier attempt must still be readable in the log of the attempt that worked.
     let carried: LogEntry[] = []
     for (let attempt = 1; ; attempt++) {
       const planner = new SessionPlanner({
         settings: this.plannerSettings(),
-        rng: this.rng,
+        // Only the first attempt replays the primed picks; a retry is one because a pick could not be prepared.
+        rng: primed && attempt === 1 ? replayRng(primed.tape, this.rng) : this.rng,
         getLibrary: () => this.deps.getLibrary(),
         getAnalysis: this.lookupAnalysis,
       })
       for (const [recordId, entry] of this.quarantine) planner.excludeRecord(recordId, entry.reason)
       const result = planner.start(playlistId)
       if (!result.ok) {
+        releasePrimed()
         const library = this.deps.getLibrary()
         const current = library.playlists.find((p) => p.id === playlistId) ?? playlist
         const readiness = playlistReadiness(current, library.records, this.lookupAnalysis)
@@ -488,10 +675,13 @@ export class SessionController {
       for (const entry of carried) planner.note(0, entry.kind, entry.message)
       this.attachPlanner(planner)
       this.reconcile()
+      // The session's own decks now hold on to the audio they share with the primed ones (or the picks came out
+      // differently, the library having changed since): either way the primed decks have done their job.
+      releasePrimed()
       const first = planner.getCurrentPlay()
       const track = first ? this.tracks.get(first.id) : undefined
       if (!first || !track) return this.fail('The first record disappeared from the library while the session was starting.')
-      this.statusDetail = `Preparing "${track.record.title}"…`
+      this.statusDetail = `Loading "${track.record.title}"…`
       this.publish()
       const ready = await track.done.promise
       if (stale()) return stopped()
@@ -509,13 +699,13 @@ export class SessionController {
       const track = upcoming ? this.tracks.get(upcoming.id) : undefined
       if (!upcoming || !track || track.prepared || track.failed) break
       if ((upcoming.anchorMasterBeat * 60) / bpm >= SHORT_RUNWAY_SEC) break
-      this.statusDetail = `Preparing "${track.record.title}"…`
+      this.statusDetail = `Loading "${track.record.title}"…`
       this.publish()
       await track.done.promise
       if (stale()) return stopped()
     }
 
-    this.statusDetail = 'Starting the audio engine…'
+    this.statusDetail = 'Opening the audio output…'
     this.publish()
     this.engine.setMasterGain(settings.masterGain)
     try {
@@ -554,8 +744,20 @@ export class SessionController {
     this.publish()
   }
 
+  /**
+   * Writes something the session should know about but did not cause (the
+   * audio output was unplugged, say) into its log. Without a running session
+   * there is no log to write to and nothing happens.
+   */
+  logNotice(message: string): void {
+    if (!this.playingPlanner()) return
+    this.note('warning', message)
+    this.publish()
+  }
+
   /** Stops everything and detaches from the engine. The controller cannot be used afterwards. */
   dispose(): void {
+    this.cancelPrime()
     this.stop()
     this.teardown()
     this.unsubscribeEngine()
@@ -570,7 +772,15 @@ export class SessionController {
   tick(): void {
     const planner = this.planner
     if (!planner || !this.active) return
-    planner.advance(this.engine.nowMasterBeat())
+    const now = this.engine.nowMasterBeat()
+    planner.advance(now)
+    // Once the next record is locked in nothing can be rerolled back to: the stretched audio kept for that
+    // (some 125 MB per long record) can no longer be played at once, so it is let go.
+    const upcoming = planner.getUpcomingTransition()
+    if (upcoming && this.sparesDroppedFor !== upcoming.id && planner.isLocked(now)) {
+      this.sparesDroppedFor = upcoming.id
+      this.engine.dropSparePrepared?.()
+    }
     this.reconcile()
     this.publish()
   }
@@ -1112,6 +1322,11 @@ export class SessionController {
         this.publish()
         return
       }
+      case 'notice': {
+        this.note('engine', event.message)
+        this.publish()
+        return
+      }
       case 'error': {
         // Deck errors also arrive as rejected promises, which carry the retry logic; this keeps the ones that have no deck.
         if (event.playId === undefined) {
@@ -1546,6 +1761,7 @@ export class SessionController {
       alert: sameShallow(previous.alert, alert) ? previous.alert : alert,
       lastError: this.lastError,
       startProgress: this.startProgress(),
+      primed: this.primeView(),
     }
     if (this.status === 'preparing' || this.status === 'idle') next.beat = 0
     if (sameShallow(previous, next)) return

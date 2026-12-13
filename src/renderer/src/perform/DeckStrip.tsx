@@ -1,3 +1,4 @@
+import { stripBeat } from './timelineMath'
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { formatClock } from '@core/format'
 import { isUsableGrid } from '@core/grid'
@@ -74,7 +75,8 @@ export function DeckStrip({ playId, role, otherPlayId, slot }: DeckStripProps) {
         const auto = autoRefs.current[band]
         if (auto) auto.style.transform = `scaleY(${(live?.autoGain[band] ?? (role === 'upcoming' ? 0 : 1)).toFixed(3)})`
       }
-      drawStrip(stripRef.current, ctx, live?.status === 'scheduled' ? live.positionRecordBeat : ctx ? recordBeatOf(ctx.play, sessionNow()) : 0)
+      const readHead = live?.status === 'scheduled' ? live.positionRecordBeat : ctx ? recordBeatOf(ctx.play, sessionNow()) : 0
+      drawStrip(stripRef.current, ctx, ctx ? stripBeat(ctx.play.startRecordBeat, readHead, live !== undefined && live.effect !== 'none') : readHead)
       if (time - lastText < 90 || !ctx) return
       lastText = time
       const now = sessionNow()

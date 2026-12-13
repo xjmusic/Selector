@@ -4,7 +4,7 @@
  * one at a time (see dspClient.ts); audio travels as transferables.
  */
 import { analyzeRecord, refreshBeatFeatures, type AnalysisStage } from '@dsp/analyze'
-import { encodeWav } from '@dsp/decode'
+import { decodeAiff, decodeWav, encodeWav } from '@dsp/decode'
 import { timeStretch } from '@dsp/stretch'
 import { synthesizeDemoTrack } from '@dsp/synth'
 import type { DspRequest, DspResponse } from './dspProtocol'
@@ -53,6 +53,13 @@ scope.onmessage = (event) => {
       case 'stretch': {
         const result = timeStretch(job.channels, job.sampleRate, job.ratio, { onProgress: (fraction) => onProgress(fraction) })
         scope.postMessage({ id, type: 'result', result }, buffersOf(result))
+        break
+      }
+      case 'decode': {
+        const decoded = job.format === 'wav' ? decodeWav(job.bytes) : decodeAiff(job.bytes)
+        // Only what a deck or the analysis can use crosses back; the rest of a multichannel file would be copied for nothing.
+        const channels = decoded.channels.slice(0, 2)
+        scope.postMessage({ id, type: 'result', result: { channels, sampleRate: decoded.sampleRate } }, buffersOf(channels))
         break
       }
       case 'synth': {

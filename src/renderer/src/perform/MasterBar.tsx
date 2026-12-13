@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { ConfirmDialog } from '../components/Modal'
-import { masterLevel, sessionActions, useSession } from '../session/store'
+import { OutputSelect } from '../components/OutputPicker'
+import { masterLevel, sessionActions, sessionClock, useSession } from '../session/store'
 import { useLibrary } from '../state/library'
 import { attempt } from '../state/toasts'
 import { onFrame } from './frame'
 import { formatDb, meterFraction } from './knobMath'
-import { formatBarBeat, formatElapsed } from './timelineMath'
+import { formatBarBeat, formatElapsed, stopNeedsConfirmation } from './timelineMath'
 import { usePerformUi } from './uiStore'
 
 /** Tempo, clock, lock countdown, master level and gain, help, stop. */
@@ -88,6 +89,10 @@ export function MasterBar() {
           <span className="pf-master-meter-peak" ref={peakRef} />
         </span>
       </div>
+      <div className="pf-master-output" title="Audio output. Switching interrupts the sound for a moment.">
+        <span className="pf-eyebrow">Output</span>
+        <OutputSelect className="pf-master-output-select" testId="perform-output" />
+      </div>
       <label className="pf-master-gain" title="Master gain">
         <input
           className="range"
@@ -106,7 +111,17 @@ export function MasterBar() {
       <button type="button" className="btn btn-sm btn-icon" onClick={() => setHelpOpen(true)} aria-label="Keyboard shortcuts and help" title="Keyboard shortcuts (?)">
         ?
       </button>
-      <button type="button" className="btn btn-sm btn-danger" onClick={() => setConfirmStop(true)} data-testid="perform-stop">
+      <button
+        type="button"
+        className="btn btn-sm btn-danger"
+        onClick={() => {
+          // A session that has barely begun is stopped at once: there is nothing to lose yet, and a question
+          // after every false start is what makes software feel like it is in the way.
+          if (stopNeedsConfirmation(sessionClock(), targetBpm)) setConfirmStop(true)
+          else sessionActions.stop()
+        }}
+        data-testid="perform-stop"
+      >
         Stop
       </button>
       {confirmStop && (

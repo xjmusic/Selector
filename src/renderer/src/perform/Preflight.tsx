@@ -3,14 +3,20 @@ import type { PlaylistId } from '@shared/types'
 import { getAnalysisCached, loadAnalyses, useAnalysis } from '../audio/analysisService'
 import { DEMO_STAGE_LABEL as DEMO_STAGE, addDemoRecords, useDemoJob } from '../audio/demoJob'
 import { ProviderIcon } from '../components/badges'
+import { OutputPicker } from '../components/OutputPicker'
 import { normalizeSetting, parseSettingInput, SETTING_LIMITS } from '../screens/settings/settingsFields'
 import { sessionActions, useSession } from '../session/store'
 import { useLibrary } from '../state/library'
 import { useNav } from '../state/nav'
 import { attempt, errorMessage, toast } from '../state/toasts'
 import { LogPanel } from './LogPanel'
-import { defaultPlaylistId, likelyPlayable, summarisePlaylist } from './preflightModel'
+import { deckLoadingWords, defaultPlaylistId, likelyPlayable, primeWords, summarisePlaylist } from './preflightModel'
 import { formatBarBeat, formatElapsed } from './timelineMath'
+
+const formatBarsOfBeats = (beats: number): string => {
+  const bars = beats / 4
+  return `${Number.isInteger(bars) ? bars : bars.toFixed(2)} bar${bars === 1 ? '' : 's'}`
+}
 
 /** README 9a: the tempo is chosen before playback and the session sticks to it. */
 function TempoField({ disabled }: { disabled: boolean }) {
@@ -65,20 +71,21 @@ function Preparing() {
   const detail = useSession((s) => s.statusDetail)
   const progress = useSession((s) => s.startProgress)
   const decks = useSession((s) => s.decks)
+  const targetBpm = useSession((s) => s.targetBpm)
   const records = useLibrary((s) => s.library.records)
   return (
     <div className="pf-preparing" role="status" data-testid="perform-preparing">
       <span className="spinner" />
-      <h2>Getting the first records ready</h2>
-      <p className="muted">{detail ?? 'Preparing…'}</p>
+      <h2>Loading the first records</h2>
+      <p className="muted">{detail ?? 'Loading…'}</p>
       <div className="progress pf-preparing-bar">
         <span style={{ width: `${Math.round(progress * 100)}%` }} />
       </div>
       <ul className="pf-preparing-decks">
         {Object.values(decks).map((deck) => (
           <li key={deck.playId}>
-            <span className="truncate grow">{records.find((r) => r.id === deck.recordId)?.title ?? deck.recordId}</span>
-            <span className="num faint">{deck.status === 'preparing' ? `stretching ${Math.round(deck.progress * 100)}%` : deck.status}</span>
+            <span className="truncate grow pf-preparing-title">{records.find((r) => r.id === deck.recordId)?.title ?? 'A record'}</span>
+            <span className="faint">{deckLoadingWords(deck.status, deck.progress, targetBpm)}</span>
             <div className="progress">
               <span style={{ width: `${Math.round((deck.status === 'preparing' ? deck.progress : 1) * 100)}%` }} />
             </div>
@@ -97,6 +104,7 @@ export function Preflight() {
   const status = useSession((s) => s.status)
   const lastError = useSession((s) => s.lastError)
   const lastSession = useSession((s) => s.session)
+  const primed = useSession((s) => s.primed)
   const library = useLibrary((s) => s.library)
   const settings = useLibrary((s) => s.settings)
   const navPlaylistId = useNav((s) => s.playlistId)
@@ -133,6 +141,21 @@ export function Preflight() {
   const summary = selected ? summarisePlaylist(selected, library.records, getAnalysisCached, loaded) : null
   const anyPlayable = coarse.some((s) => likelyPlayable(s) > 0)
   const playable = summary ? likelyPlayable(summary) : 0
+
+  // The output is opened as soon as this panel shows, and let go again if the human leaves without starting.
+  useEffect(() => {
+    sessionActions.warm()
+    return () => sessionActions.standDown()
+  }, [])
+
+  // As soon as there is something to play, the first two records of the session are loaded: by the time Start is
+  // pressed the wait for decoding and stretching (about a second for long files) is already over.
+  const canPrime = selectedId !== null && loaded && playable > 0 && (status === 'idle' || status === 'stopped' || status === 'error')
+  useEffect(() => {
+    if (canPrime && selectedId) void sessionActions.prime(selectedId)
+  }, [canPrime, selectedId, settings.targetBpm])
+
+  const primedHere = primed && primed.playlistId === selectedId ? primed : null
 
   const start = async (): Promise<void> => {
     if (!selected || starting) return
@@ -218,37 +241,61 @@ export function Preflight() {
           )}
           {selected && summary ? (
             <>
-              <h2 className="truncate">{selected.name}</h2>
-              <div className="pf-pre-counts">
+              <h2 className="truncate" title={selected.name}>
+                {selected.name}
+              </h2>
+              <div className="pf-pre-counts" data-testid="perform-counts">
                 <div>
                   <strong className="num">{playable}</strong>
-                  <span>playable{!loaded && summary.unchecked > 0 ? ' (checking…)' : ''}</span>
+                  <span>ready to play{!loaded && summary.unchecked > 0 ? ' (checking…)' : ''}</span>
                 </div>
                 <div>
-                  <strong className="num">{summary.prepared}</strong>
-                  <span>prepared</span>
+                  <strong className="num">{summary.total - playable}</strong>
+                  <span>still to prepare</span>
                 </div>
                 <div>
                   <strong className="num">{summary.total}</strong>
-                  <span>records</span>
-                </div>
-                <div title="README 9c: the most recently played share of the collection is not eligible for selection">
-                  <strong className="num">{Math.round(settings.recentExclusionRatio * 100)}%</strong>
-                  <span>recent excluded</span>
-                </div>
-                <div title="README 10: the next record is locked in this many beats before its transition starts">
-                  <strong className="num">{settings.lockLeadBeats}</strong>
-                  <span>beats lock lead</span>
+                  <span>{summary.total === 1 ? 'record' : 'records'} in the playlist</span>
                 </div>
               </div>
               {playable === 1 && <p className="pf-note pf-note-warn">Only one record is playable: it would be mixed into itself. Prepare more records for a real set.</p>}
-              <TempoField disabled={starting} />
+              <div className="pf-pre-setup">
+                <TempoField disabled={starting} />
+                <OutputPicker compact />
+              </div>
               <div className="pf-pre-actions">
                 <button type="button" className="btn btn-primary pf-start" onClick={() => void start()} disabled={playable === 0 || starting} data-testid="perform-start">
                   {starting ? 'Starting…' : 'Start'}
                 </button>
                 {playable === 0 && <span className="pf-note">Nothing in this playlist can be played yet.</span>}
+                {playable > 0 && primedHere && (
+                  <div className="pf-pre-loading" role="status" data-testid="perform-primed" data-settled={primedHere.settled ? 'true' : 'false'}>
+                    <span className={primedHere.settled && primedHere.ready === primedHere.total ? 'pf-pre-loading-ready' : 'faint'}>{primeWords(primedHere)}</span>
+                    {!primedHere.settled && (
+                      <div className="progress">
+                        <span style={{ width: `${Math.round(primedHere.progress * 100)}%` }} />
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
+              <details className="pf-pre-advanced" data-testid="perform-advanced">
+                <summary>How the next record is chosen</summary>
+                <ul>
+                  <li>
+                    <strong>No repeats for a while.</strong> The most recently played <span className="num">{Math.round(settings.recentExclusionRatio * 100)}%</span> of the playlist is never picked next.
+                  </li>
+                  <li>
+                    <strong>Lock-in.</strong> You can swap the next record until <span className="num">{formatBarsOfBeats(settings.lockLeadBeats)}</span> (<span className="num">{settings.lockLeadBeats}</span> beats)
+                    before its mix starts; after that only the fades can be changed.
+                  </li>
+                  <li>
+                    <strong>Prepared but not ready?</strong> <span className="num">{summary.prepared}</span> of <span className="num">{summary.total}</span> are confirmed; a confirmed record also needs
+                    its analysis, which runs by itself after a change.
+                  </li>
+                </ul>
+                <p className="faint">Both numbers can be changed in Settings.</p>
+              </details>
 
               {summary.unplayable.length > 0 && (
                 <>
@@ -258,7 +305,7 @@ export function Preflight() {
                   <ul className="pf-excluded pf-pre-unplayable">
                     {summary.unplayable.map(({ record, reason }) => (
                       <li key={record.id}>
-                        <span className="truncate">
+                        <span className="truncate" title={`${record.title} — ${record.artists.join(', ') || 'Unknown artist'}`}>
                           {record.title} <span className="faint">— {record.artists.join(', ') || 'Unknown artist'}</span>
                         </span>
                         <span className="pf-search-reason">{reason}</span>

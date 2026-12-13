@@ -4,6 +4,7 @@
  * controller once the library is loaded, so the session store follows the
  * settings from the first screen on. Opens no audio device.
  */
+import { startOutputDevices } from '../audio/outputDevices'
 import { useLibrary } from '../state/library'
 import './smokeChecks'
 import { getSessionController } from './store'
@@ -13,6 +14,13 @@ void useLibrary
   .init()
   .then(() => {
     getSessionController()
+    // Follows Settings → Audio and the hardware from here on. Only lists devices; opens none.
+    startOutputDevices((listener) => {
+      listener(useLibrary.getState().settings)
+      useLibrary.subscribe((state, previous) => {
+        if (state.settings !== previous.settings) listener(state.settings)
+      })
+    })
   })
   .catch(() => {
     // The shell reports a library that cannot be loaded; the controller is then created on first use.

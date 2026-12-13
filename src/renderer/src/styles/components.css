@@ -693,3 +693,29 @@
 .modal-wide {
   width: min(860px, 100%);
 }
+
+/* ---- Audio output picker (Settings → Audio, Perform pre-flight) -------- */
+
+.output-picker {
+  min-width: 0;
+}
+
+.output-picker-row {
+  align-items: stretch;
+}
+
+.output-picker-row .select {
+  flex: 1;
+  min-width: 0;
+  max-width: 420px;
+  text-overflow: ellipsis;
+}
+
+.output-picker-row .btn {
+  flex: none;
+  white-space: nowrap;
+}
+
+.output-picker-warn {
+  color: var(--warn);
+}

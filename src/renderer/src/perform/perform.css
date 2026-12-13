@@ -151,6 +151,21 @@
   gap: 3px;
 }
 
+.pf-master-output {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 0 1 190px;
+}
+
+.pf-master-output-select {
+  height: 22px;
+  padding: 0 var(--space-2);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+}
+
 .pf-master-meter {
   position: relative;
   width: 120px;
@@ -1494,6 +1509,68 @@
   gap: var(--space-4);
 }
 
+/* Tempo and output side by side while there is room: both are checked before Start, neither is a step of its own. */
+.pf-pre-setup {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: var(--space-5) var(--space-7);
+  align-items: start;
+}
+
+.pf-pre-loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--text-s);
+}
+
+.pf-pre-loading .progress {
+  width: 220px;
+  max-width: 100%;
+}
+
+.pf-pre-loading-ready {
+  color: var(--status-prepared);
+}
+
+.pf-pre-advanced {
+  font-size: var(--text-s);
+  color: var(--text-2);
+}
+
+.pf-pre-advanced summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--text-3);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.pf-pre-advanced summary:hover {
+  color: var(--text-1);
+}
+
+.pf-pre-advanced ul {
+  margin: var(--space-3) 0 var(--space-2);
+  padding-left: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: 720px;
+}
+
+.pf-pre-advanced strong {
+  color: var(--text-1);
+  font-weight: 600;
+}
+
+.pf-pre-advanced p {
+  margin: 0;
+}
+
 .pf-start {
   height: 40px;
   padding: 0 var(--space-7);
@@ -1526,6 +1603,15 @@
   gap: var(--space-4);
   padding: var(--space-7);
   text-align: center;
+}
+
+/* The status line names the record being loaded; a promo-pool title must not run off both edges of the window. */
+.pf-preparing > p {
+  max-width: min(560px, 90%);
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pf-preparing .spinner {

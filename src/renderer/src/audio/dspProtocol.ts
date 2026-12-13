@@ -8,11 +8,19 @@ export type DspJob =
   | { op: 'refresh'; analysis: RecordAnalysis; channels: Float32Array[]; sampleRate: number; grid: BeatGrid }
   | { op: 'stretch'; channels: Float32Array[]; sampleRate: number; ratio: number }
   | { op: 'synth'; options: SynthOptions; wav: boolean }
+  | { op: 'decode'; bytes: ArrayBuffer; format: 'wav' | 'aiff' }
 
 /** A synthesized track, optionally with its WAV encoding (16-bit PCM). */
 export type SynthResult = SynthTrack & { wav?: ArrayBuffer }
 
+/** PCM decoded from a WAV or AIFF file, at the file's own sample rate. */
+export interface DecodeResult {
+  channels: Float32Array[]
+  sampleRate: number
+}
+
 export interface DspResults {
+  decode: DecodeResult
   analyze: AnalyzeResult
   refresh: RecordAnalysis
   stretch: Float32Array[]

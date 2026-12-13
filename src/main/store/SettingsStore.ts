@@ -56,6 +56,19 @@ export function applySettingsPatch(base: Settings, patch: unknown, strict: boole
     else if (typeof value === 'string' && value.length <= 200) next.lastPlaylistId = value
     else if (strict) throw new ValidationError('settings.lastPlaylistId must be a playlist id')
   }
+  if ('audioOutput' in input) {
+    const value = input.audioOutput
+    if (value === undefined || value === null || value === '') {
+      delete next.audioOutput
+    } else {
+      const choice = typeof value === 'object' ? (value as { deviceId?: unknown; label?: unknown }) : {}
+      const { deviceId, label } = choice
+      // An empty id is "the system default", which is what leaving the setting out means.
+      if (typeof deviceId === 'string' && deviceId === '') delete next.audioOutput
+      else if (typeof deviceId === 'string' && deviceId.length <= 256 && typeof label === 'string' && label.length <= 200) next.audioOutput = { deviceId, label }
+      else if (strict) throw new ValidationError('settings.audioOutput must be { deviceId, label } or null')
+    }
+  }
   return next
 }
 

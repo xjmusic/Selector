@@ -237,6 +237,18 @@ export interface Settings {
    * every reader must look it up and carry on without it when it is not there.
    */
   lastPlaylistId?: PlaylistId
+  /**
+   * The audio output chosen by the human; absent = follow the system default.
+   * Device ids are only stable inside one profile (Chromium salts them), so
+   * the label is kept as well and matched when the id is no longer known.
+   */
+  audioOutput?: AudioOutputChoice
+}
+
+export interface AudioOutputChoice {
+  deviceId: string
+  /** The device's name as the OS reported it when it was chosen. */
+  label: string
 }
 
 export const DEFAULT_SETTINGS: Settings = {

@@ -3,6 +3,8 @@ import { DEFAULT_SETTINGS, type Settings } from '@shared/types'
 import { countStatuses, useLibrary } from '@renderer/state/library'
 import { attempt, toast } from '@renderer/state/toasts'
 import { Icon } from '@renderer/components/Icon'
+import { OutputPicker } from '@renderer/components/OutputPicker'
+import { sessionActions } from '@renderer/session/store'
 import xjSymbol from '@renderer/assets/xj-symbol.png'
 import { SETTING_LIMITS, excludedCount, gainToDb, normalizeSetting, parseSettingInput, pickNumeric, type NumericSetting } from './settingsFields'
 
@@ -133,6 +135,12 @@ export function SettingsScreen() {
   const save = useSaveSettings()
   const [moving, setMoving] = useState(false)
 
+  // The output is opened while this screen is up, so the Audio section can say what the device really runs at.
+  useEffect(() => {
+    sessionActions.warm()
+    return () => sessionActions.standDown()
+  }, [])
+
   const prepared = countStatuses(records).prepared
   const excluded = excludedCount(settings.recentExclusionRatio, prepared)
   const atDefaults = (Object.keys(SETTING_LIMITS) as NumericSetting[]).every((key) => settings[key] === DEFAULT_SETTINGS[key])
@@ -193,6 +201,19 @@ export function SettingsScreen() {
                 display={`${Math.round(settings.masterGain * 100)}% · ${gainToDb(settings.masterGain)}`}
                 onCommit={(masterGain) => void save({ masterGain })}
               />
+            </div>
+          </section>
+
+          <section className="panel" aria-label="Audio" data-testid="settings-audio">
+            <div className="panel-header">
+              <span className="panel-title">Audio</span>
+            </div>
+            <div className="panel-body col gap-4">
+              <OutputPicker />
+              <span className="field-hint">
+                The mix and the Prepare audition both play through this output. A device that is unplugged falls back to the system default and comes back by itself when it is
+                reconnected. Headphone cueing on a second output is not part of this version.
+              </span>
             </div>
           </section>
 
