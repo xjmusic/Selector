@@ -40,6 +40,17 @@ registerSmokeCheck(
       smokeAssert(saved.audioOutput?.deviceId === ghost.deviceId && saved.audioOutput.label === ghost.label, 'settings.set did not store the chosen output')
       await smokeWaitFor('the missing device to be noticed', () => state().missing && state().choice?.deviceId === ghost.deviceId)
       smokeAssert(state().sinkId === '', 'a device that is not connected was made the sink')
+      // The relaunch race: a device picker mounts and lists devices with nothing chosen yet, and the saved setting
+      // arrives while that listing is pending. The saved device must win (it used to be overwritten by the first run).
+      await api.settings.set({ audioOutput: undefined })
+      await smokeWaitFor('the choice to clear before the race', () => state().choice === null)
+      const mount = refreshOutputDevices()
+      const boot = refreshOutputDevices(ghost)
+      await Promise.all([mount, boot])
+      smokeAssert(state().choice?.deviceId === ghost.deviceId, `a saved output was forgotten when it arrived during a device listing: ${JSON.stringify(state().choice)}`)
+      await refreshOutputDevices()
+      smokeAssert(state().choice?.deviceId === ghost.deviceId && state().missing, 'a plain refresh dropped the saved output')
+      await refreshOutputDevices(null)
       const cleared = await api.settings.set({ audioOutput: undefined })
       smokeAssert(cleared.audioOutput === undefined, 'clearing the chosen output left it in the settings')
       await smokeWaitFor('the choice to clear', () => !state().missing && state().choice === null)
