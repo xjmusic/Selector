@@ -49,8 +49,8 @@ export function ConnectionsScreen() {
             <div>
               <strong>Sign-in tokens are stored without encryption on this computer.</strong>
               <p>
-                Selector could not reach an operating-system keychain, so the tokens and client secrets for your accounts are kept in a plain file that
-                only your user account can read. On Linux, install and unlock a keyring (GNOME Keyring or KWallet), restart Selector, then disconnect
+                XJ Selector could not reach an operating-system keychain, so the tokens and client secrets for your accounts are kept in a plain file that
+                only your user account can read. On Linux, install and unlock a keyring (GNOME Keyring or KWallet), restart XJ Selector, then disconnect
                 and connect each account again so its tokens are stored encrypted.
               </p>
             </div>

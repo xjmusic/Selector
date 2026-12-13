@@ -10,6 +10,7 @@ import {
   DEFAULT_SETTINGS,
   type AcquireStatus,
   type ConnectionsState,
+  type KeptDownloadInfo,
   type LibrarySnapshot,
   type Playlist,
   type PlaylistId,
@@ -62,6 +63,27 @@ export interface LibraryState extends LibraryData {
   setSettings(settings: Settings): void
   setConnections(connections: ConnectionsState): void
   dismissKeptDownload(recordId: RecordId): void
+}
+
+/**
+ * The kept downloads the main process remembers (read once, at start), as the
+ * screen offers them: one per record, the newest, and only while the record
+ * has not received audio since the file was kept.
+ */
+export function keptDownloadsFrom(listed: readonly KeptDownloadInfo[], library: LibrarySnapshot): Record<RecordId, KeptDownload> {
+  const kept: Record<RecordId, KeptDownload> = {}
+  for (const info of [...listed].sort((a, b) => a.keptAt.localeCompare(b.keptAt))) {
+    const record = library.records.find((r) => r.id === info.recordId)
+    if (!record) continue
+    const audioImportedAt = record.audio?.importedAt
+    if (audioImportedAt !== undefined && Date.parse(audioImportedAt) > Date.parse(info.keptAt)) continue
+    kept[info.recordId] = {
+      filePath: info.filePath,
+      ...(info.message ? { message: info.message } : {}),
+      ...(audioImportedAt ? { audioImportedAt } : {}),
+    }
+  }
+  return kept
 }
 
 const EMPTY_LIBRARY: LibrarySnapshot = { libraryDir: '', records: [], playlists: [] }
@@ -138,11 +160,12 @@ export const useLibrary = create<LibraryState>((set, get) => {
    * main process cannot keep the user out of their records.
    */
   const fetchAll = async (): Promise<void> => {
-    const [library, settings, connections, appInfo] = await Promise.allSettled([
+    const [library, settings, connections, appInfo, kept] = await Promise.allSettled([
       window.selector.library.get(),
       window.selector.settings.get(),
       window.selector.connections.get(),
       window.selector.app.getInfo(),
+      window.selector.library.listKeptDownloads(),
     ])
     if (library.status === 'rejected') {
       set({ loaded: true, loadError: errorMessage(library.reason) })
@@ -157,6 +180,8 @@ export const useLibrary = create<LibraryState>((set, get) => {
       ...(connections.status === 'fulfilled' ? { connections: connections.value } : {}),
       ...(appInfo.status === 'fulfilled' ? { appInfo: appInfo.value } : {}),
     })
+    // What was kept before this run, under anything the events of this run have already reported (those are newer).
+    if (kept.status === 'fulfilled') set((state) => ({ keptDownloads: { ...keptDownloadsFrom(kept.value, library.value), ...state.keptDownloads } }))
     if (settings.status === 'rejected') toast.error(`Could not read settings, using defaults: ${errorMessage(settings.reason)}`)
   }
 
@@ -195,6 +220,10 @@ export const useLibrary = create<LibraryState>((set, get) => {
       set({ connections, connectionsError: undefined })
     },
     dismissKeptDownload(recordId) {
+      // Remembered on disk too, or the offer would be back after a restart. The file itself stays in the folder.
+      void window.selector.library.dismissKeptDownloads(recordId).catch((error: unknown) => {
+        toast.error(`Could not dismiss the kept download for good: ${errorMessage(error)}`)
+      })
       set((state) => {
         if (!(recordId in state.keptDownloads)) return state
         const keptDownloads = { ...state.keptDownloads }

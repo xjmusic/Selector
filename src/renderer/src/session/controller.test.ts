@@ -190,6 +190,21 @@ describe('SessionController.start', () => {
     expect(r.engine.calls.started).toBe(0)
   })
 
+  it('says so in the log when the engine runs on a simulated clock, and only then', async () => {
+    const lib = standardLibrary()
+    const audible = rig(lib)
+    await audible.controller.start(lib.playlist.id)
+    expect(audible.view().session.log.some((entry) => entry.message.includes('simulated clock'))).toBe(false)
+
+    const silent = rig(lib)
+    silent.engine.clockMode = 'simulated'
+    await silent.controller.start(lib.playlist.id)
+    const notes = silent.view().session.log.filter((entry) => entry.message.includes('simulated clock'))
+    expect(notes).toHaveLength(1)
+    expect(notes[0].kind).toBe('warning')
+    expect(silent.view().status).toBe('playing')
+  })
+
   it('starts with another record when the first one cannot be prepared', async () => {
     const lib = standardLibrary()
     const r = rig(lib)
@@ -199,8 +214,15 @@ describe('SessionController.start', () => {
     // Up to three first picks may fail; with three bad records out of four the last try must land on the good one, or give up cleanly.
     if (result.ok) {
       expect(r.play(r.view().currentPlayId).recordId).toBe('d')
+      // What went wrong in the attempts before is still in the log of the session that did start.
       expect(r.view().session.log.some((entry) => entry.kind === 'warning' && entry.message.includes('left out of the selection'))).toBe(true)
+      // The decision that picked 'd' says why the others were not candidates: the real reason, not "analysis missing".
+      const decision = r.play(r.view().currentPlayId).selection
+      expect(decision.excludedOther.length).toBeGreaterThan(0)
+      for (const excluded of decision.excludedOther) expect(excluded.reason).toContain('the file is damaged')
+      expect(r.view().session.status).toBe('playing')
     } else {
+      expect(r.view().session.status).not.toBe('playing')
       expect(r.view().status).toBe('error')
       expect(r.view().lastError).toContain('the file is damaged')
       expect(r.engine.getDeckIds()).toEqual([])
@@ -539,14 +561,90 @@ describe('a record that is not ready in time', () => {
     expect(r.transitionInto(late.id).moves).toEqual(applied.moves)
     expect(r.play(first.id).endRecordBeat).toBe(recordBeatOf(first, applied.endMasterBeat))
     expect(r.engine.decks.get(first.id)?.play.endRecordBeat).toBe(recordBeatOf(first, applied.endMasterBeat))
-    expect(r.controller.resetMoves(planned.id).ok).toBe(false)
-    expect(view.session.log.some((entry) => entry.kind === 'engine' && entry.message.includes('late, in phase'))).toBe(true)
+    expect(view.session.log.filter((entry) => entry.kind === 'engine' && entry.message.includes('late, in phase'))).toHaveLength(1)
+    // The re-timed transition is part of the plan: the planner's own state carries it, marked as delayed.
+    // The blend may run on into the outgoing audio, but never past the late record's Prime Drop (README 9e).
+    expect(r.transitionInto(late.id).delayed).toMatchObject({ joinMasterBeat: joinBeat, blendUntilMasterBeat: Math.min(audioEndMasterBeat(first), primeDropMasterBeat(late)) })
+    // While its transition was withheld the engine was told to bring the deck on silent, before the deck came on.
+    expect(r.engine.calls.heldSilent).toEqual([late.id])
+
+    // …so it can be edited again, from the join on, and the engine follows.
+    const highBefore = applied.moves.high
+    const target = Math.floor(highBefore.outEnd) - 2
+    expect(target).toBeGreaterThan(joinBeat)
+    expect(r.controller.editMove(planned.id, 'high', { outEnd: target })).toEqual({ ok: true })
+    const reapplied = r.engine.calls.applied[r.engine.calls.applied.length - 1]
+    expect(reapplied.moves.high.outEnd).toBe(target)
+    expect(reapplied.moves.high.edited).toBe(true)
+    expect(r.engine.outgoing.get(first.id)).toBe(reapplied)
+    expect(r.transitionInto(late.id).moves.high.outEnd).toBe(target)
+    // Nothing can be dragged to before the record was on.
+    expect(r.controller.editMove(planned.id, 'mid', { inStart: start }).ok).toBe(true)
+    expect(r.transitionInto(late.id).moves.mid.inStart).toBeGreaterThanOrEqual(joinBeat)
+    // Reset restores the re-timed automatic plan, not the one made before the deck was late.
+    expect(r.controller.resetMoves(planned.id)).toEqual({ ok: true })
+    const restored = r.transitionInto(late.id)
+    expect(restored.delayed).toBeDefined()
+    expect(restored.endMasterBeat).toBe(applied.endMasterBeat)
+    expect(restored.moves.high.outEnd).toBe(highBefore.outEnd)
+    for (const band of BANDS) {
+      for (const beat of [restored.moves[band].outStart, restored.moves[band].outEnd, restored.moves[band].inStart, restored.moves[band].inEnd]) expect(beat).toBeGreaterThanOrEqual(joinBeat)
+    }
+    expect(r.engine.outgoing.get(first.id)?.moves).toEqual(restored.moves)
 
     await run(r, planned.endMasterBeat + 1)
     expect(r.engine.sounding()).toEqual([late.id])
     expect(r.engine.ended).toEqual([first.id])
     expect(count(r.engine.calls.prepare, late.id)).toBe(1)
     expect(count(r.engine.calls.schedule, late.id)).toBe(1)
+  })
+
+  it('does not call a deck late that comes on inside the margin, before the first beat of its transition', async () => {
+    for (const before of [0.3, 0.05, 0]) {
+      const { r, first, late, planned } = await withPendingUpcoming()
+      const start = planned.startMasterBeat
+      const appliedCount = (): number => r.engine.calls.applied.filter((transition) => transition.id === planned.id).length
+      const applied = appliedCount()
+      const logged = r.view().session.log.length
+
+      // Inside the margin the fades are taken out of the engine, in case the deck does not make it…
+      await run(r, start - 0.375, undefined, 0.125)
+      expect(r.engine.outgoing.has(first.id)).toBe(false)
+      expect(r.engine.calls.heldSilent).toEqual([late.id])
+      // …but nobody is told the record is late while it can still be on time.
+      expect(r.view().holds).toEqual({})
+      expect(r.view().alert).toBeNull()
+
+      if (before < 0.375) await run(r, start - before, undefined, 0.025)
+      r.engine.finishPrepare(late.id)
+      await settle()
+      expect(r.engine.scheduled.get(late.id)?.atBeat).toBeCloseTo(start - before, 9)
+
+      // The transition plays exactly as planned: same plan, re-applied, not re-timed.
+      expect(appliedCount()).toBe(applied + 1)
+      expect(r.engine.outgoing.get(first.id)).toBe(planned)
+      expect(r.engine.incoming.get(late.id)).toBe(planned)
+      expect(r.transitionInto(late.id)).toBe(planned)
+      expect(r.transitionInto(late.id).delayed).toBeUndefined()
+      expect(r.play(first.id).endRecordBeat).toBe(recordBeatOf(first, planned.endMasterBeat))
+      expect(r.engine.decks.get(first.id)?.play.endRecordBeat).toBe(recordBeatOf(first, planned.endMasterBeat))
+      expect(r.controller.editMove(planned.id, 'high', { outEnd: planned.endMasterBeat - 1 }).ok).toBe(true)
+
+      await run(r, start + 2)
+      expect(r.view().holds).toEqual({})
+      expect(r.view().alert).toBeNull()
+      expect(r.view().decks[late.id]).toMatchObject({ status: 'scheduled' })
+      const since = r.view().session.log.slice(logged).map((entry) => entry.message).join('\n')
+      if (before > 0) {
+        expect(since).not.toContain('not ready for its transition')
+      } else {
+        // The start went by without the deck for an instant, and the log said so; it also says that the record made it.
+        expect(since).toContain('came on just in time after all')
+      }
+      expect(since).not.toContain('could not be re-timed')
+      expect(since).not.toContain('late, in phase')
+      expect(r.engine.sounding().sort()).toEqual([first.id, late.id].sort())
+    }
   })
 
   it('surfaces the end of the audio as an error, and recovers when a deck finally arrives', async () => {
@@ -648,9 +746,42 @@ describe('a record that cannot be prepared', () => {
     expect(messages).toContain('trying once more')
     expect(messages).toContain('left out of the selection')
     expect(messages).toContain('selected automatically')
-    // It stays out of the selection, also when a human asks for it.
-    expect((await r.controller.overrideNext(bad.id)).ok).toBe(false)
+    // It stays out of the selection, also when a human asks for it, and the reason given is the true one.
+    expect(await r.controller.overrideNext(bad.id)).toEqual({ ok: false, reason: expect.stringContaining('unsupported codec') })
     expect(r.engine.outgoing.get(current.id)?.toPlayId).toBe(replacement.id)
+    expect(replacement.selection.excludedOther).toContainEqual({ recordId: bad.id, reason: expect.stringContaining('could not be prepared for playback (unsupported codec)') })
+    // The replacement is the machine's doing: logged as such, by the planner, once.
+    const automatic = view.session.log.filter((entry) => entry.message.includes('selected automatically'))
+    expect(automatic).toHaveLength(1)
+    expect(automatic[0].kind).toBe('engine')
+    // One log: the controller's entries and the planner's are the same list, in the order things happened.
+    const kinds = view.session.log.map((entry) => entry.message)
+    expect(kinds.findIndex((m) => m.includes('trying once more'))).toBeLessThan(kinds.findIndex((m) => m.includes('left out of the selection')))
+    expect(kinds.findIndex((m) => m.includes('left out of the selection'))).toBeLessThan(kinds.findIndex((m) => m.includes('selected automatically')))
+    expect(new Set(view.session.log).size).toBe(view.session.log.length)
+    for (let i = 1; i < view.session.log.length; i++) expect(view.session.log[i].masterBeat).toBeGreaterThanOrEqual(view.session.log[i - 1].masterBeat)
+  })
+
+  it('comes back into the selection when its file is replaced', async () => {
+    const lib = standardLibrary(['a', 'b', 'c'])
+    const r = rig(lib)
+    await r.controller.start(lib.playlist.id)
+    await settle()
+    const current = r.play(r.view().currentPlayId)
+    const bad = lib.records.find((record) => record.id !== current.recordId && record.id !== r.play(r.view().upcomingPlayId).recordId)
+    if (!bad) throw new Error('fixture has no third record')
+    r.engine.failRecords.set(bad.id, 'unsupported codec')
+    await r.controller.overrideNext(bad.id)
+    await settle()
+    expect((await r.controller.overrideNext(bad.id)).ok).toBe(false)
+    // A new file for the same record: the failure was about the old one.
+    r.engine.failRecords.delete(bad.id)
+    const index = lib.records.indexOf(bad)
+    lib.records[index] = { ...bad, audio: bad.audio ? { ...bad.audio, importedAt: '2031-01-01T00:00:00.000Z' } : bad.audio }
+    r.controller.onLibraryChanged()
+    expect((await r.controller.overrideNext(bad.id)).ok).toBe(true)
+    await settle()
+    expect(r.view().decks[r.view().upcomingPlayId ?? '']?.status).toBe('scheduled')
   })
 
   it('is replaced even inside the lock window', async () => {
@@ -684,6 +815,104 @@ describe('a record that cannot be prepared', () => {
     expect(r.view().currentPlayId).toBe(replacement.id)
     expect(r.view().holds).toEqual({})
     expect(r.engine.sounding()).toHaveLength(2)
+  })
+})
+
+describe('a planned record that is taken away in the library', () => {
+  const removeRecord = (lib: TestLibrary, recordId: RecordId): void => {
+    lib.records.splice(lib.records.findIndex((record) => record.id === recordId), 1)
+  }
+
+  it('replaces the next record when it is deleted, even inside the lock window, and names it in the log', async () => {
+    for (const locked of [false, true]) {
+      const r = rig(standardLibrary())
+      await r.controller.start(r.lib.playlist.id)
+      await settle()
+      const doomed = r.play(r.view().upcomingPlayId)
+      const title = r.lib.records.find((record) => record.id === doomed.recordId)?.title as string
+      if (locked) {
+        await run(r, r.transitionInto(doomed.id).startMasterBeat - 8)
+        expect(r.view().lock?.locked).toBe(true)
+      }
+
+      // A record nobody planned goes without a trace in the session.
+      const bystander = r.lib.records.find((record) => record.id !== doomed.recordId && record.id !== r.play(r.view().currentPlayId).recordId) as { id: RecordId }
+      const logged = r.view().session.log.length
+      removeRecord(r.lib, bystander.id)
+      r.controller.onLibraryChanged()
+      await settle()
+      expect(r.view().upcomingPlayId).toBe(doomed.id)
+      expect(r.view().session.log.length).toBe(logged)
+
+      removeRecord(r.lib, doomed.recordId)
+      r.controller.onLibraryChanged()
+      await settle()
+
+      const view = r.view()
+      const replacement = r.play(view.upcomingPlayId)
+      expect(replacement.id).not.toBe(doomed.id)
+      expect(replacement.recordId).not.toBe(doomed.recordId)
+      expect(view.session.plays.some((play) => play.id === doomed.id)).toBe(false)
+      expect(r.engine.decks.has(doomed.id)).toBe(false)
+      expect(r.engine.calls.release).toContain(doomed.id)
+      expect(r.engine.outgoing.get(view.currentPlayId as string)?.toPlayId).toBe(replacement.id)
+      expect(view.decks[replacement.id].status).toBe('scheduled')
+      const entry = view.session.log.find((e) => e.message.includes('selected automatically'))
+      expect(entry?.kind).toBe('engine')
+      expect(entry?.message).toContain(`"${title}" was removed from the library`)
+      // Never a raw record id where the title was known.
+      expect(view.session.log.slice(logged).some((e) => e.message.includes(`record ${doomed.recordId}`))).toBe(false)
+      if (locked) expect(entry?.message).toContain('inside the lock window')
+
+      // Further library changes do not repeat any of it.
+      const after = r.view().session.log.length
+      r.controller.onLibraryChanged()
+      await settle()
+      expect(r.view().session.log.length).toBe(after)
+      expect(r.view().upcomingPlayId).toBe(replacement.id)
+    }
+  })
+
+  it('replaces the next record when it stops being playable', async () => {
+    const r = rig(standardLibrary())
+    await r.controller.start(r.lib.playlist.id)
+    await settle()
+    const doomed = r.play(r.view().upcomingPlayId)
+    const index = r.lib.records.findIndex((record) => record.id === doomed.recordId)
+    r.lib.records[index] = { ...r.lib.records[index], prep: { ...r.lib.records[index].prep, confirmed: false } }
+    r.controller.onLibraryChanged()
+    await settle()
+    const replacement = r.play(r.view().upcomingPlayId)
+    expect(replacement.recordId).not.toBe(doomed.recordId)
+    expect(r.engine.decks.has(doomed.id)).toBe(false)
+    expect(r.view().session.log.some((e) => e.kind === 'engine' && e.message.includes('is no longer playable (preparation not confirmed)'))).toBe(true)
+  })
+
+  it('says so once, and plays on, when the record is already playing or its transition has started', async () => {
+    const r = rig(standardLibrary())
+    await r.controller.start(r.lib.playlist.id)
+    await settle()
+    const current = r.play(r.view().currentPlayId)
+    const upcoming = r.play(r.view().upcomingPlayId)
+    const start = r.transitionInto(upcoming.id).startMasterBeat
+    await run(r, start - 4)
+    const currentTitle = r.lib.records.find((record) => record.id === current.recordId)?.title as string
+    removeRecord(r.lib, current.recordId)
+    r.controller.onLibraryChanged()
+    r.controller.onLibraryChanged()
+    await settle()
+    const warnings = (): string[] => r.view().session.log.filter((e) => e.kind === 'warning').map((e) => e.message)
+    expect(warnings().filter((m) => m.includes(`"${currentTitle}" was removed from the library while it is playing`))).toHaveLength(1)
+    expect(r.view().currentPlayId).toBe(current.id)
+    expect(r.view().upcomingPlayId).toBe(upcoming.id)
+    expect(r.engine.sounding()).toEqual([current.id])
+
+    // The mix goes on into the next record, and the log still names the one that is gone.
+    await run(r, start + 2)
+    expect(r.view().currentPlayId).toBe(upcoming.id)
+    expect(r.engine.sounding().sort()).toEqual([current.id, upcoming.id].sort())
+    expect(r.view().session.log.some((e) => e.message.includes(`record ${current.recordId}`))).toBe(false)
+    expect(r.view().session.log.some((e) => e.message.includes(`"${currentTitle}" goes into the history`))).toBe(true)
   })
 })
 

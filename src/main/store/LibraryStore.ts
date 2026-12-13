@@ -38,6 +38,7 @@ import {
   sanitiseWaveform,
   type LibraryFile,
 } from './sanitise'
+import { downloadsDirOf, isSidecarName, sidecarPathOf } from './keptDownloads'
 import { RecordMatcher } from './trackMatching'
 import { decodeWaveform, encodeWaveform } from './waveformCodec'
 
@@ -89,6 +90,14 @@ export interface MoveResult {
   adopted: boolean
 }
 
+/** What `open` cleared away of an earlier run that was interrupted (see `sweepLeftovers`). */
+export interface LibrarySweep {
+  /** Record folders of imports that never reached library.json. */
+  orphanFolders: number
+  /** Temp files of interrupted writes and audio staged but never installed. */
+  tempFiles: number
+}
+
 export type RecordPatch = Partial<Pick<SelectorRecord, 'title' | 'artists' | 'album'>>
 export type AudioInfo = Pick<RecordAudio, 'durationSec' | 'sampleRate' | 'channels'>
 
@@ -118,10 +127,27 @@ function requirePlaylist(lib: LibraryFile, playlistId: PlaylistId): Playlist {
 }
 
 /** updatedAt must change on every mutation, even two within the same millisecond. */
+function requireLocalPlaylist(lib: LibraryFile, playlistId: PlaylistId, refusal: string): Playlist {
+  const playlist = requirePlaylist(lib, playlistId)
+  if (playlist.provider !== 'local') throw new ValidationError(refusal)
+  return playlist
+}
+
 function touch(record: SelectorRecord): void {
   const now = Date.now()
   const previous = Date.parse(record.updatedAt)
   record.updatedAt = new Date(Number.isFinite(previous) && previous >= now ? previous + 1 : now).toISOString()
+}
+
+/** The optional "computed from this audio" argument of the analysis calls: an `audio.importedAt`, or absent. */
+const expectedAudio = (value: unknown): string | undefined =>
+  value === undefined || value === null ? undefined : asString(value, 'audioImportedAt', { max: 64 })
+
+/** Refuses a result derived from audio the record no longer has (it was replaced while the result was computed). */
+function requireSameAudio(audio: RecordAudio, expected: string | undefined): void {
+  if (expected !== undefined && audio.importedAt !== expected) {
+    throw new ValidationError('The audio of this record was replaced in the meantime; the result for the old file was discarded')
+  }
 }
 
 const cleanName = (value: unknown, name: string): string => asString(value, name, { max: MAX_NAME }).trim()
@@ -147,6 +173,45 @@ function repair(lib: LibraryFile): LibraryFile {
   }
   lib.schemaVersion = LIBRARY_SCHEMA_VERSION
   return lib
+}
+
+/** `analysisKey` as pre-release builds wrote it: "<version>:<gridKey>", without the "v". */
+const LEGACY_ANALYSIS_KEY = /^\d+:/
+
+/**
+ * Brings a library written by a pre-release build up to date, in place.
+ * Returns whether anything changed (the caller then writes library.json).
+ *
+ * - `analysisKey` "N:<gridKey>" becomes "vN:<gridKey>", the format of
+ *   `analysisKeyFor`; without this every prepared record would read as
+ *   "acquired" and be analysed again.
+ * - A record with an analysis but no `key` (the list views read the musical
+ *   key from the record, older builds only wrote it into analysis.json) gets
+ *   it from its analysis.json.
+ *
+ * Runs on every open and finds nothing to do after the first: the first step
+ * is a string test per record, the second reads a file only for a record that
+ * still lacks its key. An analysis that cannot be read is left alone; it is a
+ * cache, and the next analysis of the record fills the key in.
+ */
+async function migrateLegacy(lib: LibraryFile, dir: string): Promise<boolean> {
+  let changed = false
+  for (const record of lib.records) {
+    if (typeof record.analysisKey === 'string' && LEGACY_ANALYSIS_KEY.test(record.analysisKey)) {
+      record.analysisKey = `v${record.analysisKey}`
+      changed = true
+    }
+    if (record.key || !record.analysisKey || !record.audio) continue
+    try {
+      const text = await fs.readFile(join(dir, RECORDS_DIR, asId(record.id, 'recordId'), ANALYSIS_FILE), 'utf8')
+      const { key } = sanitiseAnalysis(JSON.parse(text), record.id)
+      record.key = { tonic: key.tonic, mode: key.mode, camelot: key.camelot }
+      changed = true
+    } catch {
+      // No readable analysis: nothing to take the key from.
+    }
+  }
+  return changed
 }
 
 async function removeQuietly(path: string): Promise<void> {
@@ -182,6 +247,7 @@ async function listFiles(root: string): Promise<Map<string, number>> {
  *   <libraryDir>/records/<recordId>/<audio file>
  *   <libraryDir>/records/<recordId>/analysis.json
  *   <libraryDir>/records/<recordId>/waveform.bin (see waveformCodec.ts)
+ *   <libraryDir>/downloads/                      kept purchases (keptDownloads.ts); only moved along by `moveTo`
  *
  * The in-memory state is replaced wholesale by each mutation and only after
  * the new library.json has been written, so a failed mutation changes nothing.
@@ -195,6 +261,8 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
     private state: LibraryFile,
     /** What happened to library.json when this store was opened. */
     readonly recovery: LibraryRecovery,
+    /** Leftovers of an interrupted earlier run that were removed on opening. */
+    readonly swept: LibrarySweep,
   ) {
     super()
   }
@@ -202,25 +270,34 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
   /** Opens (creating if needed) the library in `libraryDir`. */
   static async open(libraryDir: string): Promise<LibraryStore> {
     const dir = resolve(libraryDir)
-    const { state, recovery } = await LibraryStore.load(dir, { resetIfUnrecoverable: true })
-    return new LibraryStore(dir, state, recovery)
+    const { state, recovery, intact } = await LibraryStore.load(dir, { resetIfUnrecoverable: true })
+    // Only when library.json itself was read: after a recovery, or in a folder whose index is new, the index is no
+    // authority on which record folders are abandoned, and their audio may be all that is left to rescue.
+    const swept = intact ? await sweepLeftovers(dir, state) : { orphanFolders: 0, tempFiles: 0 }
+    return new LibraryStore(dir, state, recovery, swept)
   }
 
   private static async load(
     dir: string,
     options: { resetIfUnrecoverable: boolean },
-  ): Promise<{ state: LibraryFile; recovery: LibraryRecovery }> {
+  ): Promise<{ state: LibraryFile; recovery: LibraryRecovery; /** library.json existed and was read as it is. */ intact: boolean }> {
     await fs.mkdir(join(dir, RECORDS_DIR), { recursive: true })
     const filePath = join(dir, LIBRARY_FILE)
     const read = await readJsonWithBackup(filePath, parseLibraryFile, (error) => error instanceof NewerSchemaError)
     const write = (state: LibraryFile): Promise<void> => writeFileAtomic(filePath, JSON.stringify(state, null, 2))
 
-    if (read.value && read.source === 'primary') return { state: repair(read.value), recovery: 'none' }
+    if (read.value && read.source === 'primary') {
+      const state = repair(read.value)
+      // The library as it was before the migration is kept as library.json.bak, like before any other change.
+      if (await migrateLegacy(state, dir)) await writeFileAtomic(filePath, JSON.stringify(state, null, 2), { keepBackup: true })
+      return { state, recovery: 'none', intact: true }
+    }
     if (read.value) {
       // Rewrite the primary from the backup but leave the .bak alone: it is the only proven-good copy.
       const state = repair(read.value)
+      await migrateLegacy(state, dir)
       await write(state)
-      return { state, recovery: 'backup' }
+      return { state, recovery: 'backup', intact: false }
     }
     if (read.unrecoverable) {
       if (!options.resetIfUnrecoverable) {
@@ -234,7 +311,7 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
     }
     const state = emptyLibrary()
     await write(state)
-    return { state, recovery: read.unrecoverable ? 'reset' : 'none' }
+    return { state, recovery: read.unrecoverable ? 'reset' : 'none', intact: false }
   }
 
   // ------------------------------------------------------------------ reads
@@ -380,6 +457,47 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
       const playlist = requirePlaylist(tx.lib, playlistId)
       tx.lib.playlists = tx.lib.playlists.filter((p) => p.id !== playlistId)
       this.releaseFromPlaylist(tx, playlistId, playlist.recordIds)
+    })
+  }
+
+  /**
+   * Puts existing records into a local playlist too, after the ones already
+   * there and in the order given. Records already in the playlist are skipped;
+   * an unknown record refuses the whole call. A synced playlist mirrors its
+   * remote listing and cannot be edited by hand.
+   */
+  async addToPlaylist(playlistId: PlaylistId, recordIds: RecordId[]): Promise<Playlist> {
+    return this.mutate(({ lib }) => {
+      const playlist = requireLocalPlaylist(lib, playlistId, 'Records can only be added by hand to a local playlist')
+      const present = new Set(playlist.recordIds)
+      for (const recordId of recordIds) {
+        const record = requireRecord(lib, recordId)
+        if (present.has(recordId)) continue
+        present.add(recordId)
+        playlist.recordIds.push(recordId)
+        // A record imported by hand keeps track of its local playlists in its local source; a synced record has
+        // none, and the playlist's own list is what counts.
+        const local = record.sources.find((source) => source.provider === 'local')
+        if (local && !local.playlistIds.includes(playlistId)) local.playlistIds.push(playlistId)
+        touch(record)
+      }
+      return playlist
+    })
+  }
+
+  /**
+   * Takes records out of a local playlist. Ids that are not in it are ignored.
+   * The orphan rule of `deletePlaylist` applies: a record without audio that
+   * is in no other playlist is removed, everything else stays in the library.
+   */
+  async removeFromPlaylist(playlistId: PlaylistId, recordIds: RecordId[]): Promise<Playlist> {
+    return this.mutate((tx) => {
+      const playlist = requireLocalPlaylist(tx.lib, playlistId, 'Records can only be removed by hand from a local playlist')
+      const leaving = new Set(recordIds)
+      const removed = playlist.recordIds.filter((id) => leaving.has(id))
+      playlist.recordIds = playlist.recordIds.filter((id) => !leaving.has(id))
+      this.releaseFromPlaylist(tx, playlistId, removed)
+      return playlist
     })
   }
 
@@ -744,8 +862,9 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
     })
   }
 
-  async setAudioInfo(recordId: RecordId, info: AudioInfo): Promise<SelectorRecord> {
+  async setAudioInfo(recordId: RecordId, info: AudioInfo, audioImportedAt?: unknown): Promise<SelectorRecord> {
     const input = asObject(info, 'info')
+    const expected = expectedAudio(audioImportedAt)
     const durationSec =
       input.durationSec === undefined ? undefined : asFiniteNumber(input.durationSec, 'durationSec', { min: 0, max: 360_000 })
     const sampleRate =
@@ -754,6 +873,7 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
     return this.mutate(({ lib }) => {
       const record = requireRecord(lib, recordId)
       if (!record.audio) throw new ValidationError('This record has no audio file')
+      requireSameAudio(record.audio, expected)
       if (durationSec !== undefined) record.audio.durationSec = durationSec
       if (sampleRate !== undefined) record.audio.sampleRate = sampleRate
       if (channels !== undefined) record.audio.channels = channels
@@ -788,12 +908,20 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
    * `recordStatus` need without loading it: `analysisKey` in the format of
    * `analysisKeyFor` (@shared/grid), built from the analysis's own version so a
    * stale analysis can never pass for a current one, and the musical key.
+   *
+   * `audioImportedAt` is the `audio.importedAt` of the file the analysis was
+   * computed from. An analysis takes seconds, and the audio can be replaced in
+   * the meantime; the check is made here, inside the queued mutation, because
+   * only here is it certain which audio the record has when the analysis lands.
+   * (The same goes for `saveWaveform` and `setAudioInfo`.)
    */
-  async saveAnalysis(recordId: RecordId, analysis: unknown): Promise<SelectorRecord> {
+  async saveAnalysis(recordId: RecordId, analysis: unknown, audioImportedAt?: unknown): Promise<SelectorRecord> {
     const cleaned = sanitiseAnalysis(analysis, recordId)
+    const expected = expectedAudio(audioImportedAt)
     return this.mutate(async ({ lib }) => {
       const record = requireRecord(lib, recordId)
       if (!record.audio) throw new ValidationError('This record has no audio file to analyse')
+      requireSameAudio(record.audio, expected)
       await writeFileAtomic(join(this.recordDirOf(recordId), ANALYSIS_FILE), JSON.stringify(cleaned))
       record.analysisKey = `v${cleaned.version}:${cleaned.gridKey}`
       record.key = { tonic: cleaned.key.tonic, mode: cleaned.key.mode, camelot: cleaned.key.camelot }
@@ -811,12 +939,14 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
     }
   }
 
-  async saveWaveform(recordId: RecordId, waveform: unknown): Promise<void> {
+  async saveWaveform(recordId: RecordId, waveform: unknown, audioImportedAt?: unknown): Promise<void> {
     const bytes = encodeWaveform(sanitiseWaveform(waveform))
+    const expected = expectedAudio(audioImportedAt)
     // Queued (though library.json does not change) so it cannot race a detach or delete of the same record.
     return this.queue.run(async () => {
       const record = requireRecord(this.state, recordId)
       if (!record.audio) throw new ValidationError('This record has no audio file')
+      requireSameAudio(record.audio, expected)
       await writeFileAtomic(join(this.recordDirOf(recordId), WAVEFORM_FILE), bytes)
     })
   }
@@ -828,9 +958,16 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
    * library is adopted and the current one is left where it is. Otherwise the
    * current library is copied there, the copy is verified file by file, and
    * only then is the old one removed; any failure leaves the old library
-   * intact and in use.
+   * intact and in use. Kept downloads (`<library>/downloads`) move along.
+   *
+   * `commit` is where the caller records the new location for the next start
+   * (settings.json). It runs once the target is complete and before the store
+   * switches to it or removes anything from the old folder; if it throws, the
+   * move is undone and the old library stays in use. Without that ordering a
+   * crash while the old folder is being removed would reopen a library whose
+   * index is intact and whose audio is half gone.
    */
-  async moveTo(newDir: string): Promise<MoveResult> {
+  async moveTo(newDir: string, commit?: (libraryDir: string) => Promise<void>): Promise<MoveResult> {
     if (typeof newDir !== 'string' || !isAbsolute(newDir)) throw new ValidationError('Library folder must be an absolute path')
     const target = resolve(newDir)
     return this.queue.run(async () => {
@@ -844,6 +981,7 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
       const targetFile = join(target, LIBRARY_FILE)
       if ((await pathExists(targetFile)) || (await pathExists(backupPathOf(targetFile)))) {
         const { state } = await LibraryStore.load(target, { resetIfUnrecoverable: false })
+        await commit?.(target)
         this.dir = target
         this.state = state
         this.emitChanged()
@@ -866,6 +1004,7 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
         for (const [file, size] of expected) {
           if (copied.get(file) !== size) throw new Error(`Copy verification failed for records${sep}${file}`)
         }
+        await copyDownloads(downloadsDirOf(source), downloadsDirOf(target), created)
         // library.json is written last, from memory: its presence is what marks the copy as complete.
         created.push(targetFile, backupPathOf(targetFile))
         await this.persist(this.state, target)
@@ -873,21 +1012,125 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
         if (written.records.length !== this.state.records.length || written.playlists.length !== this.state.playlists.length) {
           throw new Error('Copy verification failed for library.json')
         }
+        // The point of no return is the caller remembering the new place, and it comes before anything is removed
+        // from the old one: whenever the process dies, the folder the settings name holds a complete library.
+        await commit?.(target)
       } catch (error) {
         for (const path of created) await removeQuietly(path)
         throw new Error(`The library could not be moved (nothing was changed): ${error instanceof Error ? error.message : String(error)}`)
       }
 
       this.dir = target
-      // Only the library's own entries are removed: the old folder may hold unrelated files.
-      await removeQuietly(join(source, RECORDS_DIR))
+      // Only the library's own entries are removed: the old folder may hold unrelated files. library.json goes
+      // first, so that an interrupted clean-up leaves loose files behind rather than something that still opens as
+      // a library with half its audio missing.
       await removeQuietly(join(source, LIBRARY_FILE))
       await removeQuietly(backupPathOf(join(source, LIBRARY_FILE)))
+      await removeQuietly(join(source, RECORDS_DIR))
+      await removeQuietly(downloadsDirOf(source))
       await fs.rmdir(source).catch(() => undefined)
       this.emitChanged()
       return { snapshot: this.snapshot(), adopted: false }
     })
   }
+}
+
+/**
+ * Copies the kept downloads (keptDownloads.ts) of a library being moved, each
+ * file together with the note beside it. The target may already have a
+ * downloads folder of its own: nothing in it is overwritten, a copied file
+ * whose name is taken gets a numbered one (and its note follows it). Every
+ * path created is appended to `created`, so the caller can undo the copy.
+ */
+async function copyDownloads(sourceDir: string, targetDir: string, created: string[]): Promise<void> {
+  let entries: import('node:fs').Dirent[]
+  try {
+    entries = await fs.readdir(sourceDir, { withFileTypes: true })
+  } catch {
+    return
+  }
+  if (entries.length === 0) return
+  if (!(await pathExists(targetDir))) created.push(targetDir)
+  await fs.mkdir(targetDir, { recursive: true })
+  const names = new Set(entries.map((entry) => entry.name))
+  for (const entry of entries) {
+    // A note travels with its file (below); one whose file is gone describes nothing.
+    if (isSidecarName(entry.name)) continue
+    const from = join(sourceDir, entry.name)
+    const dot = entry.isDirectory() ? -1 : entry.name.lastIndexOf('.')
+    const stem = dot > 0 ? entry.name.slice(0, dot) : entry.name
+    const extension = dot > 0 ? entry.name.slice(dot) : ''
+    let to = join(targetDir, entry.name)
+    for (let n = 2; (await pathExists(to)) || (await pathExists(sidecarPathOf(to))); n++) to = join(targetDir, `${stem} (${n})${extension}`)
+    created.push(to)
+    if (entry.isDirectory()) {
+      // Not something the app puts there, but a human may have extracted a zip archive in place.
+      await fs.cp(from, to, { recursive: true, errorOnExist: true, force: false })
+      const copied = await listFiles(to)
+      for (const [file, size] of await listFiles(from)) {
+        if (copied.get(file) !== size) throw new Error(`Copy verification failed for downloads${sep}${entry.name}${sep}${file}`)
+      }
+    } else {
+      await fs.copyFile(from, to)
+      if ((await fs.stat(to)).size !== (await fs.stat(from)).size) throw new Error(`Copy verification failed for downloads${sep}${entry.name}`)
+    }
+    if (names.has(sidecarPathOf(entry.name))) {
+      created.push(sidecarPathOf(to))
+      await fs.copyFile(sidecarPathOf(from), sidecarPathOf(to))
+    }
+  }
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** Temp files of `writeFileAtomic` ("<name>.tmp-<pid>-<n>") and audio staged by `installAudio`. */
+const isLeftoverFile = (name: string): boolean => /\.tmp-\d+-\d+$/.test(name) || name.startsWith('.incoming-')
+
+/**
+ * Removes what a run that was killed mid-operation left in the library folder:
+ * temp files of interrupted writes, staged audio that was never installed, and
+ * record folders whose import never reached library.json (`importFiles` copies
+ * every file before its one commit, so a kill during a large import can leave
+ * gigabytes that no record refers to and nothing would ever reclaim).
+ *
+ * Only safe while nothing else is using the library, hence only called from
+ * `open`. A folder is taken for an abandoned import only if it is named like
+ * the ids this store generates, no record refers to it, and it holds no
+ * analysis or waveform: an import that never committed was never analysed,
+ * whereas a folder with those files once belonged to a real record and is left
+ * for a human to judge. Anything else in records/ is not ours to touch.
+ */
+async function sweepLeftovers(dir: string, lib: LibraryFile): Promise<LibrarySweep> {
+  const sweep: LibrarySweep = { orphanFolders: 0, tempFiles: 0 }
+  const removeLeftoverFiles = async (folder: string, names: readonly string[]): Promise<void> => {
+    for (const name of names) {
+      if (!isLeftoverFile(name)) continue
+      await removeQuietly(join(folder, name))
+      sweep.tempFiles++
+    }
+  }
+  const namesIn = (folder: string): Promise<string[]> => fs.readdir(folder).catch(() => [])
+
+  await removeLeftoverFiles(dir, (await namesIn(dir)).filter((name) => name.startsWith(`${LIBRARY_FILE}.`)))
+
+  const recordsDir = join(dir, RECORDS_DIR)
+  const known = new Set(lib.records.map((record) => record.id))
+  const folders = (await fs.readdir(recordsDir, { withFileTypes: true }).catch(() => [])).filter((entry) => entry.isDirectory())
+  const visit = async (name: string): Promise<void> => {
+    const folder = join(recordsDir, name)
+    const names = await namesIn(folder)
+    if (known.has(name)) {
+      await removeLeftoverFiles(folder, names)
+    } else if (UUID.test(name) && !names.includes(ANALYSIS_FILE) && !names.includes(WAVEFORM_FILE)) {
+      await removeQuietly(folder)
+      sweep.orphanFolders++
+    }
+  }
+  // A few at a time: a large library has thousands of folders, possibly on a slow external drive.
+  const BATCH = 16
+  for (let i = 0; i < folders.length; i += BATCH) {
+    await Promise.all(folders.slice(i, i + BATCH).map((entry) => visit(entry.name)))
+  }
+  return sweep
 }
 
 /** Adds the track as a source of the record and fills metadata the record lacks. Returns whether anything changed. */

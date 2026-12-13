@@ -1,5 +1,5 @@
 import type { RemoteTrack } from '@shared/types'
-import { ApiClient, errorDetailOf, type FetchLike, type Sleep } from './http'
+import { ApiClient, ProviderError, errorDetailOf, type FetchLike, type Sleep } from './http'
 import type { OAuthSpec } from './oauth/account'
 import { LOOPBACK_PATH, LOOPBACK_PORTS } from './oauth/loopback'
 import { isObject, listOf, textOf, type AccountSource, type RemotePlaylistInfo } from './syncSource'
@@ -125,7 +125,9 @@ export class SpotifyClient implements AccountSource {
       ...(deps.now ? { now: deps.now } : {}),
       describeForbidden: (body) => {
         const detail = errorDetailOf(body)
-        return `Spotify refused the request${detail ? ` (${detail})` : ''}. While your Spotify app is in development mode it can only read playlists you own or collaborate on, and your account must be on the app's user list in the Spotify developer dashboard.`
+        // Spotify's 403 never names its cause. The three that apply to a personal developer app are listed,
+        // the owner's subscription first because it is the one nothing in the dashboard points at.
+        return `Spotify refused the request${detail ? ` (${detail})` : ''}. The account that owns your Spotify developer app needs an active Premium subscription. An app on the Personal tier can only read playlists you own or collaborate on, and if you sign in with a different account than the app's owner, that account must be listed under "User Management" in the Spotify developer dashboard.`
       },
     })
   }
@@ -147,7 +149,8 @@ export class SpotifyClient implements AccountSource {
     const items: unknown[] = []
     for (let page = 0; page < MAX_PAGES; page++) {
       const body = await this.api.getJson(`${API}${path}?limit=${pageSize}&offset=${page * pageSize}${extraQuery}`)
-      if (!isObject(body)) break
+      // Never `break` here: a page that is not a listing must fail the call, or the pages so far would pass for all of it.
+      if (!isObject(body)) throw new ProviderError('http', 'Spotify answered a listing request with something that is not a listing.')
       const batch = listOf(body.items)
       items.push(...batch)
       if (batch.length === 0 || textOf(body.next) === undefined) break

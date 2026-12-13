@@ -53,8 +53,9 @@ export const channelAsArtist = (channel: string | undefined): string | undefined
 /**
  * Splits a credit such as "A, B & C feat. D" into names. `&` is split too:
  * collaborations ("CamelPhat & Elderbrook") are far more common than acts
- * with an ampersand in their name, and record matching only needs one artist
- * in common.
+ * with an ampersand in their name. Such an act ("Above & Beyond") comes out as
+ * two names; record matching still recognises it, because it also compares
+ * the names joined back together (trackMatching.sameArtistAndTitle).
  */
 export function splitArtists(credit: string): string[] {
   return credit

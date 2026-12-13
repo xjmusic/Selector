@@ -113,6 +113,6 @@ describe('result page', () => {
   it('tells the user to return to the app on success', () => {
     const html = renderResultPage({ ok: true, providerLabel: 'Spotify' })
     expect(html).toContain('Spotify connected')
-    expect(html).toContain('return to Selector')
+    expect(html).toContain('return to XJ Selector')
   })
 })

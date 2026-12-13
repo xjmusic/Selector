@@ -4,7 +4,9 @@ import { extname, join } from 'node:path'
 import type { AcquireStatus, RecordId } from '@shared/types'
 import { moveFile, pathExists } from '../../store/atomicFile'
 import { isAudioFileName, sanitiseFileName } from '../../store/audioFiles'
+import { isSidecarName, rememberKeptDownload } from '../../store/keptDownloads'
 import { messageOf } from '../http'
+import { downloadNameMatches } from './rules'
 
 /**
  * The slice of Electron's DownloadItem the capture uses, so the state machine
@@ -30,6 +32,14 @@ export interface CaptureDeps {
   emit(status: AcquireStatus): void
   /** Whether the user can still retry inside the Beatport window. */
   windowOpen(): boolean
+  /** Title and artists of a record, to judge whether a download can be its audio; undefined if the record is gone. */
+  describe(recordId: RecordId): { title: string; artists: readonly string[] } | undefined
+  /**
+   * Last resort for a finished download that could be placed neither in the
+   * library nor in its downloads folder (the library drive is full or gone).
+   * Unlike `tempDir`, nothing ever empties this folder automatically.
+   */
+  rescueDir: string
 }
 
 type Stage = 'searching' | 'awaiting-purchase' | 'downloading' | 'importing'
@@ -42,7 +52,9 @@ interface Armed {
 
 /**
  * README 7c: while a record is "armed", the next file the Beatport window
- * downloads is taken to be that record's audio.
+ * downloads is taken to be that record's audio, provided its name does not
+ * plainly belong to another track (see `downloadNameMatches`); a file that
+ * looks like something else is kept in downloads/ for the human to decide.
  *
  *   arm ─► searching ─► awaiting-purchase ─► downloading ─► importing ─► imported
  *                │              │                 │              └────► error (kept in downloads/)
@@ -95,7 +107,7 @@ export class DownloadCapture {
     this.deps.emit({
       recordId: current.recordId,
       stage: 'awaiting-purchase',
-      message: 'Buy and download the track in the Beatport window. Selector imports the file as soon as it arrives.',
+      message: 'Buy and download the track in the Beatport window. XJ Selector imports the file as soon as it arrives.',
     })
   }
 
@@ -200,13 +212,20 @@ export class DownloadCapture {
     try {
       if (!isAudioFileName(fileName)) {
         const kept = await this.keep(tempPath, fileName)
-        const kind = extname(fileName).toLowerCase() === '.zip' ? 'a zip archive' : 'not an audio file Selector can play'
-        this.deps.emit({
-          recordId,
-          stage: 'error',
-          message: `Beatport delivered "${fileName}", which is ${kind}. It was saved to ${kept}. Extract or convert it, then attach the audio file to the record manually.`,
-          filePath: kept,
-        })
+        const kind = extname(fileName).toLowerCase() === '.zip' ? 'a zip archive' : 'not an audio file XJ Selector can play'
+        const message = `Beatport delivered "${fileName}", which is ${kind}. It was saved to ${kept}. Extract or convert it, then attach the audio file to the record manually.`
+        await this.remember(kept, recordId, message)
+        this.deps.emit({ recordId, stage: 'error', message, filePath: kept })
+        return
+      }
+      const wanted = this.deps.describe(recordId)
+      if (wanted && !downloadNameMatches(fileName, wanted)) {
+        // Probably another purchase from the same cart or downloads page. Attaching would replace the record's
+        // audio and reset its preparation on a guess, so the human confirms with one click instead.
+        const kept = await this.keep(tempPath, fileName)
+        const message = `Beatport delivered "${fileName}", whose name does not look like "${wanted.title}", so it was not attached. It was saved to ${kept}. Attach it if it is the right file after all, or use Find on Beatport again and download the right one.`
+        await this.remember(kept, recordId, message)
+        this.deps.emit({ recordId, stage: 'error', message, filePath: kept })
         return
       }
       try {
@@ -215,23 +234,29 @@ export class DownloadCapture {
       } catch (error) {
         // The purchase is made; whatever went wrong, the file must survive for a manual attach.
         const kept = (await pathExists(tempPath)) ? await this.keep(tempPath, fileName) : undefined
+        const message = `The download could not be attached to the record: ${messageOf(error)}${kept ? ` The file was saved to ${kept}; attach it manually.` : ''}`
+        if (kept) await this.remember(kept, recordId, message)
         this.deps.emit({
           recordId,
           stage: 'error',
-          message: `The download could not be attached to the record: ${messageOf(error)}${kept ? ` The file was saved to ${kept}; attach it manually.` : ''}`,
+          message,
           // Lets the library screen offer the attach as one click instead of a path to copy.
           ...(kept ? { filePath: kept } : {}),
         })
       }
     } catch (error) {
-      this.deps.emit({ recordId, stage: 'error', message: `The download could not be saved: ${messageOf(error)} It is still at ${tempPath}.` })
+      // Not even the downloads folder took it. The temp folder is emptied at the next start, so the file must leave it.
+      const where = await this.rescue(tempPath, fileName)
+      this.deps.emit({ recordId, stage: 'error', message: `The download could not be saved to the library: ${messageOf(error)} ${where}` })
     } finally {
       if (this.armed === current) this.armed = null
     }
   }
 
   /** Moves a finished download into the library's downloads folder under a name not yet taken; returns the new path. */
-  private async keep(tempPath: string, fileName: string): Promise<string> {
+  private async keep(tempPath: string, downloadedName: string): Promise<string> {
+    // A download that happens to be named like one of the notes written beside kept files must not be mistaken for one.
+    const fileName = isSidecarName(downloadedName) ? `${downloadedName}.download` : downloadedName
     const dir = this.deps.downloadsDir()
     await fs.mkdir(dir, { recursive: true })
     const extension = extname(fileName)
@@ -240,5 +265,30 @@ export class DownloadCapture {
     for (let n = 2; await pathExists(target); n++) target = join(dir, `${stem} (${n})${extension}`)
     await moveFile(tempPath, target)
     return target
+  }
+
+  /** Moves a download that could not be kept in the library to `rescueDir` and says, for the user, where it ended up. */
+  private async rescue(tempPath: string, fileName: string): Promise<string> {
+    if (!(await pathExists(tempPath))) return 'The downloaded file is gone; download it again from your Beatport library.'
+    try {
+      await fs.mkdir(this.deps.rescueDir, { recursive: true })
+      const extension = extname(fileName)
+      const stem = extension ? fileName.slice(0, -extension.length) : fileName
+      let target = join(this.deps.rescueDir, fileName)
+      for (let n = 2; await pathExists(target); n++) target = join(this.deps.rescueDir, `${stem} (${n})${extension}`)
+      await moveFile(tempPath, target)
+      return `The file was put in ${target}; attach it to the record manually.`
+    } catch (error) {
+      return `It could not be moved to ${this.deps.rescueDir} either (${messageOf(error)}). It is at ${tempPath} until XJ Selector is next started; copy it from there now, or download it again from your Beatport library.`
+    }
+  }
+
+  /**
+   * Notes beside the kept file which record it was for, so the offer to attach
+   * it is still there after a restart. The file itself is what matters: if the
+   * note cannot be written, the download is still kept and still announced.
+   */
+  private async remember(keptPath: string, recordId: RecordId, message: string): Promise<void> {
+    await rememberKeptDownload(keptPath, recordId, message).catch(() => undefined)
   }
 }

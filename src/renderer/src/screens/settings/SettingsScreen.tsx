@@ -3,6 +3,7 @@ import { DEFAULT_SETTINGS, type Settings } from '@shared/types'
 import { countStatuses, useLibrary } from '@renderer/state/library'
 import { attempt, toast } from '@renderer/state/toasts'
 import { Icon } from '@renderer/components/Icon'
+import xjSymbol from '@renderer/assets/xj-symbol.png'
 import { SETTING_LIMITS, excludedCount, gainToDb, normalizeSetting, parseSettingInput, pickNumeric, type NumericSetting } from './settingsFields'
 
 function useSaveSettings(): (patch: Partial<Settings>) => Promise<void> {
@@ -240,11 +241,15 @@ export function SettingsScreen() {
             <div className="panel-header">
               <span className="panel-title">About</span>
             </div>
-            <div className="panel-body col gap-2">
-              <p>
-                Selector <span className="num selectable">{appInfo ? `v${appInfo.version}` : 'version unknown'}</span>
-              </p>
-              <p className="muted">Next-gen Record Party{appInfo ? ` · ${appInfo.platform}` : ''}</p>
+            <div className="panel-body about">
+              <img className="about-mark" src={xjSymbol} alt="" width={56} height={56} draggable={false} />
+              <div className="col gap-2">
+                <p className="about-name">
+                  XJ Selector <span className="num selectable">{appInfo ? `v${appInfo.version}` : 'version unknown'}</span>
+                </p>
+                <p className="muted">Next-gen Record Party{appInfo ? ` · ${appInfo.platform}` : ''}</p>
+                <p className="muted">XJ Selector — an XJ music product. © 2026 Outright Mental Inc.</p>
+              </div>
             </div>
           </section>
         </div>

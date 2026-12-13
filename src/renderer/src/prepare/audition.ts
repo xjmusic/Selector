@@ -76,6 +76,8 @@ export class Audition {
   private clickEnabled = true
   private clickLevel = 0.6
   private musicLevel = 0.85
+  /** Why playback is refused (a session is live on the same output), or null. See auditionGate.ts. */
+  private blockedReason: string | null = null
   private readonly listeners = new Set<() => void>()
 
   /** Read every scheduling tick, so edits to the grid are heard within a beat while playing. */
@@ -91,6 +93,22 @@ export class Audition {
 
   get durationSec(): number {
     return this.audio?.durationSec ?? this.knownDurationSec
+  }
+
+  get blocked(): string | null {
+    return this.blockedReason
+  }
+
+  /**
+   * Refuses playback (and stops what is playing) for as long as a reason is set.
+   * The gate is here rather than at each button and key so that no way of
+   * starting the audition can miss it.
+   */
+  setBlocked(reason: string | null): void {
+    if (reason === this.blockedReason) return
+    this.blockedReason = reason
+    if (reason !== null && this.isPlaying) this.pause()
+    else this.emit()
   }
 
   get clickOn(): boolean {
@@ -120,13 +138,13 @@ export class Audition {
    * message when the file cannot be read; resolves to null if a newer load or
    * dispose overtook this one.
    */
-  async load(recordId: RecordId, cacheBust?: string): Promise<AuditionAudio | null> {
+  async load(recordId: RecordId, cacheBust?: string, title?: string): Promise<AuditionAudio | null> {
     const token = ++this.loadToken
     const stale = (): boolean => token !== this.loadToken || this.disposed
     this.pause()
     this.buffer = null
     this.audio = null
-    const decoded = await loadRecordAudio(recordId, cacheBust)
+    const decoded = await loadRecordAudio(recordId, cacheBust, title)
     if (stale()) return null
     const length = decoded.channels[0].length
     const buffer = new AudioBuffer({ length, numberOfChannels: decoded.channels.length, sampleRate: decoded.sampleRate })
@@ -188,10 +206,11 @@ export class Audition {
   }
 
   async play(): Promise<void> {
-    if (this.isPlaying || !this.buffer || this.disposed) return
+    if (this.blockedReason !== null || this.isPlaying || !this.buffer || this.disposed) return
     const context = this.ensureContext()
     if (context.state !== 'running') await context.resume()
-    if (this.isPlaying || !this.buffer || this.disposed) return
+    // A session may have started while the output was being resumed.
+    if (this.blockedReason !== null || this.isPlaying || !this.buffer || this.disposed) return
     // Pressing play at the very end starts over, like every transport.
     if (this.offsetSec >= this.buffer.duration - 0.05) this.offsetSec = 0
     this.isPlaying = true

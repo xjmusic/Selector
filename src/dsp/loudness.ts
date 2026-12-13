@@ -129,3 +129,34 @@ export function estimateLoudness(channels: readonly Float32Array[], sampleRate: 
   const { rmsDb, peakDb, gainDb, lufs } = measureLoudness(channels, sampleRate)
   return Number.isFinite(lufs) ? { rmsDb, peakDb, gainDb, lufs } : { rmsDb, peakDb, gainDb }
 }
+
+/**
+ * K-weighted loudness (LUFS) of consecutive windows of `windowSec`, one every
+ * `hopSec`: BS.1770's momentary loudness with 0.4 s windows, short-term with
+ * 3 s. Ungated, since the point is to see dips. A silent window is -Infinity.
+ * Returns one value per whole window that fits; none if the signal is shorter.
+ */
+export function slidingLoudness(channels: readonly Float32Array[], sampleRate: number, windowSec: number, hopSec: number): number[] {
+  const n = channels.length > 0 ? channels[0].length : 0
+  const window = Math.round(windowSec * sampleRate)
+  const hop = Math.max(1, Math.round(hopSec * sampleRate))
+  if (n === 0 || window < 1 || window > n) return []
+  // Running sum of the weighted squares of all channels, so any window is one subtraction.
+  const cumulative = new Float64Array(n + 1)
+  const scratch = new Float32Array(n)
+  const shelf = kShelfCoeffs(sampleRate)
+  const highpass = kHighpassCoeffs(sampleRate)
+  const squares = new Float64Array(n)
+  for (const channel of channels) {
+    processBiquad(channel, shelf, scratch)
+    processBiquad(scratch, highpass, scratch)
+    for (let i = 0; i < n; i++) squares[i] += scratch[i] * scratch[i]
+  }
+  for (let i = 0; i < n; i++) cumulative[i + 1] = cumulative[i] + squares[i]
+  const out: number[] = []
+  for (let start = 0; start + window <= n; start += hop) {
+    const meanSquare = (cumulative[start + window] - cumulative[start]) / window
+    out.push(meanSquare > 0 ? -0.691 + 10 * Math.log10(meanSquare) : -Infinity)
+  }
+  return out
+}

@@ -58,7 +58,7 @@ export function WorkflowGuide({ onNewPlaylist, onImport }: Props) {
     },
     {
       title: 'Perform',
-      text: 'Pick a playlist and a tempo. Selector mixes prepared records by itself, and every decision is yours to bend.',
+      text: 'Pick a playlist and a tempo. XJ Selector mixes prepared records by itself, and every decision is yours to bend.',
       done: false,
       action: null,
     },

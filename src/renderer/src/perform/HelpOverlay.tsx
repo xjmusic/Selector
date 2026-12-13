@@ -4,8 +4,9 @@ import { SHORTCUT_HELP } from './shortcuts'
 export function HelpOverlay({ onClose }: { onClose(): void }) {
   return (
     <Modal
-      title="Performing with Selector"
+      title="Performing with XJ Selector"
       onClose={onClose}
+      width="wide"
       footer={
         <button type="button" className="btn btn-primary" onClick={onClose} data-autofocus="">
           Close

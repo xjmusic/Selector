@@ -18,7 +18,12 @@ export default defineConfig({
   preload: {
     resolve: { alias },
     build: {
-      rollupOptions: { input: { index: resolve(__dirname, 'src/preload/index.ts') } },
+      rollupOptions: {
+        input: { index: resolve(__dirname, 'src/preload/index.ts') },
+        // The main window is sandboxed (src/main/window.ts), and a sandboxed preload cannot require() a chunk
+        // beside it: whatever the preload comes to import, it must stay one file.
+        output: { inlineDynamicImports: true },
+      },
     },
   },
   renderer: {

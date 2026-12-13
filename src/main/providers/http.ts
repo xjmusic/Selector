@@ -41,6 +41,8 @@ export class ProviderError extends Error {
     readonly kind: ProviderErrorKind,
     message: string,
     readonly status?: number,
+    /** For 'rate-limited': how long the provider asked callers to stay away, when it said. */
+    readonly retryAfterMs?: number,
   ) {
     super(message)
     this.name = 'ProviderError'
@@ -49,7 +51,12 @@ export class ProviderError extends Error {
 
 export const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
-/** Parses a JSON body, tolerating empty and non-JSON bodies (gateways answer errors in HTML). */
+/**
+ * Parses the JSON body of an *error* response, tolerating empty, unreadable and
+ * non-JSON bodies (gateways answer errors in HTML): the status already says
+ * what happened and the body only adds detail. Never use it for a 2xx answer,
+ * where a body that cannot be read means the data is missing (see `readData`).
+ */
 export async function readJson(response: FetchResponse): Promise<unknown> {
   const text = await response.text().catch(() => '')
   if (text === '') return undefined
@@ -85,6 +92,39 @@ export function errorReasonOf(body: unknown): string | undefined {
   return isObject(first) && typeof first.reason === 'string' ? first.reason : undefined
 }
 
+/**
+ * The JSON body of a successful response. Unlike `readJson` nothing is
+ * tolerated: a connection that drops while the body is read, an empty body or
+ * an HTML page from an intercepting proxy all throw, because a caller that
+ * took "no data" for "no more data" would treat a truncated listing as complete.
+ */
+async function readData(response: FetchResponse): Promise<unknown> {
+  const text = await response.text()
+  if (text.trim() === '') throw new Error('the answer was empty')
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    throw new Error('the answer was not JSON')
+  }
+}
+
+/** Spotify marks an exhausted app quota (as opposed to a short burst limit) with `error.reason: "QUOTA_EXCEEDED"`. */
+function isQuotaExceeded(body: unknown): boolean {
+  if (!isObject(body)) return false
+  const reason = isObject(body.error) ? body.error.reason : body.reason
+  return typeof reason === 'string' && reason.toUpperCase() === 'QUOTA_EXCEEDED'
+}
+
+/** A wait in words a person can act on: "45 seconds", "about 20 minutes", "about 12 hours". */
+export function describeWait(ms: number): string {
+  const seconds = Math.max(1, Math.ceil(ms / 1000))
+  if (seconds < 90) return `${seconds} second${seconds === 1 ? '' : 's'}`
+  const minutes = Math.round(seconds / 60)
+  if (minutes < 90) return `about ${minutes} minutes`
+  const hours = Math.round(minutes / 60)
+  return `about ${hours} hour${hours === 1 ? '' : 's'}`
+}
+
 /** `Retry-After` is either delta-seconds or an HTTP date. */
 export function retryAfterMs(header: string | null, now: number): number | undefined {
   if (header === null || header.trim() === '') return undefined
@@ -116,6 +156,9 @@ const DEFAULT_BACKOFF_MS = 1000
  * - 401: refresh the token and retry, once.
  * - 429: wait for Retry-After (or back off exponentially) and retry.
  * - 5xx and network failures: back off and retry.
+ * - 2xx whose body cannot be read as JSON: the same as a network failure. It
+ *   never resolves to "nothing", so callers that page through a listing either
+ *   get every page or an error.
  */
 export class ApiClient {
   private readonly sleep: Sleep
@@ -146,7 +189,15 @@ export class ApiClient {
         continue
       }
 
-      if (response.ok) return readJson(response)
+      if (response.ok) {
+        try {
+          return await readData(response)
+        } catch (error) {
+          if (lastAttempt) throw new ProviderError('network', `${label} sent an answer that could not be read: ${messageOf(error)}.`)
+          await this.sleep(backoff)
+          continue
+        }
+      }
 
       if (response.status === 401) {
         if (refreshed) {
@@ -160,13 +211,14 @@ export class ApiClient {
       }
 
       if (response.status === 429) {
-        const wait = retryAfterMs(response.headers.get('retry-after'), this.now()) ?? backoff
-        if (lastAttempt || wait > MAX_RETRY_AFTER_MS) {
-          throw new ProviderError(
-            'rate-limited',
-            `${label} is rate-limiting Selector. Try again in ${Math.max(1, Math.ceil(wait / 1000))} seconds.`,
-            429,
-          )
+        const asked = retryAfterMs(response.headers.get('retry-after'), this.now())
+        const wait = asked ?? backoff
+        // An exhausted quota is not a burst limit: the provider wants no automatic retry at all, however short the wait.
+        const quota = isQuotaExceeded(await readJson(response))
+        if (quota || lastAttempt || wait > MAX_RETRY_AFTER_MS) {
+          const again = asked === undefined ? 'Try again later.' : `Try again in ${describeWait(asked)}.`
+          const what = quota ? `${label} says the request quota of this app is used up.` : `${label} is rate-limiting XJ Selector.`
+          throw new ProviderError('rate-limited', `${what} ${again}`, 429, asked)
         }
         await this.sleep(wait)
         continue

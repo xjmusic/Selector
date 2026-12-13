@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { BANDS, DEFAULT_SETTINGS } from '@shared/types'
-import type { RecordId, SessionState, Settings } from '@shared/types'
+import type { Play, RecordId, SessionState, Settings } from '@shared/types'
 import {
   MAX_LOG_ENTRIES,
   MAX_PLAYS,
@@ -12,7 +12,7 @@ import {
   recordBeatOf,
 } from './session'
 import { audioEndMasterBeat } from './timeline'
-import { gainsAt, isValidMove } from './transition'
+import { LATE_FADE_IN_BEATS, bandGainsAt, gainsAt, isValidMove } from './transition'
 import { buildRecord, makePlaylist, playOf, randomLibrary, seededRng, standardSpec } from './testing/fixtures'
 import type { TestLibrary } from './testing/fixtures'
 
@@ -616,5 +616,275 @@ describe('settings and restart', () => {
     expect(planner.getState().status).toBe('playing')
     expect(planner.getState().plays).toHaveLength(2)
     expect(planner.getState().plays[0].anchorMasterBeat).toBe(0)
+  })
+})
+
+describe('the executing side of the plan', () => {
+  function started(size = 10, lockLeadBeats = 32) {
+    const lib = randomLibrary(20, size)
+    const planner = plannerFor(lib, 3, { lockLeadBeats })
+    planner.start('pl-1')
+    const transition = planner.getUpcomingTransition()
+    const upcoming = planner.getUpcomingPlay()
+    if (!transition || !upcoming) throw new Error('no upcoming play')
+    return { lib, planner, transition, upcoming }
+  }
+
+  it('note() puts the caller\'s entries into the one log, in order, and publishes', () => {
+    const { planner } = started()
+    const seen: number[] = []
+    planner.subscribe((state) => seen.push(state.log.length))
+    const before = planner.getState().log.length
+    planner.note(3.5, 'warning', 'A deck is slow.')
+    planner.note(4, 'user', 'Fader of "X" set to 80%.')
+    const log = planner.getState().log
+    expect(log.slice(before)).toEqual([
+      { masterBeat: 3.5, kind: 'warning', message: 'A deck is slow.' },
+      { masterBeat: 4, kind: 'user', message: 'Fader of "X" set to 80%.' },
+    ])
+    expect(seen).toEqual([before + 1, before + 2])
+    // A caller without a usable clock still lands after what is already there.
+    planner.note(Number.NaN, 'engine', 'No clock.')
+    expect(planner.getState().log[planner.getState().log.length - 1]).toMatchObject({ masterBeat: 4, message: 'No clock.' })
+  })
+
+  it('excludeRecord keeps a record out of every selection and shows the true reason', () => {
+    const { planner, lib, upcoming } = started()
+    const reason = 'its audio could not be prepared for playback (unsupported codec)'
+    planner.excludeRecord(upcoming.recordId, reason)
+    // The plan already made is not touched…
+    expect(planner.getUpcomingPlay()?.id).toBe(upcoming.id)
+    // …but every decision from now on leaves it out, and says why.
+    for (let i = 0; i < lib.playlist.recordIds.length * 2; i++) {
+      expect(planner.reroll(0).ok).toBe(true)
+      const decision = planner.getUpcomingPlay()?.selection
+      expect(decision?.chosen).not.toBe(upcoming.recordId)
+      expect(decision?.candidates.some((c) => c.recordId === upcoming.recordId)).toBe(false)
+      expect(decision?.excludedOther).toContainEqual({ recordId: upcoming.recordId, reason })
+    }
+    // Not even a human reaches it, and the refusal carries the reason.
+    expect(planner.overrideNext(upcoming.recordId, 0)).toEqual({ ok: false, reason: expect.stringContaining('unsupported codec') })
+    // Lifted again, it is an ordinary record.
+    planner.includeRecord(upcoming.recordId)
+    expect(planner.overrideNext(upcoming.recordId, 0)).toEqual({ ok: true })
+  })
+
+  it('an exclusion made before start also applies to the first record', () => {
+    const lib = randomLibrary(21, 3)
+    for (let seed = 1; seed <= 12; seed++) {
+      const planner = plannerFor(lib, seed)
+      planner.excludeRecord(lib.playlist.recordIds[0], 'the file is gone')
+      expect(planner.start('pl-1').ok).toBe(true)
+      expect(planner.getState().plays.map((p) => p.recordId)).not.toContain(lib.playlist.recordIds[0])
+    }
+    const none = plannerFor(lib)
+    for (const id of lib.playlist.recordIds) none.excludeRecord(id, 'the file is gone')
+    expect(none.start('pl-1')).toEqual({ ok: false, reason: expect.stringContaining('the file is gone') })
+  })
+
+  it('replaceUpcoming replaces the next record as the machine, lock or no lock', () => {
+    const { planner, transition, upcoming } = started()
+    const locked = transition.startMasterBeat - 1
+    planner.advance(locked)
+    expect(planner.isLocked(locked)).toBe(true)
+    // A human is refused here…
+    expect(planner.reroll(locked).ok).toBe(false)
+    planner.excludeRecord(upcoming.recordId, 'the file is gone')
+    // …the machine, whose record cannot sound, is not.
+    expect(planner.replaceUpcoming(locked, 'its deck failed.')).toEqual({ ok: true })
+    const replacement = planner.getUpcomingPlay()
+    expect(replacement?.recordId).not.toBe(upcoming.recordId)
+    expect(replacement?.anchorMasterBeat).toBe(upcoming.anchorMasterBeat)
+    expect(replacement?.selection.mode).toBe('auto')
+    expect(replacement?.selection.excludedOther).toContainEqual({ recordId: upcoming.recordId, reason: 'the file is gone' })
+    const entry = planner.getState().log.find((e) => e.message.includes('selected automatically'))
+    expect(entry).toMatchObject({ kind: 'engine', masterBeat: locked })
+    expect(entry?.message).toContain('inside the lock window')
+    expect(entry?.message).toContain('its deck failed.')
+    expect(planner.getState().log.some((e) => e.kind === 'user')).toBe(false)
+    // The lock is still there for the human, and the settings were never touched.
+    expect(planner.reroll(locked).ok).toBe(false)
+    expectConsistent(planner.getState())
+  })
+
+  it('replaceUpcoming is refused once the transition has started, when nothing else can be offered, and when idle', () => {
+    const { planner, transition, upcoming } = started()
+    // Nothing made the upcoming record unplayable, so the machine would choose it again.
+    const same = planner.replaceUpcoming(0, 'just because.')
+    expect(same).toEqual({ ok: false, reason: expect.stringContaining('no other record') })
+    expect(planner.getUpcomingPlay()?.id).toBe(upcoming.id)
+    expect(planner.getState().log[planner.getState().log.length - 1].kind).toBe('warning')
+    planner.excludeRecord(upcoming.recordId, 'the file is gone')
+    const before = planner.getState()
+    expect(planner.replaceUpcoming(transition.startMasterBeat, 'too late.')).toEqual({ ok: false, reason: expect.stringContaining('already started') })
+    expect(planner.getState()).toBe(before)
+    expect(plannerFor(randomLibrary(20, 4)).replaceUpcoming(0, 'x').ok).toBe(false)
+  })
+
+  it('logs one continuous drag as one entry, kept up to date', () => {
+    const { planner, transition } = started()
+    const s = transition.startMasterBeat
+    const edits = (): { masterBeat: number; message: string }[] => planner.getState().log.filter((e) => e.message.includes('move edited'))
+    const before = planner.getState().log.length
+    for (let step = 1; step <= 6; step++) expect(planner.editMove(transition.id, 'high', { inEnd: s + step }, step / 10).ok).toBe(true)
+    expect(edits()).toHaveLength(1)
+    expect(planner.getState().log).toHaveLength(before + 1)
+    // The entry says where the drag is now, and when.
+    expect(edits()[0].masterBeat).toBe(0.6)
+    expect(edits()[0].message).toContain(`${s.toFixed(2)}→${(s + 6).toFixed(2)}`)
+    expect(planner.getUpcomingTransition()?.moves.high.inEnd).toBe(s + 6)
+
+    // Another band is another drag…
+    planner.editMove(transition.id, 'mid', { outEnd: transition.endMasterBeat }, 1)
+    expect(edits()).toHaveLength(2)
+    // …and so is the same band again once something else has been logged in between.
+    planner.editMove(transition.id, 'high', { inEnd: s + 2 }, 1)
+    expect(edits()).toHaveLength(3)
+    planner.note(1, 'user', 'Fader moved.')
+    planner.editMove(transition.id, 'high', { inEnd: s + 3 }, 1)
+    planner.editMove(transition.id, 'high', { inEnd: s + 4 }, 1)
+    expect(edits()).toHaveLength(4)
+    // Snapshots already handed out are not rewritten behind the reader's back.
+    const snapshot = planner.getState().log
+    const last = snapshot[snapshot.length - 1]
+    planner.editMove(transition.id, 'high', { inEnd: s + 5 }, 2)
+    expect(snapshot[snapshot.length - 1]).toBe(last)
+    expect(last.message).toContain(`${(s + 4).toFixed(2)}`)
+    // A reroll makes a new transition: its first edit is a new entry even for the same band.
+    expect(planner.reroll(2).ok).toBe(true)
+    const next = planner.getUpcomingTransition()
+    if (!next) throw new Error('no transition after the reroll')
+    planner.editMove(next.id, 'high', { inEnd: next.startMasterBeat + 5 }, 2)
+    expect(edits()).toHaveLength(5)
+  })
+
+  it('stamps "Session stopped." with the playhead it was stopped on', () => {
+    const { planner } = started()
+    planner.advance(10)
+    planner.stop(57.25)
+    const log = planner.getState().log
+    expect(log[log.length - 1]).toEqual({ masterBeat: 57.25, kind: 'engine', message: 'Session stopped.' })
+    // Stopped during the start lead (negative clock): the log still reads in order.
+    const early = started().planner
+    early.stop(-0.3)
+    const earlyLog = early.getState().log
+    expect(earlyLog[earlyLog.length - 1].masterBeat).toBe(earlyLog[earlyLog.length - 2].masterBeat)
+  })
+
+  it('delayTransition makes a late join part of the plan: compressed, logged once, and still editable', () => {
+    const { planner, transition, upcoming } = started()
+    const s = transition.startMasterBeat
+    const e = transition.endMasterBeat
+    expect(e - s).toBeGreaterThanOrEqual(16)
+    const first = planner.getCurrentPlay()
+    if (!first) throw new Error('no current play')
+    planner.advance(s + 1)
+    expect(planner.getCurrentPlay()?.id).toBe(upcoming.id)
+    const join = s + 5.125
+    const blendUntil = audioEndMasterBeat(first)
+    expect(planner.delayTransition(transition.id, join, blendUntil, s + 5)).toEqual({ ok: true })
+
+    const state = planner.getState()
+    const delayed = state.transitions[0]
+    expect(delayed.id).toBe(transition.id)
+    // The blend may use the outgoing audio only as far as the incoming Prime Drop (README 9e).
+    expect(blendUntil).toBeGreaterThan(primeDropMasterBeat(upcoming))
+    expect(delayed.delayed).toEqual({ joinMasterBeat: join, blendUntilMasterBeat: primeDropMasterBeat(upcoming) })
+    expect(delayed.startMasterBeat).toBe(s)
+    expect(delayed.endMasterBeat).toBe(e)
+    for (const band of BANDS) {
+      const move = delayed.moves[band]
+      for (const beat of [move.outStart, move.outEnd, move.inStart, move.inEnd]) {
+        expect(beat).toBeGreaterThanOrEqual(join)
+        expect(beat).toBeLessThanOrEqual(e)
+      }
+      expect(isValidMove(delayed, band, move)).toBe(true)
+    }
+    // The low hand-over still leads into a kick: the incoming bass is fully open on a whole beat.
+    expect(Number.isInteger(delayed.moves.low.inEnd)).toBe(true)
+    expect(delayed.lowSwapMasterBeat).toBe(delayed.moves.low.outEnd)
+    // The outgoing play ends where the re-timed moves end.
+    expect(playEndMasterBeat(state.plays[0])).toBe(delayed.endMasterBeat)
+    expect(state.log.filter((entry) => entry.kind === 'engine' && entry.message.includes('late, in phase'))).toHaveLength(1)
+
+    // Editable from the join on: nothing goes ahead of it, whatever is asked.
+    const now = s + 6
+    expect(planner.editMove(transition.id, 'high', { outEnd: e - 2 }, now)).toEqual({ ok: true })
+    expect(planner.getState().transitions[0].moves.high.outEnd).toBe(e - 2)
+    expect(planner.getState().transitions[0].delayed).toEqual(delayed.delayed)
+    if (delayed.moves.mid.inStart >= now) {
+      planner.editMove(transition.id, 'mid', { inStart: s, outStart: s }, s + 5)
+      expect(planner.getState().transitions[0].moves.mid.inStart).toBeGreaterThanOrEqual(join)
+    }
+    // Reset goes back to the re-timed automatic plan, not to the plan made before the deck was late.
+    expect(planner.resetMoves(transition.id, s + 5)).toEqual({ ok: true })
+    const reset = planner.getState().transitions[0]
+    expect(reset.moves).toEqual(delayed.moves)
+    expect(reset.delayed).toEqual(delayed.delayed)
+
+    expect(planner.delayTransition('nope', join, blendUntil, now).ok).toBe(false)
+    expect(planner.delayTransition(transition.id, s, blendUntil, now).ok).toBe(false)
+  })
+
+  it('delayTransition keeps the incoming Prime Drop solo however late the deck joins inside the window (README 9e)', () => {
+    const probe = started()
+    const s = probe.transition.startMasterBeat
+    const primeDrop = primeDropMasterBeat(probe.upcoming)
+    // The outgoing record has audio well past the Prime Drop, so only the cap keeps the blend short of it.
+    expect(audioEndMasterBeat(probe.planner.getCurrentPlay() as Play)).toBeGreaterThan(primeDrop + 8)
+    expect(probe.transition.endMasterBeat).toBe(primeDrop)
+
+    const joins: number[] = []
+    for (let join = s + 0.5; join < primeDrop; join += 0.5) joins.push(join)
+    // The last beats before the Prime Drop, where the window used to be stretched past it.
+    joins.push(primeDrop - 3.9, primeDrop - 2, primeDrop - 0.3, primeDrop - 0.125, primeDrop - 0.01)
+    for (const join of joins) {
+      const { planner, transition } = started()
+      const first = planner.getCurrentPlay() as Play
+      planner.advance(join)
+      expect(planner.delayTransition(transition.id, join, audioEndMasterBeat(first), join)).toEqual({ ok: true })
+      const state = planner.getState()
+      const delayed = state.transitions[0]
+      expect(delayed.endMasterBeat, `join ${join}`).toBe(primeDrop)
+      // The outgoing play stops on the Prime Drop too.
+      expect(playEndMasterBeat(state.plays[0]), `join ${join}`).toBe(primeDrop)
+      for (const band of BANDS) {
+        const move = delayed.moves[band]
+        expect(isValidMove(delayed, band, move), `${band} @ join ${join}`).toBe(true)
+        expect(Math.min(move.outStart, move.inStart), `${band} @ join ${join}`).toBeGreaterThanOrEqual(join)
+        // On the Prime Drop and from then on, nothing of the outgoing record is left and the incoming one is fully in.
+        for (const beat of [primeDrop, primeDrop + 0.5, primeDrop + 1, primeDrop + 4]) {
+          expect(bandGainsAt(band, move, beat), `${band} @ join ${join}, beat ${beat}`).toEqual({ out: 0, in: 1 })
+        }
+      }
+      // Never two basses at once, right up to the Prime Drop.
+      for (let beat = join; beat <= primeDrop; beat += 1 / 64) {
+        const low = bandGainsAt('low', delayed.moves.low, beat)
+        expect(Math.min(low.out, low.in), `low overlap @ join ${join}, beat ${beat}`).toBeLessThan(1e-9)
+      }
+      // Reset re-times against the same limit: it does not bring the longer blend back.
+      expect(planner.resetMoves(transition.id, join)).toEqual({ ok: true })
+      expect(planner.getState().transitions[0].endMasterBeat).toBe(primeDrop)
+      expect(planner.getState().transitions[0].moves).toEqual(delayed.moves)
+    }
+  })
+
+  it('delayTransition cuts the outgoing record on the join when the deck only comes on at or after its Prime Drop', () => {
+    for (const late of [0, 0.125, 3]) {
+      const { planner, transition, upcoming } = started()
+      const first = planner.getCurrentPlay() as Play
+      const join = primeDropMasterBeat(upcoming) + late
+      planner.advance(join)
+      expect(planner.delayTransition(transition.id, join, audioEndMasterBeat(first), join)).toEqual({ ok: true })
+      const state = planner.getState()
+      const delayed = state.transitions[0]
+      expect(delayed.endMasterBeat).toBe(join + LATE_FADE_IN_BEATS)
+      for (const band of BANDS) {
+        // Nothing of the outgoing record from the join on; the incoming one is all there is.
+        expect(bandGainsAt(band, delayed.moves[band], join).out).toBe(0)
+        expect(bandGainsAt(band, delayed.moves[band], join + LATE_FADE_IN_BEATS)).toEqual({ out: 0, in: 1 })
+      }
+      expect(playEndMasterBeat(state.plays[0])).toBeLessThanOrEqual(audioEndMasterBeat(first))
+    }
   })
 })

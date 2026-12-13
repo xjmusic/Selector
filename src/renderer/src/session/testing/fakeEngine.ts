@@ -59,6 +59,7 @@ export class FakeEngine implements SessionEngine {
     release: [] as PlayId[],
     applied: [] as Transition[],
     cleared: [] as PlayId[],
+    heldSilent: [] as PlayId[],
     playEnds: [] as Play[],
     started: 0,
     stopped: 0,
@@ -69,6 +70,9 @@ export class FakeEngine implements SessionEngine {
   readonly ended: PlayId[] = []
 
   private readonly listeners = new Set<(event: MixEngineEvent) => void>()
+
+  /** Set to 'simulated' to stand in for an engine that found no running audio clock. */
+  clockMode: 'audio' | 'simulated' = 'audio'
 
   get isRunning(): boolean {
     return this.running
@@ -231,6 +235,10 @@ export class FakeEngine implements SessionEngine {
     if (!transition) return
     this.outgoing.delete(playId)
     if (this.incoming.get(transition.toPlayId)?.id === transition.id) this.incoming.delete(transition.toPlayId)
+  }
+
+  holdDeckSilent(playId: PlayId): void {
+    this.calls.heldSilent.push(playId)
   }
 
   /** Moves the clock; decks whose play has ended fall silent and release themselves, as the real ones do. */

@@ -231,7 +231,11 @@ export interface Settings {
   masterGain: number
   /** Share of the collection (most recently played) excluded from selection (README 9c). */
   recentExclusionRatio: number
-  /** Last playlist used for playback. */
+  /**
+   * Last playlist used for playback. Only a hint: the playlist may have been
+   * deleted since, or belong to a library that is no longer the open one, so
+   * every reader must look it up and carry on without it when it is not there.
+   */
   lastPlaylistId?: PlaylistId
 }
 
@@ -499,6 +503,24 @@ export interface Transition {
    */
   barSimilarity: number[]
   rationale: string[]
+  /**
+   * Set when the incoming deck was not on by `startMasterBeat` and the moves
+   * were re-timed into what was left (see core's `delayTransition`). The moves
+   * all lie at or after `joinMasterBeat`, and `endMasterBeat` may then lie past
+   * the incoming Prime Drop: a late record is blended in rather than cut in.
+   */
+  delayed?: TransitionDelay
+}
+
+export interface TransitionDelay {
+  /** Master beat from which the incoming record could be heard. */
+  joinMasterBeat: number
+  /**
+   * The latest the re-timed moves may end: where the audio of the record
+   * being mixed out of really runs out (-Infinity if nothing was sounding),
+   * and never later than the incoming Prime Drop, which plays solo (README 9e).
+   */
+  blendUntilMasterBeat: number
 }
 
 export type SessionStatus = 'idle' | 'preparing' | 'playing' | 'stopped'
@@ -551,6 +573,18 @@ export interface AcquireStatus {
    * which the human has to extract before attaching.
    */
   filePath?: string
+}
+
+/**
+ * A downloaded file kept in `<library>/downloads` for a record it could not be
+ * attached to, as remembered on disk next to the file (so it survives a restart).
+ */
+export interface KeptDownloadInfo {
+  recordId: RecordId
+  filePath: string
+  /** ISO 8601: when the file was kept. Audio the record received later supersedes it. */
+  keptAt: string
+  message?: string
 }
 
 export interface SyncProgress {

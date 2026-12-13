@@ -40,8 +40,9 @@ describe('planned gains', () => {
 
   it('multiplies the fade-in by the fade-out for a play between two transitions', () => {
     const links = transitionsOf('b', transitions)
-    expect(plannedGain(links, 'high', 104)).toBeCloseTo(0.5)
-    expect(plannedGain(links, 'high', 280)).toBeCloseTo(0.5)
+    // half-way through an equal-power fade: 0.707, the level the engine really plays
+    expect(plannedGain(links, 'high', 104)).toBeCloseTo(Math.SQRT1_2)
+    expect(plannedGain(links, 'high', 280)).toBeCloseTo(Math.SQRT1_2)
     expect(plannedGain(links, 'high', 300)).toBe(0)
     expect(plannedGain({}, 'mid', 5)).toBe(1)
   })

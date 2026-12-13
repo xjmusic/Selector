@@ -12,6 +12,7 @@ import { getPlayContext, sessionActions, sessionClock, useSession } from '../ses
 import { registerSmokeCheck, smokeAssert, smokeWaitFor } from '../smoke'
 import { useLibrary } from '../state/library'
 import { useNav } from '../state/nav'
+import { performLayout } from './layout'
 import { pxPerBeat } from './timelineMath'
 import { usePerformUi } from './uiStore'
 
@@ -176,6 +177,129 @@ registerSmokeCheck(
       smokeAssert(controls().loopRoll === 1, 'the loop-roll shortcut did not engage')
       window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Digit4', key: '4', bubbles: true }))
       smokeAssert(controls().loopRoll === null, 'the loop roll stuck after the key was released')
+
+      // --- shortcuts with the focus on a control that is not typed into ---------------------------
+      // "Selecting from" keeps the focus after a choice: the performance keys must still reach the decks,
+      // and must not reach the select's type-ahead, which would change the session's playlist.
+      const playlistSelect = query<HTMLSelectElement>('[data-testid="perform-playlist-switch"]')
+      smokeAssert(playlistSelect, 'the "Selecting from" select is missing')
+      const playlistBefore = view().playlistId
+      const lowBefore = controls().kill.low
+      const passedOn = playlistSelect.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyQ', key: 'q', bubbles: true, cancelable: true }))
+      smokeAssert(controls().kill.low === !lowBefore, 'the Low kill shortcut did nothing while the playlist select had the focus')
+      smokeAssert(!passedOn, 'a shortcut key pressed on the playlist select was left to its type-ahead')
+      playlistSelect.dispatchEvent(new KeyboardEvent('keyup', { code: 'KeyQ', key: 'q', bubbles: true }))
+      playlistSelect.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyQ', key: 'q', bubbles: true, cancelable: true }))
+      smokeAssert(controls().kill.low === lowBefore, 'the Low kill did not toggle back')
+      const letterPassedOn = playlistSelect.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyZ', key: 'z', bubbles: true, cancelable: true }))
+      smokeAssert(!letterPassedOn, 'a letter typed on the playlist select can still change the playlist by type-ahead')
+      smokeAssert(playlistSelect.dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowDown', key: 'ArrowDown', bubbles: true, cancelable: true })), 'the playlist select lost its arrow keys')
+      smokeAssert(view().playlistId === playlistBefore, 'the session changed playlist during the shortcut check')
+
+      // --- the strips fit their knobs at every window width -----------------------------------------
+      // The surface is laid out from its own width, so other window sizes are tried by giving it that width.
+      const live = query<HTMLElement>('[data-testid="perform-screen"]')
+      smokeAssert(live, 'the live surface is gone')
+      const layoutProbe = window.__selectorPerform?.layout
+      smokeAssert(layoutProbe, 'the layout probe is missing')
+      const RAIL_W = 76
+      const fits: Record<string, unknown> = {}
+      try {
+        live.style.alignSelf = 'flex-start'
+        // 1100 is the minimum window; 1515, 1536 and 1600 are where three columns used to squeeze the strips.
+        for (const [windowWidth, windowHeight] of [[1100, 700], [1240, 800], [1515, 800], [1536, 864], [1600, 900], [1720, 900], [1920, 1080], [2560, 1440]] as const) {
+          const width = windowWidth - RAIL_W
+          live.style.width = `${width}px`
+          live.style.flex = 'none'
+          live.style.height = `${windowHeight}px`
+          layoutProbe.measure()
+          const expected = performLayout(width)
+          const name = expected.wide ? 'wide' : expected.compact ? 'compact' : 'narrow'
+          await smokeWaitFor(`the ${name} layout at a ${windowWidth}px window`, () => live.dataset.layout === name)
+          const strips = [...live.querySelectorAll<HTMLElement>('.pf-deck[data-play-id]')]
+          smokeAssert(strips.length >= 2, `only ${strips.length} deck strips are shown at a ${windowWidth}px window`)
+          const measured = strips.map((strip) => {
+            const knobs = strip.querySelector<HTMLElement>('.pf-knobs')
+            const fader = strip.querySelector<HTMLElement>('.pf-fader')
+            smokeAssert(knobs && fader, 'a deck strip has no knob row or fader')
+            const stripRect = strip.getBoundingClientRect()
+            return { strip: Math.round(stripRect.width), need: knobs.scrollWidth, have: knobs.clientWidth, faderInside: Math.round(stripRect.right - fader.getBoundingClientRect().right), tall: strip.scrollHeight - strip.clientHeight }
+          })
+          fits[`${windowWidth}x${windowHeight}`] = { layout: name, strips: measured }
+          for (const m of measured) {
+            smokeAssert(m.need <= m.have, `at a ${windowWidth}px window (${name}) the knob row needs ${m.need}px and has ${m.have}px in a ${m.strip}px strip: the LEVEL fader is cut off`)
+            smokeAssert(m.faderInside >= 1, `at a ${windowWidth}px window (${name}) the LEVEL fader ends ${-m.faderInside}px outside its strip`)
+          }
+        }
+      } finally {
+        live.style.alignSelf = ''
+        live.style.width = ''
+        live.style.flex = ''
+        live.style.height = ''
+        layoutProbe.measure()
+      }
+      console.info(`[perform-smoke] strips ${JSON.stringify(fits)}`)
+
+      // --- README 10: all of the record's metadata, including the human's labels ----------------------
+      const currentRecord = getPlayContext(currentId)?.record
+      smokeAssert(currentRecord, 'the current play has no record')
+      const currentStrip = query<HTMLElement>(`.pf-deck[data-play-id="${currentId}"]`)
+      smokeAssert(currentStrip, 'the strip of the current play is missing')
+      const more = currentStrip.querySelector<HTMLButtonElement>('.pf-more')
+      smokeAssert(more, 'the strip has no "full metadata" control')
+      more.click()
+      await smokeWaitFor('the full metadata of the current record', () => currentStrip.querySelector('[data-fact="Record id"]'))
+      smokeAssert(currentStrip.querySelector('[data-fact="Record id"] dd')?.textContent === currentRecord.id, 'the metadata panel does not show the record id')
+      smokeAssert(currentStrip.querySelector('[data-fact="File"] dd')?.textContent?.includes(currentRecord.audio?.fileName ?? '\u0000'), 'the metadata panel does not show the audio file')
+      smokeAssert(currentStrip.querySelector('[data-fact="Downbeat"]'), 'the metadata panel does not show the downbeat offset')
+      smokeAssert(
+        currentStrip.querySelectorAll('[data-testid="perform-deck-markers"] tbody tr').length === currentRecord.prep.markers.length,
+        'the metadata panel does not list every label set in Prepare',
+      )
+      more.click()
+
+      // --- the help dialog: its title and its button stay in view; the shell's shortcuts wait for it ----
+      usePerformUi.getState().setHelpOpen(true)
+      const dialog = await smokeWaitFor('the help dialog', () => query<HTMLElement>('.modal'))
+      const scrim = query<HTMLElement>('.modal-scrim')
+      const dialogBody = dialog.querySelector<HTMLElement>('.modal-body')
+      const dialogTitle = dialog.querySelector<HTMLElement>('.modal-header')
+      const dialogFooter = dialog.querySelector<HTMLElement>('.modal-footer')
+      smokeAssert(scrim && dialogBody && dialogTitle && dialogFooter, 'the help dialog is missing a part')
+      try {
+        // Less room than the help needs, as in a window at its minimum height.
+        scrim.style.bottom = 'auto'
+        scrim.style.height = '420px'
+        const box = dialog.getBoundingClientRect()
+        smokeAssert(dialogBody.scrollHeight > dialogBody.clientHeight, `the help dialog was not made to overflow (${dialogBody.scrollHeight} in ${dialogBody.clientHeight})`)
+        smokeAssert(dialog.scrollTop === 0 && dialogBody.scrollTop === 0, 'the help dialog opened scrolled away from its top')
+        smokeAssert(dialogTitle.getBoundingClientRect().top >= box.top - 0.5, 'the title of an overflowing dialog is out of view')
+        smokeAssert(dialogFooter.getBoundingClientRect().bottom <= box.bottom + 0.5, 'the buttons of an overflowing dialog are out of view')
+      } finally {
+        scrim.style.bottom = ''
+        scrim.style.height = ''
+      }
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit1', key: '1', ctrlKey: true, bubbles: true, cancelable: true }))
+      smokeAssert(useNav.getState().screen === 'perform', 'Ctrl+1 left the screen underneath an open dialog')
+      usePerformUi.getState().setHelpOpen(false)
+      await smokeWaitFor('the help dialog to close', () => !query('.modal'))
+
+      // --- deck strips: a play keeps its strip; a rerolled next record takes the strip of the one it replaces ---
+      const stripOf = (playId: string | null): string | undefined => (playId ? query<HTMLElement>(`[data-testid^="perform-deck-"][data-play-id="${playId}"]`)?.dataset.slot : undefined)
+      const roles = useSession.getState()
+      const currentSlot = stripOf(roles.currentPlayId)
+      const upcomingSlot = stripOf(roles.upcomingPlayId)
+      smokeAssert(currentSlot === 'A' && upcomingSlot === 'B', `the first record is on deck ${currentSlot} and the next on deck ${upcomingSlot}, expected A and B`)
+      const replacedId = roles.upcomingPlayId
+      const rerolled = sessionActions.reroll()
+      smokeAssert(rerolled.ok, `the reroll was refused: ${rerolled.ok ? '' : rerolled.reason}`)
+      await smokeWaitFor('the strip of the rerolled record', () => {
+        const next = useSession.getState().upcomingPlayId
+        return next !== replacedId && stripOf(next) !== undefined
+      })
+      smokeAssert(stripOf(useSession.getState().upcomingPlayId) === 'B', 'the rerolled next record did not take the strip of the record it replaced')
+      smokeAssert(stripOf(useSession.getState().currentPlayId) === 'A', 'the playing deck changed strip when the next record was rerolled')
+      smokeAssert(document.querySelectorAll('[data-testid^="perform-deck-"][data-slot]').length === document.querySelectorAll('.pf-decks > *').length, 'a deck strip has no slot')
 
       probe.paint()
       const measurements = { ink: Number(ink.toFixed(4)), candidates: rows.length, canvas: [canvas.width, canvas.height], draggedTo: after.inEnd, clockBeat: Number(sessionClock().toFixed(2)) }

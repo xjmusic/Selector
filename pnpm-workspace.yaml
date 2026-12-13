@@ -1,0 +1,14 @@
+# A single-package repository; this file exists to carry pnpm's settings, and pnpm 9 refuses a
+# workspace file without `packages`.
+packages:
+  - "."
+
+# The one dependency with an install script is electron-winstaller (pulled in by electron-builder's
+# Squirrel target, which this project does not use). Its script must not run, and saying so here
+# keeps `pnpm install` from stopping on an unreviewed build script: pnpm 10 reads
+# ignoredBuiltDependencies, pnpm 11 and newer read allowBuilds (and exit non-zero without it).
+# pnpm 9, the version pinned by `packageManager` in package.json, ignores both keys.
+ignoredBuiltDependencies:
+  - electron-winstaller
+allowBuilds:
+  electron-winstaller: false

@@ -1,10 +1,15 @@
 import { dialog, shell, type OpenDialogOptions } from 'electron'
 import { AUDIO_EXTENSIONS } from '@shared/types'
+import { REVEAL_DOWNLOADS } from '@shared/ipc'
+import { promises as fs } from 'node:fs'
 import type { MainContext, NamespaceHandlers } from './context'
 import { pathExists } from './store/atomicFile'
-import { ValidationError, asId, asObject, asString, asStringArray } from './validate'
+import { dismissKeptDownloadsOf, downloadsDirOf, forgetKeptDownload, isKeptDownload, listKeptDownloads } from './store/keptDownloads'
+import { ValidationError, asArray, asId, asObject, asString, asStringArray } from './validate'
 
 const MAX_IMPORT_FILES = 2000
+/** More than any playlist holds; a bound so a broken caller cannot send an endless list. */
+const MAX_PLAYLIST_EDIT = 10_000
 const AUDIO_FILTERS = [{ name: 'Audio', extensions: [...AUDIO_EXTENSIONS] }]
 
 /**
@@ -36,25 +41,38 @@ export function createLibraryHandlers(ctx: MainContext): NamespaceHandlers<'libr
 
   const sourcePath = (value: unknown, name: string): string => asString(value, name, { max: 4096 })
 
+  /** A non-empty list of ids of records that exist, without repeats. */
+  const recordIds = (value: unknown): string[] => {
+    const ids = asArray(value, 'recordIds', MAX_PLAYLIST_EDIT)
+    if (ids.length === 0) throw new ValidationError('recordIds must not be empty')
+    return [...new Set(ids.map(recordId))]
+  }
+
   return {
     get: () => library.snapshot(),
 
     chooseDir: async () => {
       const picked = await showOpenDialog({
-        title: 'Choose the Selector library folder',
+        title: 'Choose the XJ Selector library folder',
         defaultPath: library.libraryDir,
         properties: ['openDirectory', 'createDirectory'],
       })
       const dir = picked.filePaths[0]
       if (picked.canceled || !dir) return null
-      const { snapshot } = await library.moveTo(dir)
-      await settings.setLibraryDir(library.libraryDir)
+      // The setting is written by the store at the one safe moment: after the new folder is complete, before the
+      // old one is touched. If it cannot be written the move is undone and this call rejects.
+      const { snapshot } = await library.moveTo(dir, (libraryDir) => settings.setLibraryDir(libraryDir))
       return snapshot
     },
 
     reveal: async (id) => {
       let target = library.libraryDir
-      if (id !== undefined && id !== null) {
+      if (id === REVEAL_DOWNLOADS) {
+        // The one folder name the renderer may ask for; the path is built here. It may not exist yet (nothing was
+        // ever kept), and opening the library instead would leave the human looking for a folder that is not there.
+        target = downloadsDirOf(library.libraryDir)
+        await fs.mkdir(target, { recursive: true })
+      } else if (id !== undefined && id !== null) {
         const dir = library.recordDirOf(recordId(id))
         // A record without audio has no folder yet; show the library instead of failing.
         if (await pathExists(dir)) target = dir
@@ -65,7 +83,18 @@ export function createLibraryHandlers(ctx: MainContext): NamespaceHandlers<'libr
 
     createLocalPlaylist: (name) => library.createLocalPlaylist(asString(name, 'Playlist name', { max: 200 })),
     renamePlaylist: (id, name) => library.renamePlaylist(playlistId(id), asString(name, 'Playlist name', { max: 200 })),
-    deletePlaylist: (id) => library.deletePlaylist(playlistId(id)),
+    deletePlaylist: async (id) => {
+      const deleted = playlistId(id)
+      await library.deletePlaylist(deleted)
+      // Readers tolerate a remembered playlist that is gone, but there is no reason to keep remembering it.
+      if (settings.get().lastPlaylistId === deleted) {
+        const next = await settings.set({ lastPlaylistId: undefined }).catch(() => null)
+        if (next) ctx.broadcast({ type: 'settings-changed', settings: next })
+      }
+    },
+    // That the playlist is a local one is checked by the store, inside the mutation.
+    addToPlaylist: (id, ids) => library.addToPlaylist(playlistId(id), recordIds(ids)),
+    removeFromPlaylist: (id, ids) => library.removeFromPlaylist(playlistId(id), recordIds(ids)),
 
     importFiles: async (id, filePaths) => {
       const target = playlistId(id)
@@ -103,18 +132,32 @@ export function createLibraryHandlers(ctx: MainContext): NamespaceHandlers<'libr
       } else {
         path = sourcePath(filePath, 'filePath')
       }
-      return library.attachAudio(target, path)
+      // Decided before the attach: afterwards the question would be asked of a library that has already changed.
+      const kept = await isKeptDownload(library.libraryDir, path)
+      const record = await library.attachAudio(target, path)
+      // The library now holds its own copy, so the one kept for a manual attach has done its job. Failing to
+      // remove it must not turn a successful attach into an error; it is merely offered again.
+      if (kept) await forgetKeptDownload(library.libraryDir, path, true).catch(() => undefined)
+      return record
+    },
+
+    listKeptDownloads: async () => {
+      // Only downloads whose record still exists are on offer; the rest stay in the folder as plain files.
+      return (await listKeptDownloads(library.libraryDir)).filter((kept) => library.hasRecord(kept.recordId))
+    },
+    dismissKeptDownloads: async (id) => {
+      await dismissKeptDownloadsOf(library.libraryDir, recordId(id))
     },
 
     detachAudio: (id) => library.detachAudio(recordId(id)),
     updateRecord: (id, patch) => library.updateRecord(recordId(id), asObject(patch, 'patch')),
     savePrep: (id, prep) => library.savePrep(recordId(id), prep),
-    setAudioInfo: (id, info) => library.setAudioInfo(recordId(id), asObject(info, 'info')),
+    setAudioInfo: (id, info, audioImportedAt) => library.setAudioInfo(recordId(id), asObject(info, 'info'), audioImportedAt),
     deleteRecord: (id) => library.deleteRecord(recordId(id)),
 
     getAnalysis: (id) => library.getAnalysis(recordId(id)),
-    saveAnalysis: (id, analysis) => library.saveAnalysis(recordId(id), analysis),
+    saveAnalysis: (id, analysis, audioImportedAt) => library.saveAnalysis(recordId(id), analysis, audioImportedAt),
     getWaveform: (id) => library.getWaveform(recordId(id)),
-    saveWaveform: (id, waveform) => library.saveWaveform(recordId(id), waveform),
+    saveWaveform: (id, waveform, audioImportedAt) => library.saveWaveform(recordId(id), waveform, audioImportedAt),
   }
 }

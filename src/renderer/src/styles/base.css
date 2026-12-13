@@ -51,7 +51,7 @@ h3 {
 }
 
 a {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 button,

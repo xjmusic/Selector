@@ -4,9 +4,10 @@
  * live engine and the offline renderer so both run the same code.
  */
 import { masterBeatOf } from '@core/timeline'
+import { fadeLawOf } from '@core/transition'
 import { BANDS } from '@shared/types'
 import type { Band, Play, RecordAnalysis, Transition } from '@shared/types'
-import { GainAutomation, deckAutomationPoints } from './automation'
+import { GainAutomation, deckAutomationPoints, type BandAutomation } from './automation'
 import type { MixClock } from './clock'
 import type { DeckCoreState } from './deckCore'
 import { DECK_PROCESSOR_NAME, type DeckCommand, type DeckReport } from './deckProtocol'
@@ -15,6 +16,13 @@ import { bufferFrameOfBeat, type PreparedDeck } from './prepare'
 // `?worker&url` makes Vite bundle the worklet (and DeckCore with it) into a real file and hand back its URL,
 // in the dev server and in the production build alike; a plain `new URL()` would ship the TypeScript source.
 import deckWorkletUrl from './deck.worklet.ts?worker&url'
+
+/** A plan that is level at 0 on every band, whenever it is applied (see `DeckChannel.silentUntilIncoming`). */
+const SILENT_POINTS: BandAutomation = {
+  low: [{ masterBeat: 0, value: 0 }],
+  mid: [{ masterBeat: 0, value: 0 }],
+  high: [{ masterBeat: 0, value: 0 }],
+}
 
 const loadedContexts = new WeakMap<BaseAudioContext, Promise<void>>()
 
@@ -52,6 +60,14 @@ export class DeckChannel {
   /** The transition that brings this deck in, and the one that takes it out. */
   incoming: Transition | undefined
   outgoing: Transition | undefined
+  /**
+   * Set for a deck that comes on while the transition bringing it in is being
+   * withheld (it was not ready in time): until a transition is applied to it,
+   * all three bands stay shut instead of open. Without this the deck would be
+   * heard at full level, bass included, on top of the record that is playing,
+   * for the moment it takes the re-timed fade-in to arrive.
+   */
+  silentUntilIncoming = false
 
   private readonly context: BaseAudioContext
   private readonly clock: MixClock
@@ -79,9 +95,9 @@ export class DeckChannel {
     })
     this.node.connect(this.graph.input)
     this.automation = {
-      low: new GainAutomation(this.graph.auto.low.gain, 1),
-      mid: new GainAutomation(this.graph.auto.mid.gain, 1),
-      high: new GainAutomation(this.graph.auto.high.gain, 1),
+      low: new GainAutomation(this.graph.auto.low.gain, 1, fadeLawOf('low')),
+      mid: new GainAutomation(this.graph.auto.mid.gain, 1, fadeLawOf('mid')),
+      high: new GainAutomation(this.graph.auto.high.gain, 1, fadeLawOf('high')),
     }
   }
 
@@ -115,14 +131,22 @@ export class DeckChannel {
   /**
    * Hands the audio to the worklet (the arrays are transferred and unusable
    * afterwards). Resolves once the worklet holds it.
+   *
+   * Throws, before anything is sent, when the audio cannot be handed over:
+   * arrays that were already transferred to another deck are detached (zero
+   * frames) and cannot be posted again. The caller must hear about that at
+   * once; a deck started without audio plays nothing while looking scheduled.
    */
   load(channels: Float32Array[]): Promise<void> {
+    if (channels.length === 0 || channels.some((channel) => channel.length === 0)) {
+      throw new Error('The prepared audio of this deck is empty (it was already handed to another deck).')
+    }
+    this.send(
+      { type: 'load', channels, sampleRate: this.prepared.sampleRate, beatFrames: this.prepared.beatFrames },
+      channels.map((channel) => channel.buffer as ArrayBuffer),
+    )
     return new Promise<void>((resolve) => {
       this.loadedResolve = resolve
-      this.send(
-        { type: 'load', channels, sampleRate: this.prepared.sampleRate, beatFrames: this.prepared.beatFrames },
-        channels.map((channel) => channel.buffer as ArrayBuffer),
-      )
     })
   }
 
@@ -163,7 +187,8 @@ export class DeckChannel {
 
   /** (Re)schedules the band gains from context time `from` on, without a jump at `from`. */
   applyAutomation(from: number): void {
-    const points = deckAutomationPoints(this.incoming, this.outgoing)
+    if (this.incoming) this.silentUntilIncoming = false
+    const points = this.silentUntilIncoming ? SILENT_POINTS : deckAutomationPoints(this.incoming, this.outgoing)
     for (const band of BANDS) this.automation[band].apply(points[band], this.clock.contextTimeOf, from)
   }
 

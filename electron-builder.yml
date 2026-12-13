@@ -2,8 +2,8 @@
 # .github/workflows/distro.yml on a release tag (which also sets the version from the tag
 # with -c.extraMetadata.version). See "Releasing" in README.md.
 appId: com.xjmusic.selector
-productName: Selector
-copyright: Copyright © 2026 XJ Music
+productName: XJ Selector
+copyright: Copyright © 2026 Outright Mental Inc
 
 directories:
   output: release
@@ -16,6 +16,13 @@ files:
   - package.json
   - "!**/*.map"
 asar: true
+# The bundled Roboto faces are Apache-2.0, which requires handing recipients a copy of the
+# licence. Nothing imports the text, so it is not in out/; it ships beside app.asar as
+# resources/licenses/LICENSE-Roboto.txt (Contents/Resources/licenses/ on macOS).
+# scripts/check-asar.mjs fails a package that lacks it.
+extraResources:
+  - from: src/renderer/src/assets/fonts/LICENSE-Roboto.txt
+    to: licenses/LICENSE-Roboto.txt
 # Nothing to rebuild (no native modules); skipping keeps cross-arch builds free of node-gyp.
 npmRebuild: false
 nodeGypRebuild: false
@@ -25,12 +32,15 @@ buildDependenciesFromSource: false
 # there is no auto-updater in the app: no publish provider, no update metadata files.
 publish: null
 
-artifactName: ${name}-${version}-${os}-${arch}.${ext}
+# Spelled out rather than ${name}: the npm package is still called "selector", the product is XJ Selector.
+artifactName: xj-selector-${version}-${os}-${arch}.${ext}
 
 extraMetadata:
   # Electron takes its Linux app id / WM_CLASS from this, which is what lets a desktop
   # environment tie the running window to the installed launcher (see linux.syncDesktopName).
-  desktopName: selector.desktop
+  # It must be linux.executableName + ".desktop": that is the launcher file electron-builder
+  # installs, and it writes StartupWMClass=xj-selector to match.
+  desktopName: xj-selector.desktop
 
 win:
   icon: build/icon-square.png
@@ -48,7 +58,7 @@ nsis:
   # One installer per architecture rather than a double-sized one carrying both.
   buildUniversalInstaller: false
   differentialPackage: false
-  artifactName: ${name}-${version}-${os}-${arch}-setup.${ext}
+  artifactName: xj-selector-${version}-${os}-${arch}-setup.${ext}
 
 mac:
   icon: build/icon.png
@@ -76,17 +86,17 @@ dmg:
 
 linux:
   icon: build/icon-square.png
-  executableName: selector
+  executableName: xj-selector
   category: Audio
   synopsis: Next-gen Record Party
   description: Automatic DJ that mixes a prepared record library, with a live performance surface.
   # deb refuses to build without a maintainer. This is a neutral address, not a mailbox.
-  maintainer: XJ Music <xjmusic@users.noreply.github.com>
-  vendor: XJ Music
+  maintainer: Outright Mental Inc <xjmusic@users.noreply.github.com>
+  vendor: Outright Mental Inc
   syncDesktopName: true
   desktop:
     entry:
-      Name: Selector
+      Name: XJ Selector
       GenericName: DJ Software
       # The freedesktop menu spec requires the main category AudioVideo next to Audio.
       Categories: AudioVideo;Audio;Player;
@@ -99,4 +109,7 @@ linux:
       arch: [x64]
 
 deb:
+  # Without this the package would be named after the npm package ("selector"), a generic name
+  # that cannot be changed after a release without breaking upgrades.
+  packageName: xj-selector
   priority: optional

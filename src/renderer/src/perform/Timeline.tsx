@@ -12,6 +12,7 @@ import { drawTimeline, readPalette, type Palette, type PlayRole, type PlayScene,
 import { onFrame } from './frame'
 import { dragPatch, editedBands, handlePoint, handlesOf, hitTestHandle, type Handle } from './handles'
 import { transitionsOf, userBandGains } from './mixModel'
+import { markerLabels } from './recordFacts'
 import { assignLanes, layoutTimeline, pxPerBeat, zoomByWheel, zoomStep, type LaneIndex, type TimelineLayout, type TimelineView } from './timelineMath'
 import { usePerformUi } from './uiStore'
 
@@ -34,7 +35,11 @@ export interface TimelineProbe {
 declare global {
   interface Window {
     /** Test access to the live Perform screen, used by the 'perform' smoke check. */
-    __selectorPerform?: { timeline?: TimelineProbe }
+    __selectorPerform?: {
+      timeline?: TimelineProbe
+      /** Re-measures the surface now: a window that is not being rendered delivers no resize observations. */
+      layout?: { measure(): void }
+    }
   }
 }
 
@@ -71,6 +76,7 @@ function useScene(): TimelineScene {
         grid: prep && isUsableGrid(prep.grid) ? prep.grid : null,
         meter,
         sections: context?.structure?.sections ?? [],
+        labels: markerLabels(prep?.markers),
         waveform: context?.waveform ?? null,
         links: transitionsOf(play.id, session.transitions),
         deckNote,
@@ -99,6 +105,8 @@ export function Timeline() {
   const wrapRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const size = useRef({ width: 1, height: 1, dpr: 1 })
+  /** False until the canvas has been given the size of its box. */
+  const measured = useRef(false)
   const palette = useRef<Palette | null>(null)
   const pointer = useRef<Pointer>({ hoverId: null, drag: null })
   const lastLive = useRef<{ view: TimelineView; handles: Handle[] }>({ view: { width: 1, beatsVisible, nowBeat: 0 }, handles: [] })
@@ -116,7 +124,7 @@ export function Timeline() {
     for (const transition of current.transitions) {
       // Handles of transitions long gone would only cost hit-tests.
       if (transition.endMasterBeat < view.nowBeat - view.beatsVisible) continue
-      handles.push(...handlesOf(transition, { clockBeat, held: Boolean(current.holds[transition.id]), stopped: !current.running }))
+      handles.push(...handlesOf(transition, { clockBeat, held: current.holds[transition.id]?.phase === 'waiting', stopped: !current.running }))
     }
     const userGains = new Map<PlayId, Record<Band, number>>()
     const effects = new Map<PlayId, { effect: DeckEffect; masterBeat: number }>()
@@ -148,16 +156,24 @@ export function Timeline() {
       const dpr = window.devicePixelRatio || 1
       const width = Math.max(1, Math.floor(wrap.clientWidth))
       const height = Math.max(1, Math.floor(wrap.clientHeight))
+      const previous = size.current
+      // Setting a canvas's size reallocates and clears it, so only when something changed.
+      if (measured.current && previous.width === width && previous.height === height && previous.dpr === dpr) return
       canvas.width = Math.round(width * dpr)
       canvas.height = Math.round(height * dpr)
       canvas.style.width = `${width}px`
       canvas.style.height = `${height}px`
       size.current = { width, height, dpr }
+      measured.current = true
       paintRef.current()
     }
+    // The observer reports the box once as soon as it starts observing, after the browser's own layout and before
+    // the first paint. Measuring here as well would force that layout early, inside the mount, and size and paint
+    // the canvas twice: that was most of the hitch when the live surface appears.
     const observer = new ResizeObserver(measure)
     observer.observe(wrap)
-    measure()
+    // A window that is not being rendered (hidden, minimised) gets no observer callbacks; it still needs its size.
+    const unrendered = setTimeout(measure, 80)
     // Moving the window to a screen with another pixel ratio changes no box, so it needs its own trigger.
     let query = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
     const onDpr = (): void => {
@@ -168,14 +184,18 @@ export function Timeline() {
     }
     query.addEventListener('change', onDpr)
     return () => {
+      clearTimeout(unrendered)
       observer.disconnect()
       query.removeEventListener('change', onDpr)
     }
   }, [])
 
-  useEffect(() => onFrame(() => paintRef.current()), [])
+  useEffect(() => onFrame(() => measured.current && paintRef.current()), [])
   // A change of plan or zoom is painted at once, also when no animation frame is coming (hidden window).
-  useEffect(() => paintRef.current(), [scene, beatsVisible])
+  // Not before the canvas has its size, though: that first picture is painted by the measurement.
+  useEffect(() => {
+    if (measured.current) paintRef.current()
+  }, [scene, beatsVisible])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -328,7 +348,8 @@ function TimelineToolbar() {
   const incoming = transition ? plays.find((p) => p.id === transition.toPlayId) : undefined
   const title = incoming ? (records.find((r) => r.id === incoming.recordId)?.title ?? 'the next record') : null
   const edited = transition ? editedBands(transition) : []
-  const held = transition ? Boolean(holds[transition.id]) : false
+  // Only while the deck is still awaited; once it has joined, the re-timed transition is editable like any other.
+  const held = transition ? holds[transition.id]?.phase === 'waiting' : false
   const started = transition ? beat >= transition.startMasterBeat : false
 
   const reset = (): void => {
@@ -364,7 +385,7 @@ function TimelineToolbar() {
         className="btn btn-sm"
         onClick={reset}
         disabled={!transition || edited.length === 0 || held}
-        title={held ? 'This transition was re-timed for a late deck and can no longer be edited.' : 'Discard the hand edits and restore the automatic choreography from the playhead on'}
+        title={held ? 'This transition is on hold for a late deck; it can be edited again once the record has joined.' : 'Discard the hand edits and restore the automatic choreography from the playhead on'}
         data-testid="perform-reset-moves"
       >
         Reset to auto

@@ -16,7 +16,7 @@ import { BANDS } from '@shared/types'
 import type { Band, Play, PlayId, RecordAnalysis, SelectorRecord, Transition } from '@shared/types'
 import { loadRecordAudio, setDecodeSampleRate, type LoadedAudio } from '../audio/decode'
 import { getDspClient, isDspCancelled, type DspClient } from '../audio/dspClient'
-import { createClock, type MixClock } from './clock'
+import { clockAdvances, createClock, simulatedTime, type ClockFallback, type MixClock, type TimeSource } from './clock'
 import { DeckChannel, loadDeckWorklet } from './deckChannel'
 import { DECK_FADE_SEC, LOOP_ROLL_BEATS, MAX_PITCH_RATE, MIN_PITCH_RATE, type DeckEffect } from './deckCore'
 import type { DeckReport } from './deckProtocol'
@@ -117,7 +117,18 @@ export interface MixEngineOptions {
   /** Initial master gain, linear. */
   masterGain?: number
   contextOptions?: AudioContextOptions
+  /**
+   * What to do when the context's clock does not advance (no output device);
+   * read at every `start`. Defaults to 'none': only the automated smoke test
+   * runs on a simulated clock.
+   */
+  clockFallback?: () => ClockFallback
 }
+
+/** A context without a device may never answer `resume()`; the smoke test does not wait for it longer than this. */
+const RESUME_TIMEOUT_MS = 1500
+/** How often the simulated clock looks for decks that have run out: the rate at which a worklet reports its state. */
+const SIMULATED_TICK_MS = 33
 
 /** One stretch in flight, possibly awaited by several plays. */
 interface PrepareJob {
@@ -158,6 +169,28 @@ const defaultUser = (): DeckUserState => ({
   loopRoll: null,
 })
 
+/** Longest wait for a frame before going on without one: a hidden window paints nothing and gets no frames. */
+const PAINT_WAIT_MS = 60
+
+/**
+ * Resolves once the browser has had the chance to paint what is pending: two
+ * animation frames (the first runs before the paint, the second after it), or
+ * `PAINT_WAIT_MS` where frames do not come.
+ */
+function afterNextPaint(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let done = false
+    const finish = (): void => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(finish, PAINT_WAIT_MS)
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => requestAnimationFrame(finish))
+  })
+}
+
 const clamp = (value: number, lo: number, hi: number): number => (value < lo ? lo : value > hi ? hi : value)
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 const ZERO_BANDS: Record<Band, number> = { low: 0, mid: 0, high: 0 }
@@ -178,11 +211,18 @@ export class MixEngine {
   private readonly preparing = new Map<string, PrepareJob>()
   private readonly incomingByPlay = new Map<PlayId, Transition>()
   private readonly outgoingByPlay = new Map<PlayId, Transition>()
+  /** Plays whose deck must come on silent because their transition is being withheld (see `holdDeckSilent`). */
+  private readonly silentUntilTransition = new Set<PlayId>()
   private readonly listeners = new Set<(event: MixEngineEvent) => void>()
   private stopTimer: ReturnType<typeof setTimeout> | undefined
+  private readonly clockFallback: () => ClockFallback
+  /** Set while the session runs on the stand-in clock because the context's own does not advance. */
+  private simulated: TimeSource | null = null
+  private simulatedTimer: ReturnType<typeof setInterval> | undefined
 
   constructor(options: MixEngineOptions = {}) {
-    this.loadAudio = options.loadAudio ?? ((record) => loadRecordAudio(record.id, record.audio?.importedAt))
+    this.clockFallback = options.clockFallback ?? (() => 'none')
+    this.loadAudio = options.loadAudio ?? ((record) => loadRecordAudio(record.id, record.audio?.importedAt, record.title))
     this.dsp = options.dsp ?? getDspClient()
     this.masterGain = clamp(options.masterGain ?? 0.9, 0, 1)
     this.contextOptions = options.contextOptions ?? { latencyHint: 'interactive' }
@@ -197,6 +237,10 @@ export class MixEngine {
   init(): Promise<void> {
     if (!this.initPromise) {
       this.initPromise = (async () => {
+        // Opening the audio device blocks this thread for a moment (measured: about 240 ms on Windows). The call
+        // that got us here usually comes straight from a click, so let the screen show that the click was taken
+        // before the block: nothing audible is running yet, and a frozen button is what reads as a hitch.
+        await afterNextPaint()
         const context = new AudioContext(this.contextOptions)
         this.context = context
         // Decode at the device rate so decks play the stretched audio sample for sample.
@@ -245,8 +289,21 @@ export class MixEngine {
     for (const [playId, slot] of [...this.slots]) if (slot.channel) this.releaseDeck(playId)
     this.incomingByPlay.clear()
     this.outgoingByPlay.clear()
-    if (context.state !== 'running') await context.resume()
-    const now = context.currentTime
+    this.endSimulation()
+    const fallback = this.clockFallback()
+    if (fallback === 'force') {
+      // The context is left exactly as a machine without an output device has it: not running, its clock standing still.
+      if (context.state === 'running') await context.suspend().catch(() => undefined)
+      this.simulate(context, 'forced by SELECTOR_SMOKE_NO_AUDIO=1')
+    } else if (fallback === 'simulate') {
+      if (context.state !== 'running') {
+        await Promise.race([context.resume().catch(() => undefined), new Promise<void>((resolve) => setTimeout(resolve, RESUME_TIMEOUT_MS))])
+      }
+      if (!(await clockAdvances(() => context.currentTime))) this.simulate(context, `the AudioContext clock does not advance (state "${context.state}"): no audio output device?`)
+    } else if (context.state !== 'running') {
+      await context.resume()
+    }
+    const now = this.now()
     master.gain.gain.cancelScheduledValues(now)
     master.gain.gain.setValueAtTime(this.masterGain, now)
     this.clock = createClock(targetBpm, now + Math.max(MIN_START_LEAD_SEC, leadSec))
@@ -262,7 +319,8 @@ export class MixEngine {
       this.releaseAll()
       return
     }
-    const now = context.currentTime
+    const now = this.now()
+    this.endSimulation()
     master.gain.gain.cancelScheduledValues(now)
     master.gain.gain.setValueAtTime(master.gain.gain.value, now)
     master.gain.gain.linearRampToValueAtTime(0, now + STOP_FADE_SEC)
@@ -286,6 +344,7 @@ export class MixEngine {
   async dispose(): Promise<void> {
     if (this.stopTimer !== undefined) clearTimeout(this.stopTimer)
     this.stopTimer = undefined
+    this.endSimulation()
     this.clock = null
     this.releaseAll()
     this.prepared.clear()
@@ -301,10 +360,46 @@ export class MixEngine {
 
   // --- clock --------------------------------------------------------------------
 
+  /** 'simulated' while a session runs on the stand-in clock: nothing sounds, positions and planned gains still follow the plan. */
+  get clockMode(): 'audio' | 'simulated' {
+    return this.simulated ? 'simulated' : 'audio'
+  }
+
+  /** "Now" in the context's timebase: the context's own clock, or its stand-in when that one stands still. */
+  private now(): number {
+    return this.simulated ? this.simulated.now() : (this.context?.currentTime ?? 0)
+  }
+
+  /**
+   * Switches this session to the stand-in clock. Said loudly, once per start:
+   * a run that makes no sound must never be mistaken for one that does.
+   */
+  private simulate(context: AudioContext, reason: string): void {
+    this.simulated = simulatedTime(context.currentTime)
+    console.info(`[engine] SIMULATED CLOCK: ${reason}. Nothing is rendered and nothing will sound; the master clock follows the wall clock.`)
+    // No worklet runs, so nobody reports a deck that has played to its end; the clock knows when that is.
+    this.simulatedTimer = setInterval(() => this.endSimulatedDecks(), SIMULATED_TICK_MS)
+  }
+
+  private endSimulation(): void {
+    if (this.simulatedTimer !== undefined) clearInterval(this.simulatedTimer)
+    this.simulatedTimer = undefined
+    this.simulated = null
+  }
+
+  private endSimulatedDecks(): void {
+    const { clock } = this
+    if (!clock || !this.simulated) return
+    const beat = clock.masterBeatAt(this.now())
+    for (const [playId, slot] of [...this.slots]) {
+      if (slot.channel && slot.status === 'scheduled' && beat >= masterBeatOf(slot.play, slot.play.endRecordBeat)) this.onDeckReport(playId, slot, { type: 'ended', frame: 0 })
+    }
+  }
+
   /** Master beat of the context's current time (what is being scheduled now); negative during the start lead, 0 when stopped. */
   nowMasterBeat(): number {
     if (!this.clock || !this.context) return 0
-    return this.clock.masterBeatAt(this.context.currentTime)
+    return this.clock.masterBeatAt(this.now())
   }
 
   /**
@@ -315,6 +410,8 @@ export class MixEngine {
   audibleMasterBeat(): number {
     const { clock, context } = this
     if (!clock || !context) return 0
+    // Nothing leaves any loudspeaker on the stand-in clock; the playhead is simply the clock.
+    if (this.simulated) return clock.masterBeatAt(this.now())
     const stamp = context.getOutputTimestamp()
     if (!stamp.performanceTime || stamp.contextTime === undefined) return clock.masterBeatAt(context.currentTime)
     return clock.masterBeatAt(stamp.contextTime + (performance.now() - stamp.performanceTime) / 1000)
@@ -328,7 +425,7 @@ export class MixEngine {
 
   setMasterGain(value: number): void {
     this.masterGain = clamp(Number.isFinite(value) ? value : this.masterGain, 0, 1)
-    if (this.master && this.context && this.clock) glide(this.master.gain.gain, this.masterGain, this.context.currentTime)
+    if (this.master && this.context && this.clock) glide(this.master.gain.gain, this.masterGain, this.now())
   }
 
   /** RMS level of the master output after the limiter, linear. */
@@ -540,6 +637,10 @@ export class MixEngine {
       throw new Error(`"${slot.record.title}" was prepared for ${prepared.targetBpm} BPM but the session runs at ${clock.targetBpm} BPM.`)
     }
 
+    // Two plays of the same record (a one-record playlist is mixed into itself) are prepared from one stretch and
+    // hold the very same arrays. Handing them to this deck's worklet detaches them, so while another play is still
+    // waiting for this audio the deck takes a copy and the original stays where the other play will find it.
+    const shared = [...this.slots.values()].some((other) => other !== slot && other.key === slot.key && (other.status === 'ready' || other.status === 'preparing'))
     const channel = new DeckChannel(context, {
       play: slot.play,
       prepared,
@@ -548,20 +649,33 @@ export class MixEngine {
       meters: true,
       onReport: (report) => this.onDeckReport(play.id, slot, report),
     })
+    try {
+      void channel.load(shared ? prepared.channels.map((samples) => samples.slice()) : prepared.channels)
+    } catch (error) {
+      // No audio reached the worklet: this deck must not be reported as scheduled.
+      channel.dispose()
+      delete slot.prepared
+      slot.status = 'failed'
+      slot.error = messageOf(error)
+      this.emit({ type: 'error', playId: play.id, message: `Could not put "${slot.record.title}" on a deck: ${slot.error}` })
+      throw new Error(`Could not put "${slot.record.title}" on a deck: ${slot.error}`)
+    }
     slot.channel = channel
     slot.status = 'scheduled'
-    // The audio now belongs to the worklet; the main thread keeps no second copy.
-    this.prepared.delete(prepared.key)
+    // The audio now belongs to the worklet; the main thread keeps no second copy, unless another play still needs it.
+    if (!shared) this.prepared.delete(prepared.key)
     delete slot.prepared
     channel.graph.output.connect(master.input)
     channel.incoming = this.incomingByPlay.get(play.id)
     channel.outgoing = this.outgoingByPlay.get(play.id)
-    channel.applyAutomation(context.currentTime)
-    this.applyUserState(slot, context.currentTime)
-    void channel.load(prepared.channels)
+    // Asked to wait for its transition, and none has been applied since: the deck comes on with its bands shut.
+    channel.silentUntilIncoming = this.silentUntilTransition.has(play.id) && !channel.incoming
+    this.silentUntilTransition.delete(play.id)
+    channel.applyAutomation(this.now())
+    this.applyUserState(slot, this.now())
     channel.schedule()
     const startBeat = masterBeatOf(slot.play, slot.play.startRecordBeat)
-    this.emit({ type: 'deck-scheduled', playId: play.id, late: startBeat < clock.masterBeatAt(context.currentTime) })
+    this.emit({ type: 'deck-scheduled', playId: play.id, late: startBeat < clock.masterBeatAt(this.now()) })
   }
 
   /** Tells the deck where its play now ends (the planner fixes this when the outgoing transition is known). */
@@ -578,6 +692,7 @@ export class MixEngine {
    * is freed once any echo tail has rung out.
    */
   releaseDeck(playId: PlayId): void {
+    this.silentUntilTransition.delete(playId)
     const slot = this.slots.get(playId)
     if (!slot) return
     this.slots.delete(playId)
@@ -598,6 +713,7 @@ export class MixEngine {
   private releaseAll(): void {
     for (const playId of [...this.slots.keys()]) this.releaseDeck(playId)
     this.prepared.clear()
+    this.silentUntilTransition.clear()
   }
 
   private onDeckReport(playId: PlayId, slot: DeckSlot, report: DeckReport): void {
@@ -627,6 +743,7 @@ export class MixEngine {
     }
     this.outgoingByPlay.set(transition.fromPlayId, transition)
     this.incomingByPlay.set(transition.toPlayId, transition)
+    this.silentUntilTransition.delete(transition.toPlayId)
     this.refreshAutomation(transition.fromPlayId)
     this.refreshAutomation(transition.toPlayId)
   }
@@ -640,12 +757,24 @@ export class MixEngine {
     this.refreshAutomation(playId)
   }
 
+  /**
+   * Says that the transition bringing this play in is being withheld because
+   * its deck is not on yet (see `clearOutgoingTransition`). If the deck comes
+   * on before a transition is applied to it again, its band gains start shut
+   * rather than open, and stay so until `applyTransition` gives it the fade-in
+   * it can still play. A deck that is already on is not touched.
+   */
+  holdDeckSilent(playId: PlayId): void {
+    if (this.slots.get(playId)?.channel) return
+    this.silentUntilTransition.add(playId)
+  }
+
   private refreshAutomation(playId: PlayId): void {
     const channel = this.slots.get(playId)?.channel
     if (!channel || !this.context) return
     channel.incoming = this.incomingByPlay.get(playId)
     channel.outgoing = this.outgoingByPlay.get(playId)
-    channel.applyAutomation(this.context.currentTime + AUTOMATION_LEAD_SEC)
+    channel.applyAutomation(this.now() + AUTOMATION_LEAD_SEC)
   }
 
   // --- live controls ------------------------------------------------------------
@@ -653,7 +782,7 @@ export class MixEngine {
   private control(playId: PlayId, control: DeckControl, value: number | boolean | null, apply: (slot: DeckSlot, time: number) => void, band?: Band): void {
     const slot = this.slots.get(playId)
     if (!slot) return
-    apply(slot, this.context?.currentTime ?? 0)
+    apply(slot, this.now())
     this.emit({ type: 'control', playId, control, ...(band ? { band } : {}), value, masterBeat: this.nowMasterBeat() })
   }
 
@@ -813,9 +942,9 @@ export class MixEngine {
   getDeckState(playId: PlayId, options: { meters?: boolean } = {}): DeckState | undefined {
     const slot = this.slots.get(playId)
     if (!slot) return undefined
-    const { clock, context } = this
+    const { clock } = this
     const channel = slot.channel
-    const now = context?.currentTime ?? 0
+    const now = this.now()
     const nominalRecordBeat = clock ? recordBeatOf(slot.play, clock.masterBeatAt(now)) : slot.play.startRecordBeat
     const reported = channel?.state
     const effect = reported?.effect ?? 'none'
@@ -828,7 +957,10 @@ export class MixEngine {
       nominalRecordBeat,
       // Without an effect the read head is on the nominal position by construction; the clock is fresher than the last report.
       positionRecordBeat: channel && reported && effect !== 'none' ? channel.recordBeatOfFrame(reported.positionFrame) : nominalRecordBeat,
-      audible: reported?.playing ?? false,
+      // On the stand-in clock no worklet reports; a deck "sounds" exactly while the clock is inside its play.
+      audible: this.simulated
+        ? !!clock && !!channel && slot.status === 'scheduled' && nominalRecordBeat >= slot.play.startRecordBeat && nominalRecordBeat < slot.play.endRecordBeat
+        : (reported?.playing ?? false),
       effect,
       rate: reported?.rate ?? 1,
       user: { ...slot.user, eq: { ...slot.user.eq }, kill: { ...slot.user.kill } },

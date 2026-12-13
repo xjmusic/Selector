@@ -46,7 +46,7 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
 
 /** Decodes a whole audio file held in memory. `bytes` is left intact. */
 export async function decodeAudioBytes(bytes: ArrayBuffer, what = 'audio'): Promise<LoadedAudio> {
-  if (bytes.byteLength === 0) throw new Error(`The ${what} file is empty.`)
+  if (bytes.byteLength === 0) throw new Error(`The file holding the ${what} is empty.`)
   const format = sniffAudioFormat(bytes)
   let platformError: string
   try {
@@ -74,21 +74,34 @@ export async function decodeAudioBytes(bytes: ArrayBuffer, what = 'audio'): Prom
   )
 }
 
-/** Fetches and decodes the audio file attached to a record. */
-export async function loadRecordAudio(recordId: RecordId, cacheBust?: string): Promise<LoadedAudio> {
+/**
+ * How a record is named in a message a human reads: by its title. The id is
+ * only a last resort for a caller that has nothing else; nobody recognises a uuid.
+ */
+export function nameForMessage(recordId: RecordId, title?: string): string {
+  const trimmed = title?.trim()
+  return trimmed ? `"${trimmed}"` : `record ${recordId}`
+}
+
+/**
+ * Fetches and decodes the audio file attached to a record. `title` is what
+ * the record is called in the error messages; pass it wherever it is known.
+ */
+export async function loadRecordAudio(recordId: RecordId, cacheBust?: string, title?: string): Promise<LoadedAudio> {
+  const name = nameForMessage(recordId, title)
   let response: Response
   try {
     response = await fetch(audioUrl(recordId, cacheBust))
   } catch (error) {
-    throw new Error(`Could not read the audio file of record ${recordId}: ${messageOf(error)}`)
+    throw new Error(`Could not read the audio file of ${name}: ${messageOf(error)}`)
   }
   if (!response.ok) {
     throw new Error(
       response.status === 404
-        ? `Record ${recordId} has no audio file in the library.`
-        : `Could not read the audio file of record ${recordId} (status ${response.status}).`,
+        ? `${name.charAt(0).toUpperCase()}${name.slice(1)} has no audio file in the library.`
+        : `Could not read the audio file of ${name} (status ${response.status}).`,
     )
   }
   const bytes = await response.arrayBuffer()
-  return decodeAudioBytes(bytes, `audio of record ${recordId}`)
+  return decodeAudioBytes(bytes, `audio of ${name}`)
 }

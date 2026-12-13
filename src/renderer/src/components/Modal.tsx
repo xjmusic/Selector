@@ -7,11 +7,13 @@ interface ModalProps {
   footer: ReactNode
   /** Wraps body + footer in a form so Enter submits. */
   onSubmit?(): void
+  /** 'wide' for content that needs two columns; the default suits confirmations and single fields. */
+  width?: 'default' | 'wide'
 }
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
 
-export function Modal({ title, onClose, children, footer, onSubmit }: ModalProps) {
+export function Modal({ title, onClose, children, footer, onSubmit, width = 'default' }: ModalProps) {
   const titleId = useId()
   const ref = useRef<HTMLDivElement>(null)
 
@@ -19,7 +21,10 @@ export function Modal({ title, onClose, children, footer, onSubmit }: ModalProps
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
     const dialog = ref.current
     const preferred = dialog?.querySelector<HTMLElement>('[data-autofocus]') ?? dialog?.querySelector<HTMLElement>(FOCUSABLE)
-    preferred?.focus()
+    // The dialog's header and footer stay in view and only its body scrolls (see .modal), so
+    // focusing a footer button cannot scroll the title away; preventScroll also keeps the body
+    // at its top when the preferred element is inside it.
+    preferred?.focus({ preventScroll: true })
     // Give focus back to whatever opened the dialog so keyboard users keep their place.
     return () => previous?.focus()
   }, [])
@@ -64,11 +69,17 @@ export function Modal({ title, onClose, children, footer, onSubmit }: ModalProps
         if (event.target === event.currentTarget) onClose()
       }}
     >
-      <div ref={ref} className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}>
+      <div ref={ref} className={width === 'wide' ? 'modal modal-wide' : 'modal'} role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}>
         <div className="modal-header">
           <h2 id={titleId}>{title}</h2>
         </div>
-        {onSubmit ? <form onSubmit={submit}>{content}</form> : content}
+        {onSubmit ? (
+          <form className="modal-form" onSubmit={submit}>
+            {content}
+          </form>
+        ) : (
+          content
+        )}
       </div>
     </div>
   )

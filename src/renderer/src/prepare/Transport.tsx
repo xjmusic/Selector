@@ -43,16 +43,16 @@ function PositionReadout({ bench, facts }: { bench: Workbench; facts: RefObject<
 export function Transport({ bench, facts, commands, snapToBar, canPlay }: TransportProps) {
   const [, setTick] = useState(0)
   useEffect(() => bench.audition.subscribe(() => setTick((n) => n + 1)), [bench])
-  const { playing, clickOn, clickVolume } = bench.audition
+  const { playing, clickOn, clickVolume, blocked } = bench.audition
 
   return (
     <div className="prep-transport" role="toolbar" aria-label="Transport">
       <button
         type="button"
         className={`btn btn-icon prep-play ${playing ? 'is-playing' : ''}`}
-        disabled={!canPlay}
+        disabled={!canPlay || blocked !== null}
         onClick={() => bench.audition.toggle()}
-        title={canPlay ? 'Play / pause the original audio (Space)' : 'Decoding the audio…'}
+        title={blocked ?? (canPlay ? 'Play / pause the original audio (Space)' : 'Decoding the audio…')}
         aria-label={playing ? 'Pause' : 'Play'}
         data-testid="prepare-play"
       >
@@ -88,7 +88,14 @@ export function Transport({ bench, facts, commands, snapToBar, canPlay }: Transp
         <Glyph name="toEnd" size={14} /> Last 16 bars
       </button>
 
-      <span className="grow" />
+      {blocked !== null ? (
+        // Persistent, not a toast: it explains why Play and Space do nothing for as long as that is so.
+        <span className="grow truncate prep-audition-blocked" role="status" title={blocked} data-testid="prepare-audition-blocked">
+          {blocked}
+        </span>
+      ) : (
+        <span className="grow" />
+      )}
 
       <div className="prep-transport-group" title="What new and dragged labels snap to (S). Hold Shift while dragging for the other one.">
         <span className="faint prep-transport-caption">Snap</span>

@@ -5,6 +5,7 @@ import type { CandidateScore, PlaylistId, RecordId, SelectionMode, SelectorRecor
 import { getAnalysisCached, useAnalysis } from '../audio/analysisService'
 import { sessionActions, useSession } from '../session/store'
 import { matchesText, useLibrary } from '../state/library'
+import { isTypeAheadKey } from '../components/keyTarget'
 import { toast } from '../state/toasts'
 
 const MODE_LABEL: Record<SelectionMode, string> = {
@@ -164,7 +165,17 @@ export function DecisionPanel() {
             className="select"
             value={sessionPlaylistId ?? ''}
             disabled={busy}
-            onChange={(event) => void switchPlaylist(event.target.value)}
+            onChange={(event) => {
+              // Let go of the keyboard once the choice is made: a select that keeps the focus takes the
+              // arrow keys, and the next thing the human presses is meant for the decks.
+              event.currentTarget.blur()
+              void switchPlaylist(event.target.value)
+            }}
+            onKeyDown={(event) => {
+              // A closed select changes its value on a typed letter. Here that would redirect the
+              // session to another playlist on a stray key; the list is chosen from with the arrows or the pointer.
+              if (isTypeAheadKey(event)) event.preventDefault()
+            }}
             title="README 11: direct playback to another playlist; the mix goes from a record of this playlist into one of the new one"
             data-testid="perform-playlist-switch"
           >

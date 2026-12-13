@@ -35,14 +35,14 @@ import {
   usePrepare,
 } from './session'
 import { Transport } from './Transport'
+import { auditionBlock } from './auditionGate'
+import { controlKeepsKey, modalIsOpen } from '../components/keyTarget'
+import { useSession } from '../session/store'
 import { VerdictPanel } from './VerdictPanel'
 import { buildPyramid } from './waveformLod'
 import { Workbench } from './workbench'
 import './prepare.css'
 import './smokeChecks'
-
-const isTyping = (target: EventTarget | null): boolean =>
-  target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
 
 /** Narrow windows show Labels and Verdict as two tabs; wide ones show them side by side. */
 function useWide(query: string): boolean {
@@ -124,10 +124,12 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
   // One workbench (view, transport, decoded audio) per record and audio file.
   useEffect(() => {
     const created = new Workbench()
+    // Gated from its first moment; the effect below follows the session from here on.
+    created.audition.setBlocked(auditionBlock(useSession.getState().status))
     let current = true
     setBench(created)
     setAudio({ status: 'loading' })
-    created.audition.load(record.id, importedAt).then(
+    created.audition.load(record.id, importedAt, record.title).then(
       (loaded) => {
         if (current && loaded) setAudio({ status: 'ready', audio: loaded })
       },
@@ -140,6 +142,13 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
       created.dispose()
     }
   }, [record.id, importedAt])
+
+  // The session keeps playing while the human is here, on the output the audition would use: while it is
+  // live (or starting) the audition is silenced, and one already playing stops when a session starts.
+  const auditionBlocked = auditionBlock(useSession((s) => s.status))
+  useEffect(() => {
+    bench?.audition.setBlocked(auditionBlocked)
+  }, [bench, auditionBlocked])
 
   // Analysis and waveform: read what is stored, and (re)compute what is missing or stale for the saved grid.
   const savedGridKey = record.prep.grid ? gridKey(record.prep.grid) : ''
@@ -235,7 +244,9 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
   useEffect(() => {
     if (!bench || !commands) return
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.defaultPrevented || isTyping(event.target) || document.querySelector('.modal-scrim')) return
+      // A text field keeps every key; a slider, checkbox or select only the ones it works with, so
+      // Space, D and B still act after the click volume or the meter has been touched.
+      if (event.defaultPrevented || controlKeepsKey(event.target, event.key) || modalIsOpen()) return
       const mod = event.ctrlKey || event.metaKey
       const key = event.key.length === 1 ? event.key.toLowerCase() : event.key
       let handled = true

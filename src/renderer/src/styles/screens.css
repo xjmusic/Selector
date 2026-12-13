@@ -134,7 +134,7 @@
 }
 
 .playlist-sync.is-busy {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .library-main {
@@ -236,6 +236,10 @@
   justify-content: flex-end;
 }
 
+.cell-actions .label-short {
+  display: none;
+}
+
 .acquire {
   display: flex;
   flex-direction: column;
@@ -252,7 +256,7 @@
   flex: 1;
   min-width: 0;
   font-size: var(--text-xs);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .acquire .btn {
@@ -281,7 +285,7 @@
   border: 2px dashed var(--accent);
   border-radius: var(--radius-l);
   background: var(--surface-2);
-  color: var(--accent);
+  color: var(--accent-text);
   text-align: center;
 }
 
@@ -507,4 +511,42 @@
   .records-table td:nth-child(6) {
     display: none;
   }
+
+  /* The table's layout is fixed and the title column gets only what the others leave, so the columns
+     that hold spare room give it up here: Status needs its pill (or a truncating progress line), and
+     Actions a short button and the menu. That is about 100px more for telling titles apart. */
+  .records-table th:nth-child(2) {
+    width: 128px;
+  }
+
+  .records-table th:nth-child(7) {
+    width: 124px;
+  }
+
+  .cell-actions .label-full {
+    display: none;
+  }
+
+  .cell-actions .label-short {
+    display: inline;
+  }
+}
+
+/* Settings → About: the XJ music symbol next to the product name and the ownership line. */
+.about {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-5);
+}
+
+.about-mark {
+  flex: none;
+  width: 56px;
+  height: 56px;
+  user-select: none;
+}
+
+.about-name {
+  font-size: var(--text-l);
+  font-weight: 500;
 }

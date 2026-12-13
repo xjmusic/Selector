@@ -2,7 +2,7 @@ import type { AppEvent } from '@shared/ipc'
 import type { LibrarySnapshot, Playlist, PlaylistId, RemotePlaylist, SyncProgress, SyncProvider } from '@shared/types'
 import type { LibraryStore } from '../store/LibraryStore'
 import { ValidationError } from '../validate'
-import { messageOf } from './http'
+import { ProviderError, messageOf } from './http'
 import type { RemotePlaylistInfo, SyncSource } from './syncSource'
 
 export interface PlaylistSyncDeps {
@@ -11,6 +11,8 @@ export interface PlaylistSyncDeps {
   broadcast(event: AppEvent): void
   /** Receives one line per background failure; never given anything secret. */
   log?(message: string): void
+  /** Clock for the rate-limit memory; injected by tests. */
+  now?(): number
 }
 
 export interface SyncAllResult {
@@ -31,6 +33,13 @@ export class PlaylistSync {
   /** Last listing per provider, so enabling a playlist the user just saw costs no extra request. */
   private readonly listings = new Map<SyncProvider, Map<string, RemotePlaylistInfo>>()
   private startupTimer: NodeJS.Timeout | undefined
+  /**
+   * Providers that answered "rate-limited", and until when they asked to be left
+   * alone. Kept in memory only: it stops the remaining playlists of a run, and
+   * the runs that follow in this session, from sending more requests into a
+   * blocked account. A restart tries once more and learns the limit again.
+   */
+  private readonly blocked = new Map<SyncProvider, { until: number; message: string }>()
 
   constructor(private readonly deps: PlaylistSyncDeps) {}
 
@@ -149,9 +158,28 @@ export class PlaylistSync {
       if (enabled.length === 0) continue
       if (options.skipDisconnected && !(await this.source(provider).isConnected().catch(() => false))) continue
 
+      const now = (this.deps.now ?? Date.now)()
+      const block = this.blocked.get(provider)
+      if (block && block.until <= now) this.blocked.delete(provider)
+      // Once the provider has said "rate-limited", every further request only digs the hole deeper (Spotify asks
+      // outright that clients stop). The playlists not reached are marked with the provider's answer, not fetched.
+      let limited = block && block.until > now ? block.message : undefined
+
       // Pick up renames and new artwork. If the listing itself fails, the per-playlist fetch below reports why.
-      const listing = await this.refreshListing(provider).catch(() => undefined)
+      const listing =
+        limited === undefined
+          ? await this.refreshListing(provider).catch((error: unknown) => {
+              limited = this.noteRateLimit(provider, error)
+              return undefined
+            })
+          : undefined
       for (const playlist of enabled) {
+        if (limited !== undefined) {
+          result.failed++
+          await this.deps.library.markPlaylistSynced(playlist.id, limited).catch(() => undefined)
+          this.progress({ playlistId: playlist.id, provider, stage: 'error', message: limited })
+          continue
+        }
         const info = playlist.remoteId ? listing?.get(playlist.remoteId) : undefined
         try {
           if (info && differs(playlist, info)) await this.upsert(provider, info)
@@ -160,10 +188,21 @@ export class PlaylistSync {
         } catch (error) {
           result.failed++
           this.deps.log?.(`sync of ${provider} playlist "${playlist.name}" failed: ${messageOf(error)}`)
+          limited = this.noteRateLimit(provider, error)
         }
       }
     }
     return result
+  }
+
+  /** If `error` is the provider saying "rate-limited", remembers for how long and returns its message. */
+  private noteRateLimit(provider: SyncProvider, error: unknown): string | undefined {
+    if (!(error instanceof ProviderError) || error.kind !== 'rate-limited') return undefined
+    // Without a Retry-After only the rest of this run is skipped; the next run may ask again.
+    if (error.retryAfterMs !== undefined) {
+      this.blocked.set(provider, { until: (this.deps.now ?? Date.now)() + error.retryAfterMs, message: error.message })
+    }
+    return error.message
   }
 
   /**

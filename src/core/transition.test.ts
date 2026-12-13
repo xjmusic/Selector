@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { BANDS } from '@shared/types'
 import type { BandMove, Play, Transition } from '@shared/types'
 import { nextAnchorMasterBeat, primeDropMasterBeat, audioEndMasterBeat } from './timeline'
-import { applyMoveEdit, constrainMove, gainsAt, isValidMove, planTransition, replanTransition } from './transition'
+import { LOW_HANDOVER_BEATS, applyMoveEdit, bandGainsAt, constrainMove, fadeGain, fadeLawOf, gainsAt, isValidMove, planTransition, replanTransition } from './transition'
+import type { FadeLaw } from './transition'
 import {
   KICK_PATTERNS,
   buildRecord,
@@ -43,6 +44,9 @@ function expectSound(t: Transition, outgoing: Play, incoming: Play): void {
   expect(t.lowSwapMasterBeat).toBeLessThanOrEqual(t.endMasterBeat)
 }
 
+/** The bar line the low hand-over leads into: where the incoming bass is fully open. */
+const downbeatOf = (t: Transition): number => t.moves.low.inEnd
+
 function withRunways(id: string, mixInBeats: number, mixOutBeats: number, lowBar = KICK_PATTERNS[0]): BuiltRecord {
   const sections: SectionSpec[] = [
     { kind: 'drop', beats: 32 },
@@ -68,7 +72,77 @@ describe('gainsAt', () => {
   })
 })
 
+describe('fade laws', () => {
+  const laws: FadeLaw[] = ['linear', 'equal-power', 'smooth']
+
+  it('start at exactly 0, end at exactly 1 and never go back', () => {
+    for (const law of laws) {
+      expect(fadeGain(law, 0)).toBe(0)
+      expect(fadeGain(law, 1)).toBe(1)
+      expect(fadeGain(law, -3)).toBe(0)
+      expect(fadeGain(law, 7)).toBe(1)
+      expect(fadeGain(law, Number.NaN)).toBe(0)
+      for (let i = 1; i <= 100; i++) expect(fadeGain(law, i / 100)).toBeGreaterThan(fadeGain(law, (i - 1) / 100))
+    }
+  })
+
+  it('keep the summed power of an equal-power crossfade constant, where a linear one dips 3 dB', () => {
+    for (let i = 0; i <= 64; i++) {
+      const x = i / 64
+      expect(fadeGain('equal-power', x) ** 2 + fadeGain('equal-power', 1 - x) ** 2).toBeCloseTo(1, 12)
+    }
+    expect(10 * Math.log10(fadeGain('linear', 0.5) ** 2 * 2)).toBeCloseTo(-3.01, 2)
+  })
+
+  it('give the smooth law no corner at either end', () => {
+    const slope = (x: number): number => (fadeGain('smooth', x + 1e-4) - fadeGain('smooth', x - 1e-4)) / 2e-4
+    expect(Math.abs(slope(1e-4))).toBeLessThan(0.01)
+    expect(Math.abs(slope(1 - 1e-4))).toBeLessThan(0.01)
+    expect(fadeGain('smooth', 0.5)).toBeCloseTo(0.5, 12)
+  })
+
+  it('cross mids and highs at equal power and keep the lows click-free', () => {
+    expect(fadeLawOf('low')).toBe('smooth')
+    expect(fadeLawOf('mid')).toBe('equal-power')
+    expect(fadeLawOf('high')).toBe('equal-power')
+    const cross: BandMove = { outStart: 8, outEnd: 12, inStart: 8, inEnd: 12 }
+    for (let beat = 7; beat <= 13; beat += 0.125) {
+      const g = bandGainsAt('mid', cross, beat)
+      expect(g.out ** 2 + g.in ** 2).toBeCloseTo(1, 12)
+    }
+    // the corner points are the same whatever the law
+    for (const band of BANDS) {
+      expect(bandGainsAt(band, cross, 8)).toEqual({ out: 1, in: 0 })
+      expect(bandGainsAt(band, cross, 12)).toEqual({ out: 0, in: 1 })
+    }
+    expect(bandGainsAt('high', cross, 10).in).toBeCloseTo(Math.SQRT1_2, 12)
+    expect(gainsAt(cross, 10).in).toBe(0.5)
+  })
+})
+
 describe('planTransition', () => {
+  it('hands the lows over in the tail of the last outgoing kick, so the incoming record owns the kick on the 1', () => {
+    const { outgoing, incoming, t } = pair(buildRecord(standardSpec('a')), buildRecord(standardSpec('b')))
+    expectSound(t, outgoing, incoming)
+    const downbeat = downbeatOf(t)
+    const low = (beat: number): { out: number; in: number } => bandGainsAt('low', t.moves.low, beat)
+    // every outgoing kick up to the last beat of the bar is at full level, attack and body
+    for (let beat = t.startMasterBeat; beat <= downbeat - 1; beat++) {
+      expect(low(beat)).toEqual({ out: 1, in: 0 })
+      expect(low(beat + 0.5)).toEqual({ out: 1, in: 0 })
+    }
+    // the kick on the downbeat is the incoming record's, at full level from its first sample
+    expect(low(downbeat)).toEqual({ out: 0, in: 1 })
+    for (let beat = downbeat; beat <= t.endMasterBeat; beat++) expect(low(beat)).toEqual({ out: 0, in: 1 })
+    // in between, never both, and the gap is a quarter of a beat
+    for (let beat = downbeat - 1; beat <= downbeat; beat += 1 / 256) {
+      const g = low(beat)
+      expect(Math.min(g.out, g.in)).toBe(0)
+    }
+    expect(downbeat - t.moves.low.outStart).toBe(2 * LOW_HANDOVER_BEATS)
+    expect(2 * LOW_HANDOVER_BEATS).toBeLessThan(1)
+  })
+
   it('lays out a standard 8-bar window: lows swap, mids cross briefly, highs blend', () => {
     const { outgoing, incoming, t } = pair(buildRecord(standardSpec('a')), buildRecord(standardSpec('b')))
     expectSound(t, outgoing, incoming)
@@ -76,12 +150,14 @@ describe('planTransition', () => {
     expect(t.endMasterBeat - t.startMasterBeat).toBe(32)
     expect(t.barSimilarity).toHaveLength(8)
     // identical patterns everywhere: the phrase boundary in the middle wins
-    expect(t.lowSwapMasterBeat).toBe(t.startMasterBeat + 16)
+    expect(downbeatOf(t)).toBe(t.startMasterBeat + 16)
     const { low, mid, high } = t.moves
+    // the swap sits just ahead of that bar line: out, then in, each an eighth of a beat, done on the downbeat
+    expect(t.lowSwapMasterBeat).toBe(t.startMasterBeat + 16 - LOW_HANDOVER_BEATS)
     expect(low.outEnd).toBe(t.lowSwapMasterBeat)
     expect(low.inStart).toBe(t.lowSwapMasterBeat)
-    expect(low.outEnd - low.outStart).toBeLessThanOrEqual(2)
-    expect(low.inEnd - low.inStart).toBeLessThanOrEqual(2)
+    expect(low.outEnd - low.outStart).toBe(LOW_HANDOVER_BEATS)
+    expect(low.inEnd - low.inStart).toBe(LOW_HANDOVER_BEATS)
     expect(mid.outEnd - mid.inStart).toBeLessThanOrEqual(4)
     expect(mid.inStart).toBeLessThanOrEqual(t.lowSwapMasterBeat)
     expect(high.inStart).toBe(t.startMasterBeat)
@@ -109,7 +185,7 @@ describe('planTransition', () => {
     expect(t.barSimilarity[9]).toBeCloseTo(1, 6)
     expect(t.barSimilarity[10]).toBeCloseTo(1, 6)
     expect(t.barSimilarity[2]).toBeLessThan(0.8)
-    expect(t.lowSwapMasterBeat).toBe(t.startMasterBeat + 10 * 4)
+    expect(downbeatOf(t)).toBe(t.startMasterBeat + 10 * 4)
     // mids change hands at the phrase boundary before the swap
     expect(t.moves.mid.inStart).toBeLessThan(t.startMasterBeat + 8 * 4 + 1)
     expect(t.moves.mid.outEnd).toBeLessThanOrEqual(t.lowSwapMasterBeat)
@@ -128,7 +204,7 @@ describe('planTransition', () => {
       const { outgoing, incoming, t } = pair(withRunways('a', 32, bars * 4), withRunways('b', 128, 32))
       expectSound(t, outgoing, incoming)
       expect(t.endMasterBeat - t.startMasterBeat).toBe(bars * 4)
-      const offset = t.lowSwapMasterBeat - t.startMasterBeat
+      const offset = downbeatOf(t) - t.startMasterBeat
       expect(offset % 4).toBe(0)
       expect(offset).toBeGreaterThanOrEqual(4)
       expect(offset).toBeLessThanOrEqual((bars - 1) * 4)
@@ -169,7 +245,7 @@ describe('planTransition', () => {
     const blind = planTransition({ id: 't', outgoing, incoming })
     expectSound(blind, outgoing, incoming)
     expect(blind.barSimilarity).toEqual(new Array(8).fill(0))
-    expect(blind.lowSwapMasterBeat).toBe(blind.startMasterBeat + 16)
+    expect(downbeatOf(blind)).toBe(blind.startMasterBeat + 16)
     // the bar length the window was laid out in is part of the plan; 4 when nobody says otherwise
     expect(blind.beatsPerBar).toBe(4)
     expect(planTransition({ id: 't', outgoing, incoming, beatsPerBar: Number.NaN }).beatsPerBar).toBe(4)
@@ -177,7 +253,7 @@ describe('planTransition', () => {
     for (const beatsPerBar of [1, 2, 3, 5, 7]) {
       const t = planTransition({ id: 't', outgoing, incoming, outgoingAnalysis: out.analysis, incomingAnalysis: inc.analysis, beatsPerBar })
       expectSound(t, outgoing, incoming)
-      expect((t.lowSwapMasterBeat - t.startMasterBeat) % beatsPerBar).toBe(0)
+      expect((downbeatOf(t) - t.startMasterBeat) % beatsPerBar).toBe(0)
       expect(t.beatsPerBar).toBe(beatsPerBar)
       expect(t.barSimilarity).toHaveLength(Math.ceil((t.endMasterBeat - t.startMasterBeat) / beatsPerBar))
     }
@@ -191,7 +267,7 @@ describe('planTransition', () => {
       const { outgoing, incoming, t } = pair(out, inc)
       expectSound(t, outgoing, incoming)
       expect(t.barSimilarity).toHaveLength(Math.ceil((t.endMasterBeat - t.startMasterBeat) / 4))
-      expect((t.lowSwapMasterBeat - t.startMasterBeat) % 4).toBe(0)
+      expect((downbeatOf(t) - t.startMasterBeat) % 4).toBe(0)
       // deterministic
       expect(planTransition({ id: 't', outgoing, incoming, outgoingAnalysis: out.analysis, incomingAnalysis: inc.analysis, beatsPerBar: 4 })).toEqual(t)
     }

@@ -52,14 +52,15 @@ export function broadcast(event: AppEvent): void {
  * library changes to the renderer. `connections`, `playlists` and `acquire`
  * are registered by providers/index.ts through `ctx.handle`.
  */
-export function registerHandlers(ctx: MainContext, options: { smoke: boolean }): void {
+export function registerHandlers(ctx: MainContext, options: { smoke: boolean; smokeNoAudio: boolean }): void {
   handle('app', {
-    getInfo: () => ({
+    getInfo: async () => ({
       version: app.getVersion(),
       platform: process.platform,
       smoke: options.smoke,
-      // Read per call: a keyring can become available (or go away) while the app runs.
-      secretsEncrypted: !ctx.secrets.plaintextFallback,
+      smokeNoAudio: options.smoke && options.smokeNoAudio,
+      // Asked per call: a keyring can become available (or go away) while the app runs.
+      secretsEncrypted: await ctx.secrets.encryptionAvailable(),
     }),
     openExternal: async (url) => {
       // http(s) only: openExternal on file:, smb: or custom schemes can launch arbitrary programs.

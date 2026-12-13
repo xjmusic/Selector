@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -8,11 +8,13 @@ import {
   type Preparation,
   type RecordAnalysis,
   type RemoteTrack,
+  type SelectorRecord,
   type WaveformData,
 } from '@shared/types'
 import { playabilityOf, recordStatus } from '@core/structure'
 import { analysisKeyFor, gridKey } from '@shared/grid'
 import { LibraryStore } from './LibraryStore'
+import { downloadsDirOf, listKeptDownloads, rememberKeptDownload, sidecarPathOf } from './keptDownloads'
 import { MAX_IMPORT_BUFFER_BYTES, sanitiseBufferImport } from './sanitise'
 
 let root: string
@@ -218,6 +220,174 @@ describe('LibraryStore: playlists', () => {
     expect(kept.sources[0].playlistIds).toEqual([])
     expect(existsSync(store.audioPathOf(kept.id)!)).toBe(true)
     expect(store.getPlaylist(b.id)?.recordIds).toEqual([inBoth.id])
+  })
+})
+
+describe('LibraryStore: libraries written by pre-release builds', () => {
+  /** A library as an older build left it: analysis keys without the "v", and no musical key on the records. */
+  async function legacyLibrary() {
+    const { store, record, playlist } = await storeWithRecord()
+    const [second] = await store.importFiles(playlist.id, [audioFile('second.wav')])
+    const [bare] = await store.importFiles(playlist.id, [audioFile('bare.wav')])
+    await store.savePrep(record.id, validPrep())
+    await store.saveAnalysis(record.id, analysisFor(record.id, gridKey(validPrep().grid!)))
+    await store.saveAnalysis(second!.id, analysisFor(second!.id, 'grid-B'))
+    await store.flush()
+    const prep = store.getRecord(record.id)!.prep
+    const file = JSON.parse(readFileSync(join(libraryDir, 'library.json'), 'utf8')) as { records: SelectorRecord[] }
+    for (const stored of file.records) {
+      if (stored.analysisKey) stored.analysisKey = stored.analysisKey.replace(/^v/, '')
+      delete stored.key
+    }
+    writeFileSync(join(libraryDir, 'library.json'), JSON.stringify(file))
+    return { recordId: record.id, secondId: second!.id, bareId: bare!.id, prep, legacyText: JSON.stringify(file) }
+  }
+
+  it('rewrites legacy analysis keys and fills the musical key in from analysis.json, once', async () => {
+    const { recordId, secondId, bareId, prep, legacyText } = await legacyLibrary()
+    const store = await LibraryStore.open(libraryDir)
+    expect(store.recovery).toBe('none')
+    const migrated = store.getRecord(recordId)!
+    expect(migrated.analysisKey).toBe(analysisKeyFor(validPrep().grid!))
+    expect(migrated.key).toEqual({ tonic: 9, mode: 'minor', camelot: '8A' })
+    expect(store.getRecord(secondId)?.analysisKey).toBe(`v${ANALYSIS_VERSION}:grid-B`)
+    expect(store.getRecord(secondId)?.key?.camelot).toBe('8A')
+    // A record that was never analysed has nothing to migrate.
+    expect(store.getRecord(bareId)?.analysisKey).toBeUndefined()
+    expect(store.getRecord(bareId)?.key).toBeUndefined()
+    // Everything else is untouched: the preparation, the audio, the playlists.
+    expect(migrated.prep).toEqual(prep)
+    expect(migrated.prep.confirmed).toBe(true)
+    expect(recordStatus(migrated)).toBe('prepared')
+
+    // It is on disk, and the library as it was is the backup.
+    const onDisk = readFileSync(join(libraryDir, 'library.json'), 'utf8')
+    expect(onDisk).toContain(`"${analysisKeyFor(validPrep().grid!)}"`)
+    expect(readFileSync(join(libraryDir, 'library.json.bak'), 'utf8')).toBe(legacyText)
+
+    // The next open has nothing to do: the file is not written again.
+    const stamp = statSync(join(libraryDir, 'library.json')).mtimeMs
+    const again = await LibraryStore.open(libraryDir)
+    expect(again.getRecord(recordId)).toEqual(migrated)
+    expect(readFileSync(join(libraryDir, 'library.json'), 'utf8')).toBe(onDisk)
+    expect(statSync(join(libraryDir, 'library.json')).mtimeMs).toBe(stamp)
+  })
+
+  it('leaves the key open when the analysis cannot be read, and still fixes the analysis key', async () => {
+    const { recordId, secondId } = await legacyLibrary()
+    writeFileSync(join(libraryDir, 'records', recordId, 'analysis.json'), '{broken')
+    rmSync(join(libraryDir, 'records', secondId, 'analysis.json'))
+    const store = await LibraryStore.open(libraryDir)
+    expect(store.getRecord(recordId)?.analysisKey).toBe(analysisKeyFor(validPrep().grid!))
+    expect(store.getRecord(recordId)?.key).toBeUndefined()
+    expect(store.getRecord(secondId)?.key).toBeUndefined()
+    // A fresh analysis fills it in, as for any record.
+    const analysed = await store.saveAnalysis(recordId, analysisFor(recordId, gridKey(validPrep().grid!)))
+    expect(analysed.key?.camelot).toBe('8A')
+  })
+
+  it('does not touch a library that is already current', async () => {
+    const { store, record } = await storeWithRecord()
+    await store.saveAnalysis(record.id, analysisFor(record.id, gridKey(validPrep().grid!)))
+    await store.flush()
+    const before = readFileSync(join(libraryDir, 'library.json'), 'utf8')
+    const stamp = statSync(join(libraryDir, 'library.json')).mtimeMs
+    const reopened = await LibraryStore.open(libraryDir)
+    expect(reopened.getRecord(record.id)).toEqual(store.getRecord(record.id))
+    expect(readFileSync(join(libraryDir, 'library.json'), 'utf8')).toBe(before)
+    expect(statSync(join(libraryDir, 'library.json')).mtimeMs).toBe(stamp)
+  })
+
+  it('migrates a library that is adopted by moving to its folder', async () => {
+    const { recordId } = await legacyLibrary()
+    const elsewhere = join(root, 'elsewhere')
+    const other = await LibraryStore.open(elsewhere)
+    await other.moveTo(libraryDir)
+    expect(other.getRecord(recordId)?.analysisKey).toBe(analysisKeyFor(validPrep().grid!))
+    expect(other.getRecord(recordId)?.key?.camelot).toBe('8A')
+  })
+})
+
+describe('LibraryStore: playlist membership by hand', () => {
+  async function crate() {
+    const store = await LibraryStore.open(libraryDir)
+    const first = await store.createLocalPlaylist('First')
+    const second = await store.createLocalPlaylist('Second')
+    const [a, b, c] = await store.importFiles(first.id, [audioFile('a.wav'), audioFile('b.wav'), audioFile('c.wav')])
+    return { store, first, second, a: a!, b: b!, c: c! }
+  }
+
+  it('addToPlaylist puts existing records into a second local playlist without copying anything', async () => {
+    const { store, first, second, a, b, c } = await crate()
+    const events: number[] = []
+    store.on('changed', (snapshot) => events.push(snapshot.playlists.find((p) => p.id === second.id)!.recordIds.length))
+
+    const result = await store.addToPlaylist(second.id, [c.id, a.id])
+    expect(result.recordIds).toEqual([c.id, a.id])
+    expect(events).toEqual([2])
+    // The same records, not duplicates: one folder each, both playlists refer to it.
+    expect(store.snapshot().records).toHaveLength(3)
+    expect(store.getPlaylist(first.id)?.recordIds).toEqual([a.id, b.id, c.id])
+    expect(store.getRecord(a.id)?.sources[0].playlistIds).toEqual([first.id, second.id])
+    expect(store.getRecord(b.id)?.sources[0].playlistIds).toEqual([first.id])
+
+    // Adding again changes nothing but appends what is new, in the order given.
+    expect((await store.addToPlaylist(second.id, [a.id, b.id, b.id])).recordIds).toEqual([c.id, a.id, b.id])
+    // And it survives a reopen.
+    await store.flush()
+    const reopened = await LibraryStore.open(libraryDir)
+    expect(reopened.getPlaylist(second.id)?.recordIds).toEqual([c.id, a.id, b.id])
+  })
+
+  it('a synced (wanted) record can sit in a local playlist too', async () => {
+    const { store, second } = await crate()
+    const remote = await store.upsertRemotePlaylist({ provider: 'spotify', remoteId: 'R', name: 'R' })
+    await store.mergePlaylistTracks(remote.id, [track('t1', 'Wanted One', ['X'])])
+    const wanted = store.snapshot().records.find((r) => r.title === 'Wanted One')!
+    await store.addToPlaylist(second.id, [wanted.id])
+    expect(store.getPlaylist(second.id)?.recordIds).toEqual([wanted.id])
+    // Its sources still say what it is: a Spotify track.
+    expect(store.getRecord(wanted.id)?.sources.map((s) => s.provider)).toEqual(['spotify'])
+    // The local playlist keeps it alive when the remote one drops it…
+    await store.mergePlaylistTracks(remote.id, [])
+    expect(store.hasRecord(wanted.id)).toBe(true)
+    // …and taking it out of the last playlist it is in removes it, as it has no audio (the orphan rule).
+    await store.removeFromPlaylist(second.id, [wanted.id])
+    expect(store.hasRecord(wanted.id)).toBe(false)
+  })
+
+  it('removeFromPlaylist takes records out and keeps those with audio in the library', async () => {
+    const { store, first, second, a, b, c } = await crate()
+    await store.addToPlaylist(second.id, [a.id, b.id])
+    const result = await store.removeFromPlaylist(first.id, [a.id, c.id, 'not-in-it'])
+    expect(result.recordIds).toEqual([b.id])
+    expect(store.getPlaylist(second.id)?.recordIds).toEqual([a.id, b.id])
+    expect(store.getRecord(a.id)?.sources[0].playlistIds).toEqual([second.id])
+    // In no playlist any more, but it has audio: still in the library, file and all.
+    expect(store.getRecord(c.id)?.sources[0].playlistIds).toEqual([])
+    expect(existsSync(store.audioPathOf(c.id)!)).toBe(true)
+    // It can be put back.
+    expect((await store.addToPlaylist(first.id, [c.id])).recordIds).toEqual([b.id, c.id])
+    expect(store.getRecord(c.id)?.sources[0].playlistIds).toEqual([first.id])
+  })
+
+  it('refuses synced playlists and unknown ids, changing nothing', async () => {
+    const { store, first, a } = await crate()
+    const remote = await store.upsertRemotePlaylist({ provider: 'spotify', remoteId: 'R', name: 'R' })
+    const before = readLibraryJson()
+    let emitted = 0
+    store.on('changed', () => emitted++)
+    await expect(store.addToPlaylist(remote.id, [a.id])).rejects.toThrow(/local playlist/)
+    await expect(store.removeFromPlaylist(remote.id, [a.id])).rejects.toThrow(/local playlist/)
+    await expect(store.addToPlaylist('nope', [a.id])).rejects.toThrow(/Playlist not found/)
+    await expect(store.removeFromPlaylist('nope', [a.id])).rejects.toThrow(/Playlist not found/)
+    // One unknown record refuses the whole call, including the records before it.
+    const second = store.snapshot().playlists.find((p) => p.name === 'Second')!
+    await expect(store.addToPlaylist(second.id, [a.id, 'ghost'])).rejects.toThrow(/Record not found/)
+    expect(store.getPlaylist(second.id)?.recordIds).toEqual([])
+    expect(store.getPlaylist(first.id)?.recordIds).toHaveLength(3)
+    expect(readLibraryJson()).toEqual(before)
+    expect(emitted).toBe(0)
   })
 })
 
@@ -734,6 +904,65 @@ describe('LibraryStore: analysis and waveform', () => {
   })
 })
 
+describe('LibraryStore: results computed from audio that has since been replaced', () => {
+  const band = new Uint8Array(10)
+  const waveform = { pointsPerSecond: 50, durationSec: 0.2, low: band, mid: band, high: band }
+
+  it('refuses the analysis, waveform and audio facts of the old file, and takes those of the current one', async () => {
+    const { store, record } = await storeWithRecord('Artist - Song.mp3')
+    // An analysis of the first file is under way when the human attaches another file to the record.
+    const analysedAudio = record.audio!.importedAt
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    const replaced = await store.attachAudio(record.id, audioFile('Artist - Song (the right file).wav', 128))
+    expect(replaced.audio!.importedAt).not.toBe(analysedAudio)
+
+    await expect(store.setAudioInfo(record.id, { durationSec: 300, sampleRate: 44100, channels: 2 }, analysedAudio)).rejects.toThrow(/replaced in the meantime/)
+    await expect(store.saveWaveform(record.id, waveform, analysedAudio)).rejects.toThrow(/replaced in the meantime/)
+    await expect(store.saveAnalysis(record.id, analysisFor(record.id), analysedAudio)).rejects.toThrow(/replaced in the meantime/)
+
+    // Nothing of the old file stuck: the record still asks to be analysed, and no cache file was written.
+    const after = store.getRecord(record.id)!
+    expect(after.analysisKey).toBeUndefined()
+    expect(after.key).toBeUndefined()
+    expect(after.audio).toEqual(replaced.audio)
+    expect(await store.getAnalysis(record.id)).toBeNull()
+    expect(await store.getWaveform(record.id)).toBeNull()
+
+    const current = replaced.audio!.importedAt
+    await store.setAudioInfo(record.id, { durationSec: 4, sampleRate: 44100, channels: 2 }, current)
+    await store.saveWaveform(record.id, waveform, current)
+    const saved = await store.saveAnalysis(record.id, analysisFor(record.id), current)
+    expect(saved.analysisKey).toBe(`v${ANALYSIS_VERSION}:126:0.1`)
+    expect(saved.audio?.durationSec).toBe(4)
+    expect(await store.getWaveform(record.id)).not.toBeNull()
+  })
+
+  it('whichever way a replace and a late save interleave, the old analysis never stays on the new audio', async () => {
+    for (const saveFirst of [true, false]) {
+      const { store, record } = await storeWithRecord(`Artist - Song ${saveFirst}.mp3`)
+      const analysedAudio = record.audio!.importedAt
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      const attach = store.attachAudio(record.id, audioFile(`Other ${saveFirst}.wav`))
+      // The attach stages its file before it queues; a save called now runs first, one called later runs second.
+      if (!saveFirst) await attach
+      const save = store.saveAnalysis(record.id, analysisFor(record.id), analysedAudio).then(
+        () => 'saved',
+        () => 'refused',
+      )
+      await attach
+      expect(await save).toBe(saveFirst ? 'saved' : 'refused')
+      expect(store.getRecord(record.id)?.analysisKey).toBeUndefined()
+      expect(await store.getAnalysis(record.id)).toBeNull()
+    }
+  })
+
+  it('rejects a malformed audio identity', async () => {
+    const { store, record } = await storeWithRecord()
+    await expect(store.saveAnalysis(record.id, analysisFor(record.id), 42)).rejects.toThrow(/audioImportedAt/)
+    await expect(store.saveWaveform(record.id, waveform, { importedAt: 'x' })).rejects.toThrow(/audioImportedAt/)
+  })
+})
+
 describe('LibraryStore: synced playlists (README 7a/7b)', () => {
   it('upsertRemotePlaylist creates once and then updates', async () => {
     const store = await LibraryStore.open(libraryDir)
@@ -997,6 +1226,81 @@ describe('LibraryStore: durability', () => {
   })
 })
 
+describe('LibraryStore: leftovers of an interrupted run', () => {
+  const ORPHAN = '0b0e7c0a-3f4e-4c57-9d0e-0a1b2c3d4e5f'
+
+  it('removes the folders of an import that never reached library.json, and stray temp files', async () => {
+    const { store, record } = await storeWithRecord()
+    await store.flush()
+    const records = join(libraryDir, 'records')
+    // What a kill during importFiles leaves: copied audio in a folder no record refers to.
+    mkdirSync(join(records, ORPHAN))
+    writeFileSync(join(records, ORPHAN, 'Half - Imported.wav'), Buffer.alloc(256, 1))
+    // What a kill during a write, or between staging and installing audio, leaves.
+    writeFileSync(join(libraryDir, 'library.json.tmp-4242-7'), '{"half":')
+    writeFileSync(join(records, record.id, '.incoming-11111111-2222-3333-4444-555555555555'), Buffer.alloc(16))
+    writeFileSync(join(records, record.id, 'analysis.json.tmp-4242-9'), '{')
+
+    const reopened = await LibraryStore.open(libraryDir)
+
+    expect(reopened.swept).toEqual({ orphanFolders: 1, tempFiles: 3 })
+    expect(existsSync(join(records, ORPHAN))).toBe(false)
+    expect(readdirSync(libraryDir).sort()).toEqual(['library.json', 'library.json.bak', 'records'])
+    expect(readdirSync(join(records, record.id))).toEqual([record.audio!.fileName])
+    expect(existsSync(reopened.audioPathOf(record.id)!)).toBe(true)
+    // A clean library has nothing to sweep.
+    expect((await LibraryStore.open(libraryDir)).swept).toEqual({ orphanFolders: 0, tempFiles: 0 })
+  })
+
+  it('leaves alone what is not recognisably an abandoned import', async () => {
+    const { store } = await storeWithRecord()
+    await store.flush()
+    const records = join(libraryDir, 'records')
+    // Not named like an id this store generates: someone else put it there.
+    mkdirSync(join(records, 'my-own-folder'))
+    writeFileSync(join(records, 'my-own-folder', 'song.mp3'), 'x')
+    // Analysed once, so it belonged to a real record (e.g. library.json was restored from an older copy).
+    mkdirSync(join(records, ORPHAN))
+    writeFileSync(join(records, ORPHAN, 'song.mp3'), 'x')
+    writeFileSync(join(records, ORPHAN, 'analysis.json'), '{}')
+    writeFileSync(join(records, 'loose-file.txt'), 'x')
+
+    const reopened = await LibraryStore.open(libraryDir)
+    expect(reopened.swept).toEqual({ orphanFolders: 0, tempFiles: 0 })
+    expect(existsSync(join(records, 'my-own-folder', 'song.mp3'))).toBe(true)
+    expect(existsSync(join(records, ORPHAN, 'song.mp3'))).toBe(true)
+    expect(existsSync(join(records, 'loose-file.txt'))).toBe(true)
+  })
+
+  it('sweeps nothing when library.json was not read as it is: the audio may be all that is left', async () => {
+    const { store, record } = await storeWithRecord()
+    await store.flush()
+    const audio = store.audioPathOf(record.id)!
+
+    // library.json lost, recovered from the backup (which predates the import of this record).
+    rmSync(join(libraryDir, 'library.json'))
+    const fromBackup = await LibraryStore.open(libraryDir)
+    expect(fromBackup.recovery).toBe('backup')
+    expect(fromBackup.hasRecord(record.id)).toBe(false)
+    expect(existsSync(audio)).toBe(true)
+
+    // No index at all: a new one is started and the records folder is left as found.
+    rmSync(join(libraryDir, 'library.json'))
+    rmSync(join(libraryDir, 'library.json.bak'), { force: true })
+    const fresh = await LibraryStore.open(libraryDir)
+    expect(fresh.snapshot().records).toEqual([])
+    expect(fresh.swept).toEqual({ orphanFolders: 0, tempFiles: 0 })
+    expect(existsSync(audio)).toBe(true)
+
+    // Both unreadable: reset, and again nothing is deleted.
+    writeFileSync(join(libraryDir, 'library.json'), '{{{')
+    rmSync(join(libraryDir, 'library.json.bak'), { force: true })
+    const reset = await LibraryStore.open(libraryDir)
+    expect(reset.recovery).toBe('reset')
+    expect(existsSync(audio)).toBe(true)
+  })
+})
+
 describe('LibraryStore: moveTo', () => {
   it('moves the library into a folder without one, then removes the old copy', async () => {
     const { store, record } = await storeWithRecord()
@@ -1089,5 +1393,116 @@ describe('LibraryStore: moveTo', () => {
     const result = await store.moveTo(libraryDir)
     expect(result).toEqual({ snapshot: store.snapshot(), adopted: false })
     expect(events).toBe(0)
+  })
+
+  it('takes the kept downloads along, each with its note, without overwriting what the target already has', async () => {
+    const { store, record } = await storeWithRecord()
+    const downloads = downloadsDirOf(libraryDir)
+    mkdirSync(join(downloads, 'extracted'), { recursive: true })
+    writeFileSync(join(downloads, 'bought.wav'), Buffer.alloc(100, 3))
+    await rememberKeptDownload(join(downloads, 'bought.wav'), record.id, 'attach me')
+    writeFileSync(join(downloads, 'order.zip'), Buffer.alloc(50, 4))
+    await rememberKeptDownload(join(downloads, 'order.zip'), record.id)
+    writeFileSync(join(downloads, 'loose.txt'), 'no note')
+    writeFileSync(join(downloads, 'extracted', 'inner.wav'), Buffer.alloc(10, 5))
+    expect(await listKeptDownloads(store.libraryDir)).toHaveLength(2)
+
+    // The target is not a library yet but already has a downloads folder with a file of the same name.
+    const target = join(root, 'moved')
+    mkdirSync(join(target, 'downloads'), { recursive: true })
+    writeFileSync(join(target, 'downloads', 'bought.wav'), 'theirs')
+
+    await store.moveTo(target)
+
+    const kept = await listKeptDownloads(store.libraryDir)
+    expect(kept.map((k) => [k.recordId, k.filePath, k.message])).toEqual([
+      [record.id, join(target, 'downloads', 'bought (2).wav'), 'attach me'],
+      [record.id, join(target, 'downloads', 'order.zip'), undefined],
+    ])
+    expect(readFileSync(join(target, 'downloads', 'bought.wav'), 'utf8')).toBe('theirs')
+    expect(readFileSync(join(target, 'downloads', 'bought (2).wav'))).toEqual(Buffer.alloc(100, 3))
+    expect(existsSync(sidecarPathOf(join(target, 'downloads', 'bought.wav')))).toBe(false)
+    expect(readFileSync(join(target, 'downloads', 'loose.txt'), 'utf8')).toBe('no note')
+    expect(readFileSync(join(target, 'downloads', 'extracted', 'inner.wav'))).toEqual(Buffer.alloc(10, 5))
+    // Nothing is left behind in the old place.
+    expect(existsSync(libraryDir)).toBe(false)
+  })
+
+  it('has the caller record the new location after the copy is complete and before the old library is touched', async () => {
+    const { store, record } = await storeWithRecord()
+    writeFileSync(join(libraryDir, 'records', record.id, 'analysis.json'), '{}')
+    mkdirSync(downloadsDirOf(libraryDir))
+    writeFileSync(join(downloadsDirOf(libraryDir), 'bought.wav'), 'x')
+    const oldAudio = store.audioPathOf(record.id)!
+    const target = join(root, 'committed')
+    const seen: Record<string, unknown> = {}
+
+    await store.moveTo(target, async (dir) => {
+      seen.dir = dir
+      // The new folder already opens as the complete library...
+      seen.targetRecords = readLibraryJson(target).records.length
+      seen.targetAudio = existsSync(join(target, 'records', record.id, record.audio!.fileName))
+      seen.targetDownload = existsSync(join(target, 'downloads', 'bought.wav'))
+      // ...and the old one is still whole and still the one in use: a crash here loses nothing either way.
+      seen.sourceIndex = existsSync(join(libraryDir, 'library.json'))
+      seen.sourceAudio = existsSync(oldAudio)
+      seen.storeDir = store.libraryDir
+    })
+
+    expect(seen).toEqual({ dir: target, targetRecords: 1, targetAudio: true, targetDownload: true, sourceIndex: true, sourceAudio: true, storeDir: libraryDir })
+    expect(store.libraryDir).toBe(target)
+    expect(existsSync(libraryDir)).toBe(false)
+  })
+
+  it('undoes the move when the new location cannot be recorded', async () => {
+    const { store, record } = await storeWithRecord()
+    mkdirSync(downloadsDirOf(libraryDir))
+    writeFileSync(join(downloadsDirOf(libraryDir), 'bought.wav'), 'x')
+    const before = store.snapshot()
+    const target = join(root, 'uncommitted')
+    mkdirSync(join(target, 'downloads'), { recursive: true })
+    writeFileSync(join(target, 'downloads', 'theirs.txt'), 'theirs')
+    let events = 0
+    store.on('changed', () => events++)
+
+    await expect(
+      store.moveTo(target, async () => {
+        throw new Error('settings.json is read-only')
+      }),
+    ).rejects.toThrow(/could not be moved \(nothing was changed\): settings\.json is read-only/)
+
+    expect(store.libraryDir).toBe(libraryDir)
+    expect(store.snapshot()).toEqual(before)
+    expect(events).toBe(0)
+    expect(existsSync(store.audioPathOf(record.id)!)).toBe(true)
+    expect(existsSync(join(downloadsDirOf(libraryDir), 'bought.wav'))).toBe(true)
+    // The half-made copy is gone again; what the target held before is untouched.
+    expect(readdirSync(target)).toEqual(['downloads'])
+    expect(readdirSync(join(target, 'downloads'))).toEqual(['theirs.txt'])
+  })
+
+  it('stays with the current library when adopting another one cannot be recorded, and moves no downloads when adopting', async () => {
+    const otherDir = join(root, 'other')
+    const other = await LibraryStore.open(otherDir)
+    await other.createLocalPlaylist('Theirs')
+    const { store } = await storeWithRecord()
+    mkdirSync(downloadsDirOf(libraryDir))
+    writeFileSync(join(downloadsDirOf(libraryDir), 'bought.wav'), 'x')
+
+    await expect(
+      store.moveTo(otherDir, async () => {
+        throw new Error('disk full')
+      }),
+    ).rejects.toThrow(/disk full/)
+    expect(store.libraryDir).toBe(libraryDir)
+    expect(store.snapshot().playlists.map((p) => p.name)).toEqual(['Crate'])
+
+    const committed: string[] = []
+    const result = await store.moveTo(otherDir, async (dir) => void committed.push(dir))
+    expect(result.adopted).toBe(true)
+    expect(committed).toEqual([otherDir])
+    // Adopting leaves the old library, downloads included, exactly where it was.
+    expect(existsSync(join(downloadsDirOf(libraryDir), 'bought.wav'))).toBe(true)
+    expect(existsSync(downloadsDirOf(otherDir))).toBe(false)
   })
 })

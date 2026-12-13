@@ -17,6 +17,14 @@ const CONNECTION_PROVIDERS = [...SYNC_PROVIDERS, 'beatport'] as const
 /** Long enough for the window to appear and settle before the network is touched. */
 const STARTUP_SYNC_DELAY_MS = 5000
 
+/** What index.ts needs of the providers once they run: control over the windows they own. */
+export interface ProviderWindows {
+  /** Closes every window a provider opened (the Beatport shop and its payment popups). */
+  closeWindows(): void
+  /** Resolves once file work the providers have in hand (placing a finished download) is done. */
+  settled(): Promise<void>
+}
+
 /** Callers pass error messages only, never error objects: those can carry request details. */
 const log = (message: string): void => console.warn(`[providers] ${message}`)
 
@@ -25,7 +33,7 @@ const log = (message: string): void => console.warn(`[providers] ${message}`)
  * (README 4–7). Called once from index.ts after the stores are open and the
  * `app`/`library`/`settings` handlers are registered, before the window exists.
  */
-export function registerProviders(ctx: MainContext): void {
+export function registerProviders(ctx: MainContext): ProviderWindows {
   // Chromium's network stack: honours the system proxy and certificate store, unlike Node's fetch.
   const fetch: FetchLike = (url, init) => net.fetch(url, init)
   const authorize: Authorize = (request) =>
@@ -108,4 +116,5 @@ export function registerProviders(ctx: MainContext): void {
   })
 
   sync.scheduleStartupSync(STARTUP_SYNC_DELAY_MS)
+  return { closeWindows: () => beatport.closeWindows(), settled: () => beatport.settled() }
 }

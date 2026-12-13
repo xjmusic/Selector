@@ -95,7 +95,6 @@ function Preparing() {
 /** Shown while nothing plays: choose the playlist and the tempo, see what is playable and why the rest is not, start. */
 export function Preflight() {
   const status = useSession((s) => s.status)
-  const stoppedBeat = useSession((state) => state.beat)
   const lastError = useSession((s) => s.lastError)
   const lastSession = useSession((s) => s.session)
   const library = useLibrary((s) => s.library)
@@ -161,14 +160,14 @@ export function Preflight() {
     )
   }
 
-  // The planner stamps "Session stopped." with the beat of the entry before it; the store's beat is where the clock really was.
-  const lastBeat = Math.max(stoppedBeat, lastSession.log.length > 0 ? lastSession.log[lastSession.log.length - 1].masterBeat : 0)
+  // The last entry is "Session stopped.", stamped by the planner with the playhead at that moment.
+  const lastBeat = lastSession.log.length > 0 ? lastSession.log[lastSession.log.length - 1].masterBeat : 0
   return (
     <div className="screen pf-pre" data-testid="perform-screen" data-state={status}>
       <header className="screen-header">
         <div className="grow">
           <h1>Perform</h1>
-          <p className="muted">Choose a playlist and a tempo. Selector picks, stretches, aligns and blends the records; you play on top of it.</p>
+          <p className="muted">Choose a playlist and a tempo. XJ Selector picks, stretches, aligns and blends the records; you play on top of it.</p>
         </div>
       </header>
       <div className="pf-pre-body">
@@ -194,7 +193,7 @@ export function Preflight() {
           {!anyPlayable && (
             <div className="pf-pre-demo">
               <p className="pf-note">
-                Nothing in the library can be played yet: a record needs audio, a beat grid, labelled Drops and Breaks, a Prime Drop and your confirmation. To hear Selector right away, add six synthesized, fully prepared demo records.
+                Nothing in the library can be played yet: a record needs audio, a beat grid, labelled Drops and Breaks, a Prime Drop and your confirmation. To hear XJ Selector right away, add six synthesized, fully prepared demo records.
               </p>
             </div>
           )}

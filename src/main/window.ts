@@ -42,16 +42,18 @@ export function createMainWindow(options: { show: boolean }): BrowserWindow {
     minWidth: 1100,
     minHeight: 700,
     show: false,
-    backgroundColor: '#0b0d12',
-    title: 'Selector',
+    // --surface-0 of the renderer's tokens.css, so the window does not flash another colour before the page paints.
+    backgroundColor: '#202020',
+    title: 'XJ Selector',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
       nodeIntegrationInWorker: false,
       webSecurity: true,
-      // The vite-built preload may be split into chunks it require()s, which a sandboxed preload cannot do.
-      sandbox: false,
+      // The renderer decodes audio files from anywhere, so it gets the OS sandbox. A sandboxed preload can require
+      // nothing but 'electron': electron.vite.config.ts keeps the preload build to one file for that reason.
+      sandbox: true,
       // A DJ app must keep its clock and audio scheduling running while another window has focus.
       backgroundThrottling: false,
     },

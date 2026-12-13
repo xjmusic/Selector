@@ -1,11 +1,10 @@
 /**
- * Pure helpers of the session controller: what the engine should be told when
- * a record was not ready for its transition, how far away the lock is, and
- * how to explain a playlist that cannot be played. No engine, no stores.
+ * Pure helpers of the session controller: when a record counts as not ready
+ * for its transition, how far away the lock is, and how to explain a playlist
+ * that cannot be played. No engine, no stores.
  */
 import { recordStatus } from '@core/structure'
-import { BANDS } from '@shared/types'
-import type { BandMove, Play, Playlist, RecordAnalysis, RecordId, SelectorRecord, Transition } from '@shared/types'
+import type { Play, Playlist, RecordAnalysis, RecordId, SelectorRecord, Transition } from '@shared/types'
 
 /**
  * How close to its transition an unscheduled deck may get before the
@@ -13,73 +12,15 @@ import type { BandMove, Play, Playlist, RecordAnalysis, RecordId, SelectorRecord
  * kept at full level instead of being faded into nothing.
  */
 export const HOLD_MARGIN_BEATS = 0.5
-/** Room between "the late deck is on" and the first move of its transition, so the automation is in place before it is heard. */
-export const JOIN_LEAD_BEATS = 0.125
-/** A late record still gets at least this long a blend when the outgoing audio allows it. */
-export const MIN_LATE_WINDOW_BEATS = 4
-/** Fade-in of a late record that has nothing left to blend with. */
-export const LATE_FADE_IN_BEATS = 1
-
 /**
- * The transition as it can still be played when the incoming deck only came on
- * at `joinBeat`, after the planned start. The planned choreography is kept and
- * compressed into what is left of the window (order of the moves, and with it
- * "never two basses at once", survives a monotone remap). If almost nothing is
- * left the window is extended into the outgoing record's remaining audio; if
- * the outgoing record is already over, the incoming one simply fades in.
- *
- * `startMasterBeat` stays the planned one (it is the incoming anchor, README
- * 9f, and bars are counted from it); `endMasterBeat` is where the moves now end.
+ * Room between "the late deck is on" and the first move of its re-timed
+ * transition, so the automation has reached the audio thread before that move.
+ * The deck itself comes on with its bands shut (the engine's `holdDeckSilent`),
+ * so nothing of it is heard in between.
  */
-export function delayTransition(transition: Transition, joinBeat: number, outgoingAudioEndMasterBeat: number): Transition {
-  const { startMasterBeat: start, endMasterBeat: end } = transition
-  if (!(joinBeat > start)) return transition
-
-  if (joinBeat >= outgoingAudioEndMasterBeat) {
-    const fadeEnd = joinBeat + LATE_FADE_IN_BEATS
-    const moves = mapMoves(transition, () => ({ outStart: joinBeat, outEnd: joinBeat, inStart: joinBeat, inEnd: fadeEnd }))
-    return {
-      ...transition,
-      moves,
-      endMasterBeat: fadeEnd,
-      lowSwapMasterBeat: joinBeat,
-      rationale: [
-        ...transition.rationale,
-        `Delayed: the incoming record was only ready on master beat ${joinBeat.toFixed(1)}, after the outgoing audio had ended, so it fades in on its own over ${LATE_FADE_IN_BEATS} beat.`,
-      ],
-    }
-  }
-
-  const newEnd = Math.min(outgoingAudioEndMasterBeat, Math.max(end, joinBeat + MIN_LATE_WINDOW_BEATS))
-  const span = end - start
-  const scale = span > 0 ? (newEnd - joinBeat) / span : 0
-  const map = (beat: number): number => joinBeat + (Math.min(end, Math.max(start, beat)) - start) * scale
-  const moves = mapMoves(transition, (move) => ({
-    outStart: map(move.outStart),
-    outEnd: map(move.outEnd),
-    inStart: map(move.inStart),
-    inEnd: map(move.inEnd),
-  }))
-  return {
-    ...transition,
-    moves,
-    endMasterBeat: newEnd,
-    lowSwapMasterBeat: map(transition.lowSwapMasterBeat),
-    rationale: [
-      ...transition.rationale,
-      `Delayed: the incoming record was only ready on master beat ${joinBeat.toFixed(1)} (${(joinBeat - start).toFixed(1)} beats late), so the planned moves were compressed into the ${(newEnd - joinBeat).toFixed(1)} beats up to master beat ${newEnd.toFixed(1)}.`,
-    ],
-  }
-}
-
-function mapMoves(transition: Transition, remap: (move: BandMove) => BandMove): Transition['moves'] {
-  const moves = { ...transition.moves }
-  for (const band of BANDS) {
-    const source = transition.moves[band]
-    moves[band] = { ...remap(source), ...(source.edited ? { edited: true } : {}) }
-  }
-  return moves
-}
+export const JOIN_LEAD_BEATS = 0.125
+// The re-timing of a transition for a late deck is part of the plan and lives in core; re-exported for this module's users.
+export { LATE_FADE_IN_BEATS, MIN_LATE_WINDOW_BEATS, delayTransition } from '@core/transition'
 
 export interface LockInfo {
   playId: string

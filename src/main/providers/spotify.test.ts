@@ -203,7 +203,12 @@ describe('SpotifyClient', () => {
 
   it('does not sit through a very long Retry-After', async () => {
     const h = harness(() => jsonResponse(429, undefined, { 'retry-after': '3600' }))
-    await expect(h.client.listPlaylists()).rejects.toThrow(/3600 seconds/)
+    await expect(h.client.listPlaylists()).rejects.toMatchObject({
+      kind: 'rate-limited',
+      retryAfterMs: 3_600_000,
+      message: 'Spotify is rate-limiting XJ Selector. Try again in about 60 minutes.',
+    })
+    expect(h.calls).toHaveLength(1)
     expect(h.sleeps).toEqual([])
   })
 
@@ -234,11 +239,11 @@ describe('SpotifyClient', () => {
     expect(down.calls).toHaveLength(4)
   })
 
-  it('maps 403 to development-mode advice and 404 to not-found, without retrying', async () => {
+  it('maps 403 to Premium / Personal-tier advice and 404 to not-found, without retrying', async () => {
     const forbidden = harness(() => jsonResponse(403, { error: { status: 403, message: 'Forbidden' } }))
     const error = await forbidden.client.listTracks('p').catch((e: unknown) => e)
     expect(error).toBeInstanceOf(ProviderError)
-    expect(error).toMatchObject({ kind: 'forbidden', status: 403, message: expect.stringContaining('development mode') })
+    expect(error).toMatchObject({ kind: 'forbidden', status: 403, message: expect.stringMatching(/Premium subscription[\s\S]*Personal tier[\s\S]*User Management/) })
     expect(forbidden.calls).toHaveLength(1)
 
     const missing = harness(() => jsonResponse(404, { error: { status: 404, message: 'Resource not found' } }))
@@ -250,5 +255,52 @@ describe('SpotifyClient', () => {
     const error = (await h.client.listPlaylists().catch((e: unknown) => e)) as Error
     expect(error.message).toContain('HTTP 400')
     expect(error.message).not.toContain('token-1')
+  })
+
+  it('never takes a page whose body cannot be read for the end of the listing', async () => {
+    const page = (offset: number) => ({ items: Array.from({ length: 100 }, (_, i) => entry(trackObject(`t${offset + i}`, `Song ${offset + i}`))), next: 'more' })
+    // Page 2 answers 200, then the connection drops while the body is read; the retry gets it whole.
+    const flaky = harness((url, _init, index) => {
+      const offset = Number(url.searchParams.get('offset'))
+      if (offset === 0) return jsonResponse(200, page(0))
+      if (index === 1) return { ...jsonResponse(200, {}), text: () => Promise.reject(new Error('socket hang up')) }
+      return jsonResponse(200, { items: [entry(trackObject('last', 'Last'))], next: null })
+    })
+    expect(await flaky.client.listTracks('p')).toHaveLength(101)
+    expect(flaky.calls).toHaveLength(3)
+    expect(flaky.sleeps).toEqual([1000])
+
+    // It never arrives: the call fails. Resolving with the first hundred would make the sync drop the rest.
+    const broken = harness((url) =>
+      Number(url.searchParams.get('offset')) === 0 ? jsonResponse(200, page(0)) : { ...jsonResponse(200, {}), text: () => Promise.reject(new Error('socket hang up')) },
+    )
+    await expect(broken.client.listTracks('p')).rejects.toMatchObject({ kind: 'network', message: expect.stringContaining('could not be read') })
+    expect(broken.calls).toHaveLength(5)
+  })
+
+  it('fails on a 200 that is empty, not JSON, or not a listing', async () => {
+    // An intercepting proxy answering the first page with its own HTML must not empty the playlist.
+    const html = harness(() => jsonResponse(200, '<html>Sign in to the hotel Wi-Fi</html>'))
+    await expect(html.client.listTracks('p')).rejects.toMatchObject({ kind: 'network' })
+    expect(html.calls).toHaveLength(4)
+    const empty = harness(() => jsonResponse(200, undefined))
+    await expect(empty.client.listPlaylists()).rejects.toMatchObject({ kind: 'network' })
+    const notListing = harness(() => jsonResponse(200, '"ok"'))
+    await expect(notListing.client.listTracks('p')).rejects.toMatchObject({ kind: 'http', message: expect.stringContaining('not a listing') })
+    expect(notListing.calls).toHaveLength(1)
+  })
+
+  it('stops at once on an exhausted quota, whatever the Retry-After, and says how long in words', async () => {
+    const quota = harness(() => jsonResponse(429, { error: { status: 429, message: 'Quota exceeded', reason: 'QUOTA_EXCEEDED' } }, { 'Retry-After': '43200' }))
+    const error = await quota.client.listPlaylists().catch((e: unknown) => e)
+    expect(error).toMatchObject({ kind: 'rate-limited', status: 429, retryAfterMs: 43_200_000 })
+    expect((error as Error).message).toBe('Spotify says the request quota of this app is used up. Try again in about 12 hours.')
+    expect(quota.calls).toHaveLength(1)
+
+    // Even a short Retry-After is not waited out and retried when the reason is the quota.
+    const short = harness(() => jsonResponse(429, { error: { reason: 'QUOTA_EXCEEDED' } }, { 'Retry-After': '2' }))
+    await expect(short.client.listPlaylists()).rejects.toMatchObject({ kind: 'rate-limited', retryAfterMs: 2000 })
+    expect(short.calls).toHaveLength(1)
+    expect(short.sleeps).toEqual([])
   })
 })

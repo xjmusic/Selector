@@ -6,6 +6,10 @@
 //                             `window.__selectorSmoke()` (if defined) and print one line
 //                             `SMOKE_RESULT <json>` where json = { ok: boolean, checks: [...], errors: [...] }
 //                             then exit with code 0 (ok) or 1.
+//   SELECTOR_SMOKE_NO_AUDIO=1 → (passed through from the caller's environment) the audio engine never opens an
+//                             output and runs on its simulated clock, as on a machine without an audio device.
+//                             Use it where no device can be relied on (CI); without it the engine probes the
+//                             AudioContext clock and only falls back when that clock stands still.
 //   SELECTOR_USER_DATA=dir  → use this directory for userData and the default library,
 //                             so the smoke test never touches real user data.
 import { spawn } from 'node:child_process'

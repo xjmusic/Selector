@@ -72,6 +72,13 @@ export interface SelectionInput {
   avoid?: readonly RecordId[]
   /** The record a human insists on (mode 'manual'). */
   forced?: RecordId
+  /**
+   * Records that may not be chosen for a reason the library does not show
+   * (say, the file would not decode when its deck was prepared), with that
+   * reason. They are reported in `excludedOther`, and not even a manual
+   * override reaches them.
+   */
+  excluded?: ReadonlyMap<RecordId, string>
 }
 
 export interface EligibleRecord {
@@ -265,7 +272,8 @@ export function selectNext(input: SelectionInput): SelectionDecision {
       excludedOther.push({ recordId, reason: 'not in the library' })
       continue
     }
-    const result = toEligible(record, analyses)
+    const barred = input.excluded?.get(recordId)
+    const result = barred ?? toEligible(record, analyses)
     if (typeof result === 'string') excludedOther.push({ recordId, reason: result })
     else eligible.set(recordId, result)
   }
@@ -274,7 +282,10 @@ export function selectNext(input: SelectionInput): SelectionDecision {
       playlist.name,
       playlist.recordIds.length === 0
         ? 'the playlist is empty.'
-        : `none of its ${plural(excludedOther.length, 'record')} is prepared and analysed.`,
+        : excludedOther.some((entry) => input.excluded?.has(entry.recordId))
+          ? // Some were prepared but barred by the caller; say why, since the library shows them as ready.
+            `none of its ${plural(excludedOther.length, 'record')} can be played (${excludedOther.filter((entry) => input.excluded?.has(entry.recordId)).map((entry) => `${title(entry.recordId)}: ${entry.reason}`).join('; ')}).`
+          : `none of its ${plural(excludedOther.length, 'record')} is prepared and analysed.`,
     )
   }
   rationale.push(
@@ -351,7 +362,7 @@ export function selectNext(input: SelectionInput): SelectionDecision {
       if (!entry) {
         const record = byId.get(forcedId)
         if (!record) throw new InvalidOverrideError(`Cannot play record ${forcedId}: it is not in the library.`)
-        const result = toEligible(record, analyses)
+        const result = input.excluded?.get(forcedId) ?? toEligible(record, analyses)
         if (typeof result === 'string') throw new InvalidOverrideError(`Cannot play ${title(forcedId)}: ${result}.`)
         entry = result
         rationale.push(`${title(forcedId)} is not in playlist "${playlist.name}"; played anyway because a human asked for it.`)

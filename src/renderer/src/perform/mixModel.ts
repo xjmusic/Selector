@@ -6,7 +6,7 @@
 import { barNumberOf } from '@core/grid'
 import { camelotRelation, describeCamelotMove } from '@core/harmony'
 import { masterBeatOf, primeDropMasterBeat } from '@core/timeline'
-import { gainsAt } from '@core/transition'
+import { bandGainsAt } from '@core/transition'
 import { BANDS } from '@shared/types'
 import type { Band, Meter, Play, PlayId, Section, SectionRole, Transition } from '@shared/types'
 import type { DeckUserState } from '../engine/MixEngine'
@@ -34,10 +34,10 @@ export function transitionsOf(playId: PlayId, transitions: readonly Transition[]
   }
 }
 
-/** Planned automation gain of one band of a play at a master beat: fade-in × fade-out. */
+/** Planned automation gain of one band of a play at a master beat, along the band's fade law: fade-in × fade-out. */
 export function plannedGain(links: PlayTransitions, band: Band, masterBeat: number): number {
-  const fadeIn = links.incoming ? gainsAt(links.incoming.moves[band], masterBeat).in : 1
-  const fadeOut = links.outgoing ? gainsAt(links.outgoing.moves[band], masterBeat).out : 1
+  const fadeIn = links.incoming ? bandGainsAt(band, links.incoming.moves[band], masterBeat).in : 1
+  const fadeOut = links.outgoing ? bandGainsAt(band, links.outgoing.moves[band], masterBeat).out : 1
   return fadeIn * fadeOut
 }
 

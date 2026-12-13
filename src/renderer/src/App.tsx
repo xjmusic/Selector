@@ -1,6 +1,7 @@
 import { useEffect, type ReactElement } from 'react'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { Icon, type IconName } from './components/Icon'
+import { controlKeepsKey, modalIsOpen } from './components/keyTarget'
 import { Toasts } from './components/Toasts'
 import { PerformScreen } from './perform/PerformScreen'
 import { PrepareScreen } from './prepare/PrepareScreen'
@@ -9,6 +10,7 @@ import { LibraryScreen } from './screens/library/LibraryScreen'
 import { SettingsScreen } from './screens/settings/SettingsScreen'
 import { useLibrary } from './state/library'
 import { useNav, type Screen } from './state/nav'
+import xjSymbol from './assets/xj-symbol.png'
 
 const SCREENS: { id: Screen; label: string; icon: IconName; render: () => ReactElement }[] = [
   { id: 'library', label: 'Library', icon: 'library', render: () => <LibraryScreen /> },
@@ -18,9 +20,6 @@ const SCREENS: { id: Screen; label: string; icon: IconName; render: () => ReactE
   { id: 'settings', label: 'Settings', icon: 'settings', render: () => <SettingsScreen /> },
 ]
 
-const isTyping = (target: EventTarget | null): boolean =>
-  target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
-
 function Rail() {
   const screen = useNav((s) => s.screen)
   const go = useNav((s) => s.go)
@@ -28,9 +27,8 @@ function Rail() {
   const modifier = navigator.platform.toLowerCase().includes('mac') ? '⌘' : 'Ctrl+'
   return (
     <nav className="rail" aria-label="Main">
-      <div className="rail-brand" aria-hidden="true">
-        S
-      </div>
+      {/* The XJ music symbol; the product name is in the window title and under Settings → About. */}
+      <img className="rail-brand" src={xjSymbol} alt="XJ Selector" title="XJ Selector — an XJ music product" width={40} height={40} draggable={false} />
       {SCREENS.map((item, index) => (
         <button
           key={item.id}
@@ -67,7 +65,7 @@ function Main() {
   if (loadError) {
     return (
       <div className="empty app-status" role="alert">
-        <h2>Selector could not open your library</h2>
+        <h2>XJ Selector could not open your library</h2>
         <p className="error-text">{loadError}</p>
         <button type="button" className="btn btn-primary" onClick={() => void reload()}>
           Try again
@@ -93,7 +91,9 @@ export function App() {
   // Ctrl/Cmd+1…5 switch screens; ignored while typing so text fields keep their own shortcuts.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || isTyping(event.target)) return
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || controlKeepsKey(event.target, event.key)) return
+      // Leaving the screen would unmount an open dialog together with the decision it is waiting for.
+      if (modalIsOpen()) return
       const target = SCREENS[Number(event.key) - 1]
       if (!target) return
       event.preventDefault()
@@ -105,7 +105,7 @@ export function App() {
 
   return (
     <div className="app" data-testid="app-root">
-      <ErrorBoundary area="Selector">
+      <ErrorBoundary area="XJ Selector">
         <Rail />
         <main className="app-main">
           <Main />

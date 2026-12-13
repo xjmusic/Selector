@@ -8,11 +8,12 @@
 import { isBarStart } from '@core/grid'
 import { masterBeatOf, playEndMasterBeat, playStartMasterBeat, recordBeatOf } from '@core/timeline'
 import { BANDS } from '@shared/types'
-import type { Band, BeatGrid, Meter, Play, PlayId, Section, SectionRole, Transition, TransitionId, WaveformData } from '@shared/types'
+import type { Band, BeatGrid, MarkerId, Meter, Play, PlayId, Section, SectionRole, Transition, TransitionId, WaveformData } from '@shared/types'
 import type { DeckEffect } from '../engine/deckCore'
 import type { HoldView, LockInfo } from '../session/store'
 import { HANDLE_LABEL, HANDLE_RADIUS, editedBands, handlePoint, levelY, rampPoints, type Handle } from './handles'
 import { gainBreakpoints, plannedGain, soloSpan, type PlayTransitions } from './mixModel'
+import { flagText, sectionLabel } from './recordFacts'
 import {
   formatBarBeat,
   formatElapsed,
@@ -89,6 +90,8 @@ export interface PlayScene {
   grid: BeatGrid | null
   meter: Meter
   sections: readonly Section[]
+  /** The human's marker labels by marker id, written on the flags as on the Prepare canvas. */
+  labels: ReadonlyMap<MarkerId, string>
   waveform: WaveformData | null
   links: PlayTransitions
   /** Shown instead of the role while the deck is not ready ("preparing 40%", "failed"). */
@@ -119,6 +122,8 @@ export interface TimelineLive {
 const BAND_LABEL: Record<Band, string> = { low: 'LOW', mid: 'MID', high: 'HIGH' }
 const AUTO_ORDER: readonly Band[] = ['high', 'mid', 'low']
 const GUTTER_W = 40
+/** Average advance of a flag character (700 9.5px UI font), for fitting a label to its section. */
+const FLAG_CHAR_W = 6
 
 const FLAG_TEXT: Record<SectionRole, string> = {
   intro: '',
@@ -389,7 +394,9 @@ function drawPlay(ctx: Ctx, palette: Palette, scene: PlayScene, layout: Timeline
     vLine(ctx, color, prime ? 1 : 0.85, x, lane.y, lane.y + lane.h, prime ? 2 : 1)
     if (x + 2 >= flagRight && lane.h >= 36) {
       const sectionEndX = xOfBeat(view, Math.min(to, masterBeatOf(play, section.endBeat)))
-      const text = sectionEndX - x > 120 || prime ? FLAG_TEXT[section.role] : FLAG_TEXT[section.role].split(' ')[0]
+      const roleText = sectionEndX - x > 120 || prime ? FLAG_TEXT[section.role] : FLAG_TEXT[section.role].split(' ')[0]
+      // The label gets what is left of the section's width, so it never runs into the next flag.
+      const text = flagText(roleText, sectionLabel(section, scene.labels), (sectionEndX - x - 12) / FLAG_CHAR_W)
       flagRight = tag(ctx, palette, text, x + 1, lane.y + (prime ? 2 : 0), 13, color, palette.surface0, prime ? 1 : 0.92) + 3
     }
   }

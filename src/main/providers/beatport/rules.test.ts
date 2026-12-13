@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { accountNameFromSession, beatportSearchUrl, hasBeatportSession, isAllowedNavigation, isBeatportUrl, isExternallyOpenable } from './rules'
+import { accountNameFromSession, beatportSearchUrl, downloadNameMatches, hasBeatportSession, isAllowedNavigation, isBeatportUrl, isExternallyOpenable } from './rules'
 
 describe('navigation rules', () => {
   it('allows Beatport, its identity host and payment providers over https only', () => {
@@ -92,5 +92,30 @@ describe('accountNameFromSession', () => {
     expect(accountNameFromSession({ user: null })).toBeUndefined()
     expect(accountNameFromSession(null)).toBeUndefined()
     expect(accountNameFromSession('nope')).toBeUndefined()
+  })
+})
+
+describe('downloadNameMatches', () => {
+  const record = { title: 'Sun & Moon (Original Mix)', artists: ['Above & Beyond', 'Richard Bedford'] }
+
+  it('accepts a name that shares a word with the title or an artist, however it is punctuated', () => {
+    expect(downloadNameMatches('Above & Beyond - Sun & Moon (Original Mix).wav', record)).toBe(true)
+    expect(downloadNameMatches('1234567_sun_and_moon.mp3', record)).toBe(true)
+    expect(downloadNameMatches('BEDFORD.flac', record)).toBe(true)
+    expect(downloadNameMatches('Déjà Vu.mp3', { title: 'Deja Vu', artists: ['Beyoncé'] })).toBe(true)
+  })
+
+  it('refuses a name that plainly belongs to another track', () => {
+    expect(downloadNameMatches('Eric Prydz - Opus (Original Mix).wav', record)).toBe(false)
+    // Version words and filler shared by every track on the shop prove nothing.
+    expect(downloadNameMatches('The Weeknd - Blinding Lights (Extended Mix).mp3', { title: 'The Original Mix', artists: ['Mix'] })).toBe(true)
+    expect(downloadNameMatches('Opus (Original Mix).mp3', { title: 'Glue (Original Mix)', artists: ['Bicep'] })).toBe(false)
+  })
+
+  it('passes what it cannot judge', () => {
+    expect(downloadNameMatches('.mp3', record)).toBe(true)
+    expect(downloadNameMatches('a.mp3', record)).toBe(true)
+    expect(downloadNameMatches('anything.mp3', { title: '', artists: [] })).toBe(true)
+    expect(downloadNameMatches('anything.mp3', { title: 'X', artists: ['Y'] })).toBe(true)
   })
 })

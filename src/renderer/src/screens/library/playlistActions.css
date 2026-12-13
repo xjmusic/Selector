@@ -1,0 +1,95 @@
+/* Multi-select in the records table and the "Add to playlist" dialog. Colours and sizes come from the theme variables. */
+
+.record-select {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 0 var(--space-3) 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.record-title-cell {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.record-title-cell > .record-title-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.selection-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-6);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.selection-bar .btn {
+  flex: none;
+}
+
+.add-to-playlist {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.add-to-playlist-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+}
+
+.add-to-playlist-list li + li {
+  border-top: 1px solid var(--border);
+}
+
+.add-to-playlist-target {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  width: 100%;
+  padding: var(--space-3) var(--space-4);
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.add-to-playlist-target:hover:not(:disabled),
+.add-to-playlist-target:focus-visible {
+  background: var(--surface-3);
+}
+
+.add-to-playlist-target:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.add-to-playlist-target > .muted {
+  flex: none;
+  font-size: var(--text-s);
+}
+
+.add-to-playlist-new {
+  display: flex;
+  gap: var(--space-3);
+}
+
+.add-to-playlist-new .input {
+  flex: 1;
+  min-width: 0;
+}

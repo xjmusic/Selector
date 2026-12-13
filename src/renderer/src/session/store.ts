@@ -17,6 +17,7 @@ import { analyzeStructure } from '@core/structure'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import type { Band, BandMove, Play, PlayId, PlaylistId, RecordAnalysis, RecordId, RecordStructure, SelectorRecord, TransitionId, WaveformData } from '@shared/types'
 import { getAnalysisCached, getWaveformCached, loadAnalyses, loadWaveform, pauseBackgroundAnalysis, useAnalysis } from '../audio/analysisService'
+import { clockFallbackOf } from '../engine/clock'
 import { MixEngine, type DeckState } from '../engine/MixEngine'
 import { useLibrary } from '../state/library'
 import { SessionController, idleSessionView, type DeckTarget, type SessionView } from './controller'
@@ -42,7 +43,11 @@ let engine: MixEngine | null = null
 export function getSessionController(): SessionController {
   if (controller) return controller
   const library = useLibrary.getState
-  engine = new MixEngine({ masterGain: library().settings.masterGain })
+  engine = new MixEngine({
+    masterGain: library().settings.masterGain,
+    // Only the automated smoke test may run without an audio output; read at every start, once the app info is known.
+    clockFallback: () => clockFallbackOf(library().appInfo),
+  })
   const created = new SessionController({
     engine,
     getLibrary: () => library().library,

@@ -5,8 +5,10 @@
 // The app is fully bundled by electron-vite, so the archive must hold package.json and
 // out/** and nothing else. This fails the build if sources, tests, node_modules or source
 // maps ever start shipping (for example after a change to `files` in electron-builder.yml),
-// or if one of the three entry points is missing.
-import { closeSync, openSync, readSync, statSync } from 'node:fs'
+// or if one of the three entry points is missing. It also looks beside the archive, in the
+// package's resources folder, for the licence text of the fonts the archive redistributes.
+import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
 const file = process.argv[2]
 if (!file) {
@@ -23,7 +25,8 @@ function readHeader(path) {
     const jsonLength = sizes.readUInt32LE(12)
     const json = Buffer.alloc(jsonLength)
     if (readSync(fd, json, 0, jsonLength, 16) !== jsonLength) throw new Error('truncated asar header')
-    return JSON.parse(json.toString('utf8'))
+    // File contents follow the header pickle; each entry's offset counts from there.
+    return { root: JSON.parse(json.toString('utf8')), dataStart: 8 + sizes.readUInt32LE(4) }
   } finally {
     closeSync(fd)
   }
@@ -34,12 +37,29 @@ function listFiles(node, prefix = '') {
   for (const [name, entry] of Object.entries(node.files ?? {})) {
     const path = prefix + name
     if (entry.files) paths.push(...listFiles(entry, `${path}/`))
-    else paths.push({ path, size: Number(entry.size ?? 0), unpacked: entry.unpacked === true })
+    else paths.push({ path, size: Number(entry.size ?? 0), offset: Number(entry.offset ?? 0), unpacked: entry.unpacked === true })
   }
   return paths
 }
 
-const files = listFiles(readHeader(file))
+const { root, dataStart } = readHeader(file)
+const files = listFiles(root)
+
+/** Parses one JSON file stored in the archive; undefined if it is not there or not JSON. */
+function readPackedJson(path) {
+  const entry = files.find((candidate) => candidate.path === path && !candidate.unpacked)
+  if (!entry) return undefined
+  const fd = openSync(file, 'r')
+  try {
+    const body = Buffer.alloc(entry.size)
+    readSync(fd, body, 0, entry.size, dataStart + entry.offset)
+    return JSON.parse(body.toString('utf8'))
+  } catch {
+    return undefined
+  } finally {
+    closeSync(fd)
+  }
+}
 const problems = []
 
 const REQUIRED = ['package.json', 'out/main/index.js', 'out/preload/index.js', 'out/renderer/index.html']
@@ -52,8 +72,33 @@ for (const { path, unpacked } of files) {
   // Workers and worklets are loaded by URL from inside the archive; an unpacked file would move.
   if (unpacked) problems.push(`unpacked file ${path}`)
 }
+// The main window is sandboxed, and a sandboxed preload cannot require() a chunk beside it: the preload
+// build must stay one file (electron.vite.config.ts pins that; this catches it coming apart).
+for (const { path } of files) {
+  if (path.startsWith('out/preload/') && path !== 'out/preload/index.js') problems.push(`the preload must be a single file, found ${path}`)
+}
 if (!files.some((entry) => /^out\/renderer\/assets\/.+\.worker-.+\.js$/.test(entry.path))) problems.push('missing the DSP worker chunk')
 if (!files.some((entry) => /^out\/renderer\/assets\/.+\.worklet-.+\.js$/.test(entry.path))) problems.push('missing the deck worklet chunk')
+// Branding that the renderer loads by URL: the XJ music symbol and the bundled Roboto faces.
+if (!files.some((entry) => /^out\/renderer\/assets\/xj-symbol-.+\.png$/.test(entry.path))) problems.push('missing the XJ symbol image')
+for (const face of ['Roboto-Light', 'Roboto-Regular', 'Roboto-Medium', 'Roboto-Bold', 'RobotoMono-Regular', 'RobotoMono-Medium', 'RobotoMono-Bold']) {
+  if (!files.some((entry) => entry.path.startsWith(`out/renderer/assets/${face}-`) && entry.path.endsWith('.ttf'))) problems.push(`missing the font ${face}`)
+}
+// Apache-2.0 section 4(a): whoever receives the Roboto faces must receive the licence too. It is
+// an extraResources file (electron-builder.yml), so it sits next to app.asar, not inside it.
+const fontLicence = join(dirname(file), 'licenses', 'LICENSE-Roboto.txt')
+let fontLicenceText
+try {
+  fontLicenceText = readFileSync(fontLicence, 'utf8')
+} catch {
+  problems.push(`missing the Roboto licence text at ${fontLicence}`)
+}
+if (fontLicenceText !== undefined && !/Apache License\s+Version 2\.0/.test(fontLicenceText)) {
+  problems.push(`${fontLicence} is not the Apache License 2.0 text`)
+}
+// The name people see comes from the packaged package.json (Electron reads productName from it).
+const manifest = readPackedJson('package.json')
+if (manifest?.productName !== 'XJ Selector') problems.push(`package.json productName is ${JSON.stringify(manifest?.productName)}, expected "XJ Selector"`)
 
 // The bundle is under 2 MB today; an order of magnitude more means something was pulled in by mistake.
 const MAX_BYTES = 20 * 1024 * 1024
@@ -62,6 +107,7 @@ if (archiveBytes > MAX_BYTES) problems.push(`archive is ${archiveBytes} bytes (l
 
 for (const { path, size } of files) console.log(`${String(size).padStart(9)}  ${path}`)
 console.log(`${files.length} files, ${archiveBytes} bytes in ${file}`)
+if (fontLicenceText !== undefined) console.log(`${String(Buffer.byteLength(fontLicenceText)).padStart(9)}  (beside the archive) licenses/LICENSE-Roboto.txt`)
 if (problems.length > 0) {
   for (const problem of problems) console.error(`check-asar: ${problem}`)
   process.exit(1)

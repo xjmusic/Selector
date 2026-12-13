@@ -325,7 +325,7 @@
 .prep-play.is-playing {
   background: var(--surface-4);
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .prep-position {
@@ -353,6 +353,12 @@
   flex: none;
 }
 
+.prep-audition-blocked {
+  min-width: 0;
+  font-size: var(--text-s);
+  color: var(--warn);
+}
+
 .prep-transport-caption {
   font-size: var(--text-xs);
   text-transform: uppercase;
@@ -362,7 +368,7 @@
 .prep-toggle.is-on {
   background: var(--accent-dim);
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .prep-click-volume {

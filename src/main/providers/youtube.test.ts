@@ -226,4 +226,15 @@ describe('YoutubeClient', () => {
     const missing = harness(() => jsonResponse(404, { error: { code: 404, message: 'The playlist cannot be found.', errors: [{ reason: 'playlistNotFound' }] } }))
     await expect(missing.client.listTracks('PLx')).rejects.toMatchObject({ kind: 'not-found' })
   })
+
+  it('fails the listing when a later page cannot be read, instead of returning the pages so far', async () => {
+    const h = harness((url) => {
+      if (url.searchParams.get('pageToken') === null) return jsonResponse(200, { items: [{ id: 'PL1', snippet: { title: 'One' } }], nextPageToken: 'T2' })
+      return { ...jsonResponse(200, {}), text: () => Promise.reject(new Error('connection reset')) }
+    })
+    await expect(h.client.listPlaylists()).rejects.toMatchObject({ kind: 'network' })
+
+    const notListing = harness(() => jsonResponse(200, 'null'))
+    await expect(notListing.client.listPlaylists()).rejects.toMatchObject({ kind: 'http', message: expect.stringContaining('not a listing') })
+  })
 })

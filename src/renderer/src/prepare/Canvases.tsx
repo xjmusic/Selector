@@ -2,6 +2,7 @@ import { useEffect, useRef, type RefObject } from 'react'
 import { beatToSec, secToBeat } from '@core/grid'
 import type { BeatGrid, MarkerId, Meter, Preparation, Section } from '@shared/types'
 import type { AuditionAudio } from './audition'
+import { primaryButtonHeld } from './auditionGate'
 import { drawDetail, drawOverview, readPalette, type MarkerDraw, type Palette } from './draw'
 import { MIN_STRETCH_BEATS, shiftGrid, snapToBeat, stretchGridTo } from './gridMath'
 import { hitFlag, zoneOf, type FlagBox } from './hitTest'
@@ -80,10 +81,10 @@ let palette: Palette | null = null
 const getPalette = (): Palette => (palette ??= readPalette())
 
 type Drag =
-  | { kind: 'pan'; startX: number; startView: View; moved: boolean }
-  | { kind: 'marker'; startX: number; markerId: MarkerId; startPrep: Preparation; key: string; moved: boolean }
-  | { kind: 'shift'; startX: number; startPrep: Preparation; startGrid: BeatGrid; key: string; moved: boolean }
-  | { kind: 'stretch'; startX: number; startPrep: Preparation; startGrid: BeatGrid; beat: number; key: string; moved: boolean }
+  | { kind: 'pan'; pointerId: number; startX: number; startView: View; moved: boolean }
+  | { kind: 'marker'; pointerId: number; startX: number; markerId: MarkerId; startPrep: Preparation; key: string; moved: boolean }
+  | { kind: 'shift'; pointerId: number; startX: number; startPrep: Preparation; startGrid: BeatGrid; key: string; moved: boolean }
+  | { kind: 'stretch'; pointerId: number; startX: number; startPrep: Preparation; startGrid: BeatGrid; beat: number; key: string; moved: boolean }
 
 const DRAG_THRESHOLD_PX = 3
 let dragCounter = 0
@@ -165,27 +166,56 @@ export function DetailCanvas({ bench, scene }: DetailProps) {
   const localX = (event: React.PointerEvent): number => event.clientX - event.currentTarget.getBoundingClientRect().left
   const localY = (event: React.PointerEvent): number => event.clientY - event.currentTarget.getBoundingClientRect().top
 
+  /**
+   * Ends the gesture without acting on it. Every way a drag can lose its pointer without a pointerup
+   * comes here (capture taken away, the window losing focus, a move that reports no button held):
+   * a drag left armed would go on moving the grid or a label under a free mouse, autosave that, and
+   * withdraw the record's confirmation.
+   */
+  const cancelDrag = (): void => {
+    const active = drag.current
+    drag.current = null
+    bench.dragging = false
+    hover.current.note = null
+    const canvas = canvasRef.current
+    if (active && canvas?.hasPointerCapture(active.pointerId)) canvas.releasePointerCapture(active.pointerId)
+    bench.invalidate()
+  }
+  const cancelRef = useRef(cancelDrag)
+  cancelRef.current = cancelDrag
+  useEffect(() => {
+    // A button released while another window has the focus never reports its pointerup here.
+    const onBlur = (): void => cancelRef.current()
+    window.addEventListener('blur', onBlur)
+    return () => window.removeEventListener('blur', onBlur)
+  }, [])
+
   const onPointerDown = (event: React.PointerEvent<HTMLCanvasElement>): void => {
     if (event.button !== 0) return
     const data = scene.current
     if (!data) return
     const x = localX(event)
     const y = localY(event)
-    event.currentTarget.setPointerCapture(event.pointerId)
+    const pointerId = event.pointerId
+    try {
+      event.currentTarget.setPointerCapture(pointerId)
+    } catch {
+      // Without capture the drag ends when a move arrives with the button up (see onPointerMove).
+    }
     const key = `drag:${++dragCounter}`
     const flag = hitFlag(boxes.current, x, y)
     const zone = zoneOf(y)
     const prep = currentPrep()
     if (flag) {
       selectMarker(flag.id)
-      drag.current = { kind: 'marker', startX: x, markerId: flag.id, startPrep: prep, key, moved: false }
+      drag.current = { kind: 'marker', pointerId, startX: x, markerId: flag.id, startPrep: prep, key, moved: false }
     } else if (data.grid && event.altKey) {
       const beat = Math.round(secToBeat(data.grid, secOfX(bench.view, x)))
-      drag.current = { kind: 'stretch', startX: x, startPrep: prep, startGrid: data.grid, beat, key, moved: false }
+      drag.current = { kind: 'stretch', pointerId, startX: x, startPrep: prep, startGrid: data.grid, beat, key, moved: false }
     } else if (data.grid && (zone === 'ruler' || event.ctrlKey || event.metaKey)) {
-      drag.current = { kind: 'shift', startX: x, startPrep: prep, startGrid: data.grid, key, moved: false }
+      drag.current = { kind: 'shift', pointerId, startX: x, startPrep: prep, startGrid: data.grid, key, moved: false }
     } else {
-      drag.current = { kind: 'pan', startX: x, startView: bench.view, moved: false }
+      drag.current = { kind: 'pan', pointerId, startX: x, startView: bench.view, moved: false }
     }
   }
 
@@ -194,6 +224,8 @@ export function DetailCanvas({ bench, scene }: DetailProps) {
     if (!data) return
     const x = localX(event)
     const y = localY(event)
+    // The pointerup was lost: what follows is plain mouse movement, not the drag.
+    if (drag.current && !primaryButtonHeld(event.buttons)) cancelDrag()
     const active = drag.current
     hover.current.x = x
     if (!active) {
@@ -272,6 +304,8 @@ export function DetailCanvas({ bench, scene }: DetailProps) {
       onPointerMove={onPointerMove}
       onPointerUp={(event) => endDrag(event, false)}
       onPointerCancel={(event) => endDrag(event, true)}
+      // Also fires after an ordinary pointerup (endDrag releases the capture); nothing is armed by then.
+      onLostPointerCapture={cancelDrag}
       onPointerLeave={() => {
         if (drag.current) return
         hover.current = { x: null, markerId: null, note: null }
@@ -286,6 +320,18 @@ export function OverviewCanvas({ bench, scene }: DetailProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const size = useCanvasSize(canvasRef, () => bench.invalidate())
   const dragging = useRef(false)
+  // Same rule as the detail canvas: a drag whose pointerup was lost must not go on steering the view.
+  const stop = (): void => {
+    dragging.current = false
+    bench.dragging = false
+  }
+  const stopRef = useRef(stop)
+  stopRef.current = stop
+  useEffect(() => {
+    const onBlur = (): void => stopRef.current()
+    window.addEventListener('blur', onBlur)
+    return () => window.removeEventListener('blur', onBlur)
+  }, [])
 
   useEffect(() => {
     return bench.onPaint(() => {
@@ -330,23 +376,26 @@ export function OverviewCanvas({ bench, scene }: DetailProps) {
       aria-label="Overview of the whole record"
       onPointerDown={(event) => {
         if (event.button !== 0) return
-        event.currentTarget.setPointerCapture(event.pointerId)
+        try {
+          event.currentTarget.setPointerCapture(event.pointerId)
+        } catch {
+          // Without capture the drag ends when a move arrives with the button up.
+        }
         dragging.current = true
         bench.dragging = true
         navigate(event)
       }}
       onPointerMove={(event) => {
-        if (dragging.current) navigate(event)
+        if (!dragging.current) return
+        if (primaryButtonHeld(event.buttons)) navigate(event)
+        else stop()
       }}
       onPointerUp={(event) => {
-        dragging.current = false
-        bench.dragging = false
+        stop()
         if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
       }}
-      onPointerCancel={() => {
-        dragging.current = false
-        bench.dragging = false
-      }}
+      onPointerCancel={stop}
+      onLostPointerCapture={stop}
     />
   )
 }

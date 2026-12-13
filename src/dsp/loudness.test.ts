@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PEAK_CEILING_DB, SILENCE_DB, TARGET_LUFS, estimateLoudness, measureLoudness } from './loudness'
+import { PEAK_CEILING_DB, SILENCE_DB, TARGET_LUFS, estimateLoudness, measureLoudness, slidingLoudness } from './loudness'
 import { synthesizeDemoTrack } from './synth'
 import { dbToGain } from './util'
 
@@ -89,5 +89,32 @@ describe('estimateLoudness', () => {
     const l = estimateLoudness([sine(997, -10, 0.1)], 48000)
     expect(l.peakDb).toBeCloseTo(-10, 0)
     expect(l.peakDb + l.gainDb).toBeLessThanOrEqual(PEAK_CEILING_DB)
+  })
+})
+
+describe('slidingLoudness', () => {
+  it('reads a steady stereo sine at its BS.1770 level in every window', () => {
+    const x = sine(997, -20, 5)
+    const windows = slidingLoudness([x, x], 48000, 0.4, 0.1)
+    expect(windows).toHaveLength(Math.floor((5 * 48000 - 19200) / 4800) + 1)
+    // The first window still contains the filters settling.
+    for (const lufs of windows.slice(1)) expect(Math.abs(lufs + 20)).toBeLessThan(0.15)
+  })
+
+  it('shows a one-second dip that a long window hides', () => {
+    const x = sine(997, -20, 9)
+    const dip = dbToGain(-7)
+    for (let i = 4 * 48000; i < 5 * 48000; i++) x[i] *= dip
+    const momentary = slidingLoudness([x, x], 48000, 0.4, 0.1)
+    const shortTerm = slidingLoudness([x, x], 48000, 3, 0.5)
+    const steady = momentary[10]
+    expect(Math.min(...momentary.slice(1)) - steady).toBeLessThan(-6.5)
+    expect(Math.min(...shortTerm.slice(1)) - steady).toBeGreaterThan(-2)
+  })
+
+  it('reports silence as -Infinity and nothing for a signal shorter than one window', () => {
+    expect(slidingLoudness([new Float32Array(48000)], 48000, 0.4, 0.1).every((lufs) => lufs === -Infinity)).toBe(true)
+    expect(slidingLoudness([new Float32Array(100)], 48000, 0.4, 0.1)).toEqual([])
+    expect(slidingLoudness([], 48000, 0.4, 0.1)).toEqual([])
   })
 })

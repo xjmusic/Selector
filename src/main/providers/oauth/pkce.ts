@@ -88,7 +88,7 @@ export function parseCallback(method: string | undefined, requestUrl: string | u
   if (url.pathname !== path) return { kind: 'ignore' }
   const state = url.searchParams.get('state')
   if (state === null || !sameText(state, expectedState)) {
-    return { kind: 'rejected', reason: 'This sign-in link does not belong to the sign-in Selector is waiting for.' }
+    return { kind: 'rejected', reason: 'This sign-in link does not belong to the sign-in XJ Selector is waiting for.' }
   }
   const error = url.searchParams.get('error')
   if (error) {
@@ -113,14 +113,14 @@ const escapeHtml = (text: string): string =>
 export function renderResultPage(outcome: { ok: boolean; providerLabel: string; message?: string }): string {
   const title = outcome.ok ? `${outcome.providerLabel} connected` : `${outcome.providerLabel} was not connected`
   const body = outcome.ok
-    ? 'You can close this tab and return to Selector.'
-    : `${outcome.message ?? 'Something went wrong.'} Close this tab and try again from Selector.`
+    ? 'You can close this tab and return to XJ Selector.'
+    : `${outcome.message ?? 'Something went wrong.'} Close this tab and try again from XJ Selector.`
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(title)} — Selector</title>
+<title>${escapeHtml(title)} — XJ Selector</title>
 <style>
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0b0d12; color: #e8eaf0;
          font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }

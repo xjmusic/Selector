@@ -58,6 +58,7 @@ let youtube: FakeSource
 let events: AppEvent[]
 let logs: string[]
 let sync: PlaylistSync
+let clock: number
 
 const progress = (): SyncProgress[] => events.flatMap((event) => (event.type === 'sync-progress' ? [event.progress] : []))
 const stages = (): string[] => progress().map((p) => p.stage)
@@ -69,7 +70,14 @@ beforeEach(async () => {
   youtube = new FakeSource('youtube', 'YouTube')
   events = []
   logs = []
-  sync = new PlaylistSync({ library, sources: { spotify, youtube }, broadcast: (event) => void events.push(event), log: (m) => void logs.push(m) })
+  clock = Date.parse('2026-12-13T10:00:00Z')
+  sync = new PlaylistSync({
+    library,
+    sources: { spotify, youtube },
+    broadcast: (event) => void events.push(event),
+    log: (m) => void logs.push(m),
+    now: () => clock,
+  })
 
   spotify.playlists = [
     { remoteId: 'sp1', name: 'House', owner: 'Nick', trackCount: 3, imageUrl: 'https://img/sp1', url: 'https://open.spotify.com/playlist/sp1' },
@@ -240,9 +248,9 @@ describe('syncNow', () => {
   it('keeps lastSyncedAt and records the error when a re-sync fails, then clears it on success', async () => {
     await sync.setSync('spotify', 'sp1', true)
     const { id, lastSyncedAt } = library.snapshot().playlists[0]!
-    spotify.failTracks = new ProviderError('rate-limited', 'Spotify is rate-limiting Selector.', 429)
+    spotify.failTracks = new ProviderError('rate-limited', 'Spotify is rate-limiting XJ Selector.', 429)
     await expect(sync.syncNow(id)).rejects.toThrow(/rate-limiting/)
-    expect(library.getPlaylist(id)).toMatchObject({ lastSyncedAt, lastSyncError: 'Spotify is rate-limiting Selector.' })
+    expect(library.getPlaylist(id)).toMatchObject({ lastSyncedAt, lastSyncError: 'Spotify is rate-limiting XJ Selector.' })
     expect(library.snapshot().records).toHaveLength(3)
     spotify.failTracks = null
     await sync.syncNow(id)
@@ -321,5 +329,46 @@ describe('syncing every enabled playlist', () => {
     await new Promise((resolve) => setTimeout(resolve, 200))
     expect(spotify.trackCalls).toEqual(['sp1'])
     expect(youtube.trackCalls).toEqual(['yt1'])
+  })
+
+  it('stops asking a provider that says rate-limited and marks the playlists it did not reach', async () => {
+    await sync.setSync('spotify', 'sp2', true)
+    const message = 'Spotify says the request quota of this app is used up. Try again in about 12 hours.'
+    spotify.failTracks = new ProviderError('rate-limited', message, 429, 12 * 3_600_000)
+    spotify.trackCalls.length = 0
+    events.length = 0
+
+    const result = await sync.syncAllEnabled({ skipDisconnected: false })
+    // One request found out; the second Spotify playlist was not fetched. YouTube is unaffected.
+    expect(spotify.trackCalls).toHaveLength(1)
+    expect(youtube.trackCalls).toEqual(['yt1'])
+    expect(result).toEqual({ synced: 1, failed: 2 })
+    expect(library.findRemotePlaylist('spotify', 'sp1')?.lastSyncError).toBe(message)
+    expect(library.findRemotePlaylist('spotify', 'sp2')?.lastSyncError).toBe(message)
+    const errors = progress().filter((p) => p.stage === 'error')
+    expect(errors.map((p) => p.provider)).toEqual(['spotify', 'spotify'])
+    expect(errors.every((p) => p.message === message)).toBe(true)
+
+    // Later runs in the same session leave the provider alone until the time it named, listing included.
+    spotify.failTracks = null
+    spotify.trackCalls.length = 0
+    const listCalls = spotify.listCalls
+    expect(await sync.syncAllEnabled({ skipDisconnected: false })).toEqual({ synced: 1, failed: 2 })
+    expect(spotify.trackCalls).toEqual([])
+    expect(spotify.listCalls).toBe(listCalls)
+
+    clock += 12 * 3_600_000 + 1
+    expect(await sync.syncAllEnabled({ skipDisconnected: false })).toEqual({ synced: 3, failed: 0 })
+    expect(library.findRemotePlaylist('spotify', 'sp2')?.lastSyncError).toBeUndefined()
+  })
+
+  it('a rate limit without a Retry-After only ends the current run for that provider', async () => {
+    await sync.setSync('spotify', 'sp2', true)
+    spotify.failTracks = new ProviderError('rate-limited', 'Spotify is rate-limiting XJ Selector. Try again later.', 429)
+    spotify.trackCalls.length = 0
+    await sync.syncAllEnabled({ skipDisconnected: false })
+    expect(spotify.trackCalls).toHaveLength(1)
+    spotify.failTracks = null
+    expect(await sync.syncAllEnabled({ skipDisconnected: false })).toEqual({ synced: 3, failed: 0 })
   })
 })

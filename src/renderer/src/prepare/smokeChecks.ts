@@ -128,11 +128,23 @@ registerSmokeCheck(
       const clicks = clicksBetween(truthGrid, meter, 0, audio.durationSec, analysis.beatCount)
       smokeAssert(clicks.length === analysis.beatCount && clicks[0].accent && !clicks[1].accent, 'the metronome does not follow the grid')
       audition.seek(1)
+      // While a session is live the audition must stay silent: it would sound over the mix on the same output.
+      audition.setBlocked('a session is live')
       await audition.play()
-      smokeAssert(audition.playing, 'the audition did not start')
-      await smokeWaitFor('the audition to advance', () => audition.position() > 1.1, 3000)
-      audition.pause()
-      smokeAssert(!audition.playing && audition.position() > 1.1, 'the audition did not pause where it was')
+      smokeAssert(!audition.playing, 'the audition started although it was blocked by a live session')
+      audition.setBlocked(null)
+      if ((await window.selector.app.getInfo()).smokeNoAudio) {
+        // Playing needs a running audio output, and this run was told there is none. Said out loud, so that a
+        // green run is never read as "the audition was heard to advance".
+        console.info('[prepare-smoke] SELECTOR_SMOKE_NO_AUDIO=1: the audition is not played; its decoding and its click grid were checked above.')
+        smokeAssert(!audition.playing && audition.position() === 1, 'the audition did not seek while paused')
+      } else {
+        await audition.play()
+        smokeAssert(audition.playing, 'the audition did not start')
+        await smokeWaitFor('the audition to advance', () => audition.position() > 1.1, 3000)
+        audition.pause()
+        smokeAssert(!audition.playing && audition.position() > 1.1, 'the audition did not pause where it was')
+      }
 
       // --- the screen itself mounts on this record ---
       useNav.getState().go('prepare', { recordId })
@@ -146,6 +158,28 @@ registerSmokeCheck(
       smokeAssert(document.querySelectorAll('[data-testid="prepare-markers"] tbody tr').length === truth.markers.length, 'the label table does not list every label')
       const canvas = document.querySelector<HTMLCanvasElement>('[data-testid="prepare-detail-canvas"]')
       smokeAssert(canvas && canvas.width > 1 && canvas.height > 1, 'the detail canvas has no size')
+
+      // --- a drag whose pointerup is lost ends on the next move; it does not go on editing the grid ---
+      smokeAssert(!document.querySelector('[data-testid="prepare-audition-blocked"]'), 'the audition is shown as blocked although no session is playing')
+      await smokeWaitFor('the workbench to hold the record', () => usePrepare.getState().recordId === recordId && currentPrep().grid !== undefined)
+      const firstBeat = (): number => currentPrep().grid?.firstBeatSec ?? Number.NaN
+      const rect = canvas.getBoundingClientRect()
+      const send = (type: string, dx: number, buttons: number): void => {
+        canvas.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons, clientX: rect.left + 200 + dx, clientY: rect.top + 4 }))
+      }
+      const untouched = firstBeat()
+      // On the ruler: a drag there slides the grid.
+      send('pointerdown', 0, 1)
+      send('pointermove', 30, 1)
+      const dragged = firstBeat()
+      smokeAssert(dragged !== untouched, 'dragging the ruler did not move the grid')
+      // No pointerup arrives; the mouse then moves with no button held.
+      send('pointermove', 90, 0)
+      send('pointermove', 150, 0)
+      smokeAssert(firstBeat() === dragged, `the grid kept following the mouse after the button was released (first beat ${dragged} → ${firstBeat()})`)
+      send('pointerup', 150, 0)
+      undoEdit()
+      smokeAssert(firstBeat() === untouched, 'undo did not take the ruler drag back')
     } finally {
       audition.dispose()
       useNav.getState().go(navBefore.screen, { recordId: navBefore.recordId })

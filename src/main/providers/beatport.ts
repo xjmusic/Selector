@@ -4,9 +4,10 @@ import { BrowserWindow, session, shell, type Session, type WebContents } from 'e
 import type { AcquireStatus, ConnectionState, RecordId } from '@shared/types'
 import type { LibraryStore } from '../store/LibraryStore'
 import { ValidationError } from '../validate'
+import { downloadsDirOf } from '../store/keptDownloads'
 import { DownloadCapture } from './beatport/capture'
 import {
-  BEATPORT_LOGIN,
+  BEATPORT_SIGN_IN_START,
   BEATPORT_PARTITION,
   accountNameFromSession,
   beatportSearchUrl,
@@ -45,7 +46,7 @@ const GUEST_PREFERENCES: Electron.WebPreferences = {
 
 /**
  * README 5 and 7c. Beatport offers no public purchase API, so buying a record
- * is an assisted flow in a window the app owns: Selector opens the search for
+ * is an assisted flow in a window the app owns: XJ Selector opens the search for
  * the record and waits; the human signs in, buys and starts the download; the
  * downloaded file is captured and attached to the record. Nothing in here
  * clicks, types or submits anything on the page.
@@ -53,6 +54,10 @@ const GUEST_PREFERENCES: Electron.WebPreferences = {
 export class Beatport {
   private readonly capture: DownloadCapture
   private readonly tempDir: string
+  /** Settles when the previous run's unfinished downloads are gone; nothing is written to `tempDir` before that. */
+  private readonly tempCleared: Promise<void>
+  /** Payment popups opened from the Beatport window. They are windows of their own and must not outlive the app's. */
+  private readonly popups = new Set<BrowserWindow>()
   private ses: Session | null = null
   private window: BrowserWindow | null = null
   private connected = false
@@ -64,13 +69,17 @@ export class Beatport {
     this.tempDir = join(deps.userDataDir, 'beatport-downloads')
     this.capture = new DownloadCapture({
       tempDir: this.tempDir,
-      downloadsDir: () => join(deps.library.libraryDir, 'downloads'),
+      downloadsDir: () => downloadsDirOf(deps.library.libraryDir),
       attach: (recordId, tempPath, info) => deps.library.attachDownloadedAudio(recordId, tempPath, info),
       emit: deps.emitAcquire,
       windowOpen: () => this.window !== null,
+      describe: (recordId) => deps.library.getRecord(recordId),
+      // A sibling of tempDir, not inside it: tempDir is emptied below on every start.
+      rescueDir: join(deps.userDataDir, 'beatport-kept'),
     })
-    // Whatever is left here belongs to a download that a previous run never finished.
-    void fs.rm(this.tempDir, { recursive: true, force: true }).catch(() => undefined)
+    // Whatever is left here belongs to a download that a previous run never finished: a finished one is moved
+    // out (into the library, its downloads folder, or beatport-kept) before the capture lets go of it.
+    this.tempCleared = fs.rm(this.tempDir, { recursive: true, force: true }).catch(() => undefined)
   }
 
   // ------------------------------------------------------------ session
@@ -168,7 +177,30 @@ export class Beatport {
       if (isExternallyOpenable(url)) void shell.openExternal(url)
       return { action: 'deny' }
     })
-    contents.on('did-create-window', (child) => this.guard(child.webContents))
+    contents.on('did-create-window', (child) => {
+      this.popups.add(child)
+      child.once('closed', () => this.popups.delete(child))
+      this.guard(child.webContents)
+    })
+  }
+
+  /**
+   * Closes the Beatport window and its popups; called when the app's own
+   * window closes. Left open, they would keep the process (and its
+   * single-instance lock) alive with no way back to the library. `destroy`
+   * rather than `close`: a third-party page can veto `close` with a
+   * beforeunload handler. A purchase download still arriving is cut short when
+   * the app then quits; Beatport lets it be downloaded again.
+   */
+  closeWindows(): void {
+    for (const popup of [...this.popups]) if (!popup.isDestroyed()) popup.destroy()
+    const win = this.window
+    if (win && !win.isDestroyed()) win.destroy()
+  }
+
+  /** Resolves once a download that has fully arrived is in the library or in a folder where it is kept. */
+  settled(): Promise<void> {
+    return this.capture.settled()
   }
 
   private openWindow(url: string): BrowserWindow {
@@ -180,7 +212,7 @@ export class Beatport {
         height: 860,
         minWidth: 800,
         minHeight: 600,
-        title: 'Beatport — Selector',
+        title: 'Beatport — XJ Selector',
         autoHideMenuBar: true,
         backgroundColor: '#141414',
         webPreferences: GUEST_PREFERENCES,
@@ -211,8 +243,8 @@ export class Beatport {
   // -------------------------------------------------------- connections
 
   /**
-   * Opens Beatport's login page and resolves when a signed-in session is
-   * observed (see `hasBeatportSession`), when the user closes the window, or
+   * Opens Beatport (see BEATPORT_SIGN_IN_START for why not a login page) and
+   * resolves when a signed-in session is observed (see `hasBeatportSession`), when the user closes the window, or
    * after CONNECT_TIMEOUT_MS. It never rejects: `state()` tells the outcome.
    */
   async connect(): Promise<void> {
@@ -230,7 +262,7 @@ export class Beatport {
     let finish: (error?: string) => void = () => undefined
     const promise = new Promise<void>((resolve) => {
       const timer = setTimeout(
-        () => finish('Beatport sign-in timed out. The Beatport window is still open; press Connect again once you have signed in.'),
+        () => finish('Beatport sign-in timed out. Press Connect again and use the Login button at the top right of the Beatport window.'),
         CONNECT_TIMEOUT_MS,
       )
       finish = (error) => {
@@ -242,7 +274,7 @@ export class Beatport {
       }
     })
     this.pendingConnect = { promise, finish }
-    const win = this.openWindow(BEATPORT_LOGIN)
+    const win = this.openWindow(BEATPORT_SIGN_IN_START)
     await promise
     // The window was opened only to sign in; leave it alone if a purchase is under way in it.
     if (this.connected && this.capture.armedRecordId === null && this.window === win && !win.isDestroyed()) win.close()
@@ -270,6 +302,8 @@ export class Beatport {
   async findOnBeatport(recordId: RecordId): Promise<void> {
     const record = this.deps.library.getRecord(recordId)
     if (!record) throw new ValidationError(`Record not found: ${recordId}`)
+    // The start-up clean-up of the same folder must be over, or it could remove the folder (and a download) under us.
+    await this.tempCleared
     try {
       mkdirSync(this.tempDir, { recursive: true })
     } catch (error) {

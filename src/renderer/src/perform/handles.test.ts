@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyMoveEdit, isValidMove } from '@core/transition'
+import { applyMoveEdit, bandGainsAt, isValidMove } from '@core/transition'
 import type { Transition } from '@shared/types'
 import { dragPatch, editedBands, handleId, handlePoint, handlesOf, hitTestHandle, levelY, rampPoints, type Handle } from './handles'
 import { layoutTimeline, xOfBeat, type TimelineView } from './timelineMath'
@@ -118,14 +118,44 @@ describe('dragPatch', () => {
 
 describe('rampPoints', () => {
   it('spans the window: outgoing falls from 1 to 0, incoming rises from 0 to 1', () => {
-    expect(rampPoints(transition, 'low', 'out')).toEqual([
+    const outgoing = rampPoints(transition, 'low', 'out')
+    expect(outgoing.slice(0, 2)).toEqual([
       { beat: 96, gain: 1 },
       { beat: 110, gain: 1 },
+    ])
+    expect(outgoing.slice(-2)).toEqual([
       { beat: 112, gain: 0 },
       { beat: 128, gain: 0 },
     ])
     const incoming = rampPoints(transition, 'high', 'in')
     expect(incoming[0]).toEqual({ beat: 96, gain: 0 })
     expect(incoming[incoming.length - 1]).toEqual({ beat: 128, gain: 1 })
+  })
+
+  it('draws the fade law the engine plays, not a straight line', () => {
+    for (const band of ['low', 'mid', 'high'] as const) {
+      for (const side of ['out', 'in'] as const) {
+        const points = rampPoints(transition, band, side)
+        for (let i = 1; i < points.length; i++) {
+          expect(points[i].beat).toBeGreaterThanOrEqual(points[i - 1].beat)
+          if (side === 'in') expect(points[i].gain).toBeGreaterThanOrEqual(points[i - 1].gain)
+          else expect(points[i].gain).toBeLessThanOrEqual(points[i - 1].gain)
+          expect(points[i].gain).toBeCloseTo(bandGainsAt(band, transition.moves[band], points[i].beat)[side], 12)
+        }
+      }
+    }
+    // half-way up an equal-power fade the gain is 0.707, not 0.5
+    const high = rampPoints(transition, 'high', 'in')
+    expect(high.find((point) => point.beat === 104)?.gain).toBeCloseTo(Math.SQRT1_2, 12)
+  })
+
+  it('keeps a hard cut a hard cut', () => {
+    const cut = { ...transition, moves: { ...transition.moves, mid: { outStart: 100, outEnd: 100, inStart: 100, inEnd: 100 } } }
+    expect(rampPoints(cut, 'mid', 'in')).toEqual([
+      { beat: 96, gain: 0 },
+      { beat: 100, gain: 0 },
+      { beat: 100, gain: 1 },
+      { beat: 128, gain: 1 },
+    ])
   })
 })

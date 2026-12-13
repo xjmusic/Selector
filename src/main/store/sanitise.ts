@@ -1,3 +1,4 @@
+import { MAX_IMPORT_BUFFER_BYTES } from '@shared/ipc'
 import {
   BANDS,
   type AudioFormat,
@@ -171,8 +172,8 @@ export function sanitiseAnalysis(input: unknown, recordId: string): RecordAnalys
   return analysis
 }
 
-/** Largest audio file `library.importBuffer` accepts: far above any real track, far below what would exhaust memory. */
-export const MAX_IMPORT_BUFFER_BYTES = 512 * 1024 * 1024
+// The limit is shared with the preload, which refuses oversized bytes before they cross IPC; this side is the boundary.
+export { MAX_IMPORT_BUFFER_BYTES }
 
 export interface BufferImport {
   /** Safe on every OS and carrying one of AUDIO_EXTENSIONS. */
@@ -272,7 +273,7 @@ export const LIBRARY_SCHEMA_VERSION = 1
 /** Not corruption: the file is fine, this build is just too old to read it. */
 export class NewerSchemaError extends Error {
   constructor(schemaVersion: number) {
-    super(`This library was written by a newer version of Selector (schema ${schemaVersion}); update the app to open it`)
+    super(`This library was written by a newer version of XJ Selector (schema ${schemaVersion}); update the app to open it`)
     this.name = 'NewerSchemaError'
   }
 }

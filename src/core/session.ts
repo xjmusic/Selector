@@ -27,8 +27,8 @@ import type {
 import { formatBars } from './format'
 import { selectNext } from './selection'
 import { isUsableMeter, playabilityOf } from './structure'
-import { audioEndRecordBeat, nextAnchorMasterBeat, recordBeatOf } from './timeline'
-import { applyMoveEdit, planTransition } from './transition'
+import { audioEndRecordBeat, nextAnchorMasterBeat, primeDropMasterBeat, recordBeatOf } from './timeline'
+import { applyMoveEdit, delayTransition, planTransition } from './transition'
 
 export {
   audioEndMasterBeat,
@@ -97,6 +97,12 @@ export class SessionPlanner {
   private lastPlanFailure: string | undefined
   private lastRetryBeat = Number.NEGATIVE_INFINITY
   private sequence = 0
+  /** Records barred from selection by `excludeRecord`, with the reason shown in every decision. */
+  private readonly excluded = new Map<RecordId, string>()
+  /** The log entry of the fade drag in progress, so the drag stays one entry however many steps it takes. */
+  private lastMoveEdit: { transitionId: TransitionId; band: Band; entry: LogEntry } | undefined
+  /** Titles of the records that were planned, so the log can still name one after it was deleted from the library. */
+  private readonly plannedTitles = new Map<RecordId, string>()
 
   private snapshot: SessionState
   private dirty = false
@@ -132,6 +138,31 @@ export class SessionPlanner {
       this.dirty = true
       this.commit()
     }
+  }
+
+  /**
+   * Adds an entry to the session log on behalf of whoever executes the plan
+   * (the controller, the engine), so there is one log and one order of events.
+   */
+  note(masterBeat: number, kind: LogEntry['kind'], message: string): void {
+    this.write(Number.isFinite(masterBeat) ? masterBeat : this.lastLoggedBeat(), kind, message)
+    this.commit()
+  }
+
+  /**
+   * Bars a record from every selection of this planner, manual overrides
+   * included, for a reason the library cannot show (its audio would not
+   * prepare, say). The reason appears in `SelectionDecision.excludedOther`.
+   * The plan already made is not touched: follow with `replaceUpcoming` if the
+   * record is the upcoming one. May be called before `start`.
+   */
+  excludeRecord(recordId: RecordId, reason: string): void {
+    this.excluded.set(recordId, reason)
+  }
+
+  /** Lifts `excludeRecord` (the file was replaced, for instance). */
+  includeRecord(recordId: RecordId): void {
+    this.excluded.delete(recordId)
   }
 
   getCurrentPlay(): Play | undefined {
@@ -174,6 +205,7 @@ export class SessionPlanner {
         mode: 'first-random',
         recentExclusionRatio: this.settings.recentExclusionRatio,
         rng: this.rng,
+        excluded: this.excluded,
       })
     } catch (error) {
       return refuse(messageOf(error))
@@ -192,6 +224,7 @@ export class SessionPlanner {
     this.lockLoggedFor = undefined
     this.lastPlanFailure = undefined
     this.lastRetryBeat = Number.NEGATIVE_INFINITY
+    this.lastMoveEdit = undefined
     this.write(0, 'engine', `Session started on playlist "${playlist.name}" at ${this.settings.targetBpm} BPM.`)
     this.write(0, 'selection', decision.rationale.join(' '))
     this.planUpcoming(0, 'auto')
@@ -233,14 +266,88 @@ export class SessionPlanner {
     this.commit()
   }
 
-  /** Ends the session. `nowMasterBeat` stamps the log entry; without it the last entry's beat is the best that is known. */
+  /**
+   * Ends the session. "Session stopped." is stamped with `nowMasterBeat`, the
+   * playhead at the moment of stopping. Only a caller with no clock at all may
+   * leave it out; the entry then carries the beat of the entry before it.
+   */
   stop(nowMasterBeat?: number): void {
     if (this.status === 'idle' || this.status === 'stopped') return
     this.status = 'stopped'
-    const last = this.log.length > 0 ? this.log[this.log.length - 1].masterBeat : 0
-    const at = nowMasterBeat !== undefined && Number.isFinite(nowMasterBeat) ? Math.max(nowMasterBeat, last) : last
-    this.write(at, 'engine', 'Session stopped.')
+    this.write(nowMasterBeat !== undefined && Number.isFinite(nowMasterBeat) ? nowMasterBeat : this.lastLoggedBeat(), 'engine', 'Session stopped.')
     this.commit()
+  }
+
+  // --- changes by whoever executes the plan ------------------------------------------
+
+  /**
+   * Replaces the upcoming record because it cannot be played after all: the
+   * machine's doing, not a human's, so it is logged as 'engine' with `reason`
+   * and is allowed inside the lock window. The lock protects a human's
+   * expectation of what comes next, and a record that cannot sound is nobody's
+   * expectation. Refused once the upcoming record's transition has started, or
+   * when the selection has nothing else to offer.
+   */
+  replaceUpcoming(nowMasterBeat: number, reason: string): CommandResult {
+    if (this.status !== 'playing') return refuse('No session is playing.')
+    const previous = this.getUpcomingPlay()
+    if (previous && nowMasterBeat >= previous.anchorMasterBeat) return refuse(`The transition into ${this.titleOf(previous.recordId)} has already started.`)
+    const locked = this.isLocked(nowMasterBeat)
+    const decision = this.trySelect('auto')
+    const failure =
+      typeof decision === 'string'
+        ? decision
+        : previous && decision.chosen === previous.recordId
+          ? 'the selection has no other record to offer.'
+          : undefined
+    if (typeof decision === 'string' || failure !== undefined) {
+      const message = `No replacement for ${previous ? this.titleOf(previous.recordId) : 'the next record'} could be selected (${reason}): ${failure}`
+      this.write(nowMasterBeat, 'warning', message)
+      this.commit()
+      return refuse(message)
+    }
+    this.write(
+      nowMasterBeat,
+      'engine',
+      `${previous ? `Another next record is selected automatically in place of ${this.titleOf(previous.recordId)}` : 'A next record is selected automatically'}${locked ? ' (inside the lock window)' : ''}: ${reason}`,
+    )
+    if (!this.installUpcoming(decision, nowMasterBeat)) return this.failInstall(nowMasterBeat)
+    this.rerollAvoid = []
+    this.commit()
+    return OK
+  }
+
+  /**
+   * Re-times a transition whose incoming deck only came on at `joinMasterBeat`,
+   * after the transition had started: the moves are compressed into what is
+   * left (see core's `delayTransition`) and the outgoing play ends where they
+   * now end. The result is part of the plan like any other transition, so its
+   * moves stay editable from the join on. `blendUntilMasterBeat` is where the
+   * audio really being mixed out of runs out (-Infinity if nothing sounds).
+   *
+   * The blend is never taken past the incoming Prime Drop, however little of
+   * the window is left: the Prime Drop plays solo (README 9e). A deck that only
+   * joins at or after its Prime Drop has the outgoing record cut on the join.
+   */
+  delayTransition(transitionId: TransitionId, joinMasterBeat: number, blendUntilMasterBeat: number, nowMasterBeat: number): CommandResult {
+    const index = this.transitions.findIndex((t) => t.id === transitionId)
+    if (index < 0) return refuse(`Transition ${transitionId} is no longer in the plan.`)
+    const transition = this.transitions[index]
+    const outgoing = this.plays[index]
+    const incoming = this.plays[index + 1]
+    if (!outgoing || !incoming) return refuse('The plays joined by that transition are no longer in the plan.')
+    if (!Number.isFinite(joinMasterBeat) || !(joinMasterBeat > transition.startMasterBeat)) return refuse('The incoming record was on in time; there is nothing to re-time.')
+    // The limit is kept in `delayed.blendUntilMasterBeat`, so a later reset re-times against the same one.
+    const delayed = delayTransition(transition, joinMasterBeat, Math.min(blendUntilMasterBeat, primeDropMasterBeat(incoming)))
+    this.transitions = replaceAt(this.transitions, index, delayed)
+    this.plays = replaceAt(this.plays, index, { ...outgoing, endRecordBeat: Math.min(audioEndRecordBeat(outgoing), recordBeatOf(outgoing, delayed.endMasterBeat)) })
+    this.write(
+      nowMasterBeat,
+      'engine',
+      `${this.titleOf(incoming.recordId)} came on ${(joinMasterBeat - transition.startMasterBeat).toFixed(1)} beats late, in phase; its transition was compressed into the time left and can still be edited.`,
+    )
+    this.commit()
+    return OK
   }
 
   // --- human changes to the plan (README 10, 11) ----------------------------------
@@ -347,6 +454,8 @@ export class SessionPlanner {
     const transition = this.transitions[index]
     if (nowMasterBeat >= transition.endMasterBeat) return refuse('That transition has already finished.')
     const current = transition.moves[band]
+    // A late record cannot be heard before it joined, so nothing may be dragged ahead of that either.
+    const floor = Math.max(nowMasterBeat, transition.delayed?.joinMasterBeat ?? Number.NEGATIVE_INFINITY)
     const allowed: Partial<BandMove> = {}
     let any = false
     for (const key of MOVE_KEYS) {
@@ -354,7 +463,7 @@ export class SessionPlanner {
       if (typeof value !== 'number' || !Number.isFinite(value)) continue
       // A point the playhead has passed has already been heard; it cannot be moved, and nothing can be moved behind the playhead.
       if (current[key] < nowMasterBeat) continue
-      allowed[key] = Math.max(value, nowMasterBeat)
+      allowed[key] = Math.max(value, floor)
       any = true
     }
     if (!any) return refuse('That part of the move is already in the past.')
@@ -367,11 +476,19 @@ export class SessionPlanner {
       ...edited,
       rationale: [...transition.rationale.filter((line) => !line.startsWith(editNote(band))), `${editNote(band)} by hand.`],
     })
-    this.write(
-      nowMasterBeat,
-      'user',
-      `${capitalise(band)} move edited: outgoing fades ${next.outStart.toFixed(2)}→${next.outEnd.toFixed(2)}, incoming fades ${next.inStart.toFixed(2)}→${next.inEnd.toFixed(2)} (master beats).`,
-    )
+    const message = `${capitalise(band)} move edited: outgoing fades ${next.outStart.toFixed(2)}→${next.outEnd.toFixed(2)}, incoming fades ${next.inStart.toFixed(2)}→${next.inEnd.toFixed(2)} (master beats).`
+    // A drag arrives as one edit per snapped step. As long as nothing else has been logged since the last step of the
+    // same band of the same transition, it is still that drag: its one entry is brought up to date instead of repeated.
+    const drag = this.lastMoveEdit
+    if (drag && drag.transitionId === transitionId && drag.band === band && this.log[this.log.length - 1] === drag.entry) {
+      const entry: LogEntry = { masterBeat: Math.max(nowMasterBeat, drag.entry.masterBeat), kind: 'user', message }
+      this.log[this.log.length - 1] = entry
+      this.lastMoveEdit = { transitionId, band, entry }
+      this.dirty = true
+    } else {
+      this.write(nowMasterBeat, 'user', message)
+      this.lastMoveEdit = { transitionId, band, entry: this.log[this.log.length - 1] }
+    }
     this.commit()
     return OK
   }
@@ -390,7 +507,9 @@ export class SessionPlanner {
     const incoming = this.plays[index + 1]
     if (!outgoing || !incoming) return refuse('The plays joined by that transition are no longer in the plan.')
     if (nowMasterBeat >= transition.endMasterBeat) return refuse('That transition has already finished.')
-    const fresh = this.planTransitionFor(transitionId, outgoing, incoming, this.getLibrary())
+    const planned = this.planTransitionFor(transitionId, outgoing, incoming, this.getLibrary())
+    // The automatic plan of a transition that was re-timed for a late deck is the re-timed one.
+    const fresh = transition.delayed ? delayTransition(planned, transition.delayed.joinMasterBeat, transition.delayed.blendUntilMasterBeat) : planned
 
     const moves = { ...fresh.moves }
     const keptBands: Band[] = []
@@ -508,6 +627,7 @@ export class SessionPlanner {
         mode,
         recentExclusionRatio: this.settings.recentExclusionRatio,
         rng: this.rng,
+        excluded: this.excluded,
         ...extra,
       })
     } catch (error) {
@@ -570,6 +690,7 @@ export class SessionPlanner {
     const playability = playabilityOf(record, this.getAnalysis(record.id))
     if (!playability.playable) return undefined
     const prime = { ...playability.structure.prime }
+    if (record.title) this.plannedTitles.set(record.id, record.title)
     const id: PlayId = `play-${++this.sequence}`
     return {
       id,
@@ -597,12 +718,18 @@ export class SessionPlanner {
   }
 
   private titleOf(recordId: RecordId): string {
-    const record = this.getLibrary().records.find((r) => r.id === recordId)
-    return record?.title ? `"${record.title}"` : `record ${recordId}`
+    const title = this.getLibrary().records.find((r) => r.id === recordId)?.title || this.plannedTitles.get(recordId)
+    return title ? `"${title}"` : `record ${recordId}`
+  }
+
+  private lastLoggedBeat(): number {
+    return this.log.length > 0 ? this.log[this.log.length - 1].masterBeat : 0
   }
 
   private write(masterBeat: number, kind: LogEntry['kind'], message: string): void {
-    this.log.push({ masterBeat, kind, message })
+    // The log reads in order: an entry is never stamped before the one it follows (the clock is negative during
+    // the start lead, while the entries of the start itself are on beat 0).
+    this.log.push({ masterBeat: Math.max(masterBeat, this.lastLoggedBeat()), kind, message })
     if (this.log.length > MAX_LOG_ENTRIES) this.log = this.log.slice(this.log.length - MAX_LOG_ENTRIES)
     this.dirty = true
   }

@@ -178,7 +178,7 @@ async function decodedAudioOf(record: SelectorRecord): Promise<LoadedAudio> {
   const key = `${record.id}|${record.audio?.importedAt ?? ''}`
   if (decoded?.key !== key) {
     decoded = null
-    decoded = { key, audio: await loadRecordAudio(record.id, record.audio?.importedAt) }
+    decoded = { key, audio: await loadRecordAudio(record.id, record.audio?.importedAt, record.title) }
   }
   if (decodedTimer !== undefined) clearTimeout(decodedTimer)
   decodedTimer = setTimeout(() => {
@@ -199,22 +199,54 @@ function requireRecord(recordId: RecordId): SelectorRecord {
   return record
 }
 
-async function store(recordId: RecordId, analysis: RecordAnalysis, waveform: WaveformData | undefined, audio: LoadedAudio): Promise<void> {
+/**
+ * Thrown when a result was computed from audio the record no longer has. Not a
+ * failure of the record: the replaced file's result is dropped, and the new
+ * file gets its own run (its flight key differs, see `audioIdOf`).
+ */
+class SupersededAudioError extends Error {
+  constructor(title: string) {
+    super(`The audio of "${title}" was replaced while it was being analysed; the result for the old file was discarded.`)
+    this.name = 'SupersededAudioError'
+  }
+}
+
+/** Identity of the audio file a run works on; part of every flight key so a run on replaced audio is never joined. */
+const audioIdOf = (record: SelectorRecord | undefined): string => record?.audio?.importedAt ?? ''
+
+/**
+ * Saves what a run computed. `source` is the record as it was when the run
+ * decoded its audio: an analysis takes seconds, and if the audio was replaced
+ * in the meantime the result must not land on the new file. The check here
+ * saves the round trips; main repeats it inside its queued mutation (the
+ * third argument of the three calls), which is the one that cannot be raced.
+ */
+async function store(source: SelectorRecord, analysis: RecordAnalysis, waveform: WaveformData | undefined, audio: LoadedAudio): Promise<void> {
   const api = window.selector.library
+  const recordId = source.id
+  const importedAt = source.audio?.importedAt
   const before = recordOf(recordId)
-  if (
-    before?.audio &&
-    (before.audio.durationSec !== audio.durationSec || before.audio.sampleRate !== audio.sampleRate || before.audio.channels !== audio.channels.length)
-  ) {
-    await api.setAudioInfo(recordId, { durationSec: audio.durationSec, sampleRate: audio.sampleRate, channels: audio.channels.length })
+  if (before?.audio?.importedAt !== importedAt) throw new SupersededAudioError(source.title)
+  try {
+    if (
+      before?.audio &&
+      (before.audio.durationSec !== audio.durationSec || before.audio.sampleRate !== audio.sampleRate || before.audio.channels !== audio.channels.length)
+    ) {
+      await api.setAudioInfo(recordId, { durationSec: audio.durationSec, sampleRate: audio.sampleRate, channels: audio.channels.length }, importedAt)
+    }
+    if (waveform) {
+      await api.saveWaveform(recordId, waveform, importedAt)
+    }
+    const saved = await api.saveAnalysis(recordId, analysis, importedAt)
+    analyses.set(recordId, analysisTag(saved), analysis)
+    if (waveform) waveforms.set(recordId, waveformTag(saved), waveform)
+    bumpRevision()
+  } catch (error) {
+    // Main refused because the audio changed between the check above and its own; the store here may not know yet.
+    const now = recordOf(recordId)
+    if (now && now.audio?.importedAt !== importedAt) throw new SupersededAudioError(source.title)
+    throw error
   }
-  if (waveform) {
-    await api.saveWaveform(recordId, waveform)
-  }
-  const saved = await api.saveAnalysis(recordId, analysis)
-  analyses.set(recordId, analysisTag(saved), analysis)
-  if (waveform) waveforms.set(recordId, waveformTag(saved), waveform)
-  bumpRevision()
 }
 
 function run(recordId: RecordId, flightKey: string, work: (record: SelectorRecord) => Promise<RecordAnalysis>): Promise<RecordAnalysis> {
@@ -228,7 +260,21 @@ function run(recordId: RecordId, flightKey: string, work: (record: SelectorRecor
       setJob(recordId, { phase: 'done', progress: 1 })
       return analysis
     } catch (error) {
-      setJob(recordId, { phase: 'error', progress: 0, error: messageOf(error) })
+      if (error instanceof SupersededAudioError) {
+        // Nothing went wrong with the record as it is now. If a run on its new audio is under way the job state
+        // is that run's to write; otherwise the entry is cleared so the record reads as "not analysed yet".
+        const prefix = `${recordId}|`
+        const othersRunning = [...inFlight.keys()].some((key) => key !== flightKey && key.startsWith(prefix))
+        if (!othersRunning) {
+          useAnalysis.setState((state) => {
+            const jobs = { ...state.jobs }
+            delete jobs[recordId]
+            return { jobs }
+          })
+        }
+      } else {
+        setJob(recordId, { phase: 'error', progress: 0, error: messageOf(error) })
+      }
       throw error
     } finally {
       inFlight.delete(flightKey)
@@ -245,7 +291,7 @@ function run(recordId: RecordId, flightKey: string, work: (record: SelectorRecor
  */
 export function analyzeRecordNow(recordId: RecordId, options: { grid?: BeatGrid } = {}): Promise<RecordAnalysis> {
   const requested = options.grid ?? recordOf(recordId)?.prep.grid
-  return run(recordId, `${recordId}|full|${requested ? gridKey(requested) : 'auto'}`, async (record) => {
+  return run(recordId, `${recordId}|${audioIdOf(recordOf(recordId))}|full|${requested ? gridKey(requested) : 'auto'}`, async (record) => {
     setJob(recordId, { phase: 'decoding', progress: 0 })
     const audio = await decodedAudioOf(record)
     setJob(recordId, { phase: 'analysing', progress: 0.1 })
@@ -254,7 +300,7 @@ export function analyzeRecordNow(recordId: RecordId, options: { grid?: BeatGrid 
       { onProgress: (fraction, stage) => setJob(recordId, { phase: 'analysing', progress: 0.1 + 0.8 * fraction, ...(stage ? { stage } : {}) }) },
     )
     setJob(recordId, { phase: 'saving', progress: 0.92 })
-    await store(recordId, analysis, waveform, audio)
+    await store(record, analysis, waveform, audio)
     return analysis
   })
 }
@@ -265,7 +311,7 @@ export function analyzeRecordNow(recordId: RecordId, options: { grid?: BeatGrid 
  * bands and waveform. Falls back to a full analysis when there is nothing current to build on.
  */
 export function refreshForGrid(recordId: RecordId, grid: BeatGrid): Promise<RecordAnalysis> {
-  return run(recordId, `${recordId}|grid|${gridKey(grid)}`, async (record) => {
+  return run(recordId, `${recordId}|${audioIdOf(recordOf(recordId))}|grid|${gridKey(grid)}`, async (record) => {
     const base = getAnalysisCached(recordId) ?? (await window.selector.library.getAnalysis(recordId))
     if (!base || base.version !== ANALYSIS_VERSION) {
       // The outer run owns this record's job state; do the full work inline rather than through a second run.
@@ -277,7 +323,7 @@ export function refreshForGrid(recordId: RecordId, grid: BeatGrid): Promise<Reco
         { onProgress: (fraction, stage) => setJob(recordId, { phase: 'analysing', progress: 0.1 + 0.8 * fraction, ...(stage ? { stage } : {}) }) },
       )
       setJob(recordId, { phase: 'saving', progress: 0.92 })
-      await store(recordId, full.analysis, full.waveform, audio)
+      await store(record, full.analysis, full.waveform, audio)
       return full.analysis
     }
     if (base.gridKey === gridKey(grid) && record.analysisKey && analysisNeedOf({ ...record, prep: { ...record.prep, grid } }) === 'none') return base
@@ -286,7 +332,7 @@ export function refreshForGrid(recordId: RecordId, grid: BeatGrid): Promise<Reco
     setJob(recordId, { phase: 'analysing', progress: 0.3 })
     const analysis = await getDspClient().refresh({ analysis: base, channels: audio.channels, sampleRate: audio.sampleRate, grid })
     setJob(recordId, { phase: 'saving', progress: 0.9 })
-    await store(recordId, analysis, undefined, audio)
+    await store(record, analysis, undefined, audio)
     return analysis
   })
 }

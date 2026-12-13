@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { RecordId } from '@shared/types'
+import { REVEAL_DOWNLOADS } from '@shared/ipc'
 import { useLibrary } from '@renderer/state/library'
 import { attempt, toast } from '@renderer/state/toasts'
 import { isAudioFileName } from './importTarget'
@@ -10,8 +11,9 @@ const leafOf = (path: string): string => path.split(/[\\/]/).pop() || path
 /**
  * README 7c, the unhappy path: a purchase was downloaded but could not be
  * attached to its record. The file is safe in `<library>/downloads`; one click
- * attaches it when it is audio, otherwise the human is pointed at the folder
- * (a zip has to be extracted first).
+ * attaches it when it is audio (and removes the kept copy), otherwise the
+ * human is pointed at that folder (a zip has to be extracted first). The
+ * offer is remembered on disk, so it is still here after a restart.
  */
 export function KeptDownloads() {
   const kept = useLibrary((s) => s.keptDownloads)
@@ -29,10 +31,9 @@ export function KeptDownloads() {
     setBusy(recordId)
     try {
       const updated = await attempt('Could not attach the file', () => window.selector.library.attachAudio(recordId, filePath))
-      if (updated) {
-        toast.success(`Attached audio to "${updated.title}"`)
-        dismiss(recordId)
-      }
+      // The main process removes the kept copy once the attach has succeeded, and the library change that
+      // follows takes the banner away; nothing is left to dismiss.
+      if (updated) toast.success(`Attached audio to "${updated.title}"`)
     } finally {
       setBusy(null)
     }
@@ -58,8 +59,13 @@ export function KeptDownloads() {
                 {busy === record.id && <span className="spinner" />} Attach this file
               </button>
             ) : (
-              <button type="button" className="btn btn-sm" onClick={() => void attempt('Could not open the folder', () => window.selector.library.reveal())}>
-                Open library folder
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void attempt('Could not open the folder', () => window.selector.library.reveal(REVEAL_DOWNLOADS))}
+                data-testid="kept-download-reveal"
+              >
+                Open downloads folder
               </button>
             )}
             <button type="button" className="btn btn-sm btn-ghost" onClick={() => dismiss(record.id)}>

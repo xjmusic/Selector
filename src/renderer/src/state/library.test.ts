@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS, type LibrarySnapshot, type SelectorRecord } from '@shared/types'
-import { applyEvent, isProviderSyncing, isSyncActive, syncKey, type LibraryData } from './library'
+import { applyEvent, isProviderSyncing, isSyncActive, keptDownloadsFrom, syncKey, type LibraryData } from './library'
 
 const base: LibraryData = {
   library: { libraryDir: '/lib', records: [], playlists: [] },
@@ -120,5 +120,48 @@ describe('sync helpers', () => {
     expect(isSyncActive(undefined)).toBe(false)
     expect(isSyncActive({ provider: 'spotify', stage: 'done' })).toBe(false)
     expect(isSyncActive({ provider: 'spotify', stage: 'fetching' })).toBe(true)
+  })
+})
+
+describe('keptDownloadsFrom (what the main process remembered across a restart)', () => {
+  const rec = (id: string, importedAt?: string): SelectorRecord => ({
+    id,
+    title: id,
+    artists: [],
+    sources: [],
+    prep: { markers: [], confirmed: false },
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+    ...(importedAt ? { audio: { fileName: 'a.mp3', format: 'mp3' as const, sizeBytes: 1, importedAt, origin: 'manual' as const } } : {}),
+  })
+  const library = (...records: SelectorRecord[]): LibrarySnapshot => ({ libraryDir: '/lib', records, playlists: [] })
+  const kept = (recordId: string, filePath: string, keptAt: string, message?: string) => ({ recordId, filePath, keptAt, ...(message ? { message } : {}) })
+
+  it('offers a kept file for a record that still exists and has no newer audio', () => {
+    const result = keptDownloadsFrom(
+      [
+        kept('wanted', '/lib/downloads/a.mp3', '2026-03-01T00:00:00Z', 'could not be attached'),
+        kept('older-audio', '/lib/downloads/b.mp3', '2026-03-01T00:00:00Z'),
+        kept('newer-audio', '/lib/downloads/c.mp3', '2026-03-01T00:00:00Z'),
+        kept('gone', '/lib/downloads/d.mp3', '2026-03-01T00:00:00Z'),
+      ],
+      library(rec('wanted'), rec('older-audio', '2026-02-01T00:00:00Z'), rec('newer-audio', '2026-04-01T00:00:00Z')),
+    )
+    expect(result).toEqual({
+      wanted: { filePath: '/lib/downloads/a.mp3', message: 'could not be attached' },
+      // Remembered with the audio the record has now, so a later change of audio withdraws the offer as usual.
+      'older-audio': { filePath: '/lib/downloads/b.mp3', audioImportedAt: '2026-02-01T00:00:00Z' },
+    })
+    // …exactly like one reported during this run would be.
+    const state = { ...base, library: library(rec('older-audio', '2026-05-05T00:00:00Z')), keptDownloads: result }
+    expect(applyEvent(state, { type: 'library-changed', library: state.library }).keptDownloads).toEqual({})
+  })
+
+  it('offers the newest file when several were kept for one record', () => {
+    const result = keptDownloadsFrom(
+      [kept('r', '/lib/downloads/new.mp3', '2026-03-02T00:00:00Z'), kept('r', '/lib/downloads/old.mp3', '2026-03-01T00:00:00Z')],
+      library(rec('r')),
+    )
+    expect(result.r.filePath).toBe('/lib/downloads/new.mp3')
   })
 })

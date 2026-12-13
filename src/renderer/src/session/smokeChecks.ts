@@ -5,11 +5,12 @@
  * audio output) a real AudioContext, played at zero master gain.
  */
 import { masterBeatOf, primeDropMasterBeat } from '@core/timeline'
-import { gainsAt } from '@core/transition'
+import { bandGainsAt } from '@core/transition'
 import type { Play, PlayId, PlaylistId, Settings, Transition } from '@shared/types'
 import { createDemoRecords, type DemoSpec } from '../audio/demo'
 import { registerSmokeCheck, smokeAssert, smokeWaitFor } from '../smoke'
 import { useLibrary } from '../state/library'
+import { useNav } from '../state/nav'
 import { deckLive, getPlayContext, masterLevel, sessionActions, sessionClock, sessionLock, sessionNow, useSession } from './store'
 import type { SessionView } from './store'
 
@@ -42,6 +43,53 @@ const SPECS: DemoSpec[] = [
 ]
 const TARGET_BPM = 130
 const LOCK_LEAD_BEATS = 4
+
+/** Selects `recordIds` in the Library screen showing playlist `from` and adds them to `to` with "Add to playlist ▸". */
+async function addThroughLibraryScreen(from: PlaylistId, to: PlaylistId, recordIds: string[]): Promise<void> {
+  const previous = useNav.getState()
+  useNav.getState().go('library', { playlistId: from })
+  try {
+    for (const recordId of recordIds) {
+      const box = await smokeWaitFor(`the checkbox of record ${recordId}`, () =>
+        document.querySelector<HTMLInputElement>(`tr[data-record-id="${recordId}"] [data-testid="record-select"]`),
+      )
+      box.click()
+    }
+    const bar = await smokeWaitFor('the selection bar', () => document.querySelector<HTMLElement>('[data-testid="library-selection-bar"]'))
+    smokeAssert(bar.textContent?.includes(`${recordIds.length} selected`), `the selection bar reads "${bar.textContent}"`)
+    ;(await smokeWaitFor('"Add to playlist"', () => document.querySelector<HTMLButtonElement>('[data-testid="library-add-to-playlist"]'))).click()
+    const target = await smokeWaitFor('the target playlist in the dialog', () =>
+      document.querySelector<HTMLButtonElement>(`[data-testid="add-to-playlist-target"][data-playlist-id="${to}"]`),
+    )
+    smokeAssert(!target.disabled, 'the target playlist is disabled although it holds none of the records')
+    smokeAssert(!document.querySelector(`[data-testid="add-to-playlist-target"][data-playlist-id="${from}"]:not(:disabled)`), 'the playlist the records are already in is offered as a target')
+    target.click()
+    await smokeWaitFor('the records to arrive in the second playlist', () => {
+      const ids = useLibrary.getState().library.playlists.find((p) => p.id === to)?.recordIds ?? []
+      return recordIds.every((id) => ids.includes(id))
+    })
+    await smokeWaitFor('the selection to clear after adding', () => !document.querySelector('[data-testid="library-selection-bar"]'))
+  } finally {
+    useNav.getState().go(previous.screen, { playlistId: previous.playlistId, recordId: previous.recordId })
+  }
+}
+
+/** Takes one record out of local playlist `from` with the Library screen's "Remove from this playlist". */
+async function removeThroughLibraryScreen(from: PlaylistId, recordId: string): Promise<void> {
+  const previous = useNav.getState()
+  useNav.getState().go('library', { playlistId: from })
+  try {
+    const box = await smokeWaitFor(`the checkbox of record ${recordId}`, () =>
+      document.querySelector<HTMLInputElement>(`tr[data-record-id="${recordId}"] [data-testid="record-select"]`),
+    )
+    box.click()
+    ;(await smokeWaitFor('"Remove from this playlist"', () => document.querySelector<HTMLButtonElement>('[data-testid="library-remove-from-playlist"]'))).click()
+    await smokeWaitFor('the record to leave the playlist', () => !(useLibrary.getState().library.playlists.find((p) => p.id === from)?.recordIds ?? []).includes(recordId))
+    smokeAssert(useLibrary.getState().library.records.some((r) => r.id === recordId), 'removing a record from a playlist deleted the record')
+  } finally {
+    useNav.getState().go(previous.screen, { playlistId: previous.playlistId, recordId: previous.recordId })
+  }
+}
 
 registerSmokeCheck(
   'session',
@@ -82,12 +130,28 @@ registerSmokeCheck(
       await setSettings({ masterGain: 0, lockLeadBeats: LOCK_LEAD_BEATS, targetBpm: TARGET_BPM })
       const first = await createDemoRecords({ specs: SPECS, playlistName: `Smoke session ${stamp} A` })
       playlists.push(first)
-      // A second crate holding two of the same records (the bridge has no "add this record to that playlist", so they are its own copies).
-      const second = await createDemoRecords({ specs: SPECS.slice(1, 3), playlistName: `Smoke session ${stamp} B` })
+      // A second crate holding two of the same records: the very records, put into another local playlist, not copies.
+      const crateIds = useLibrary.getState().library.playlists.find((p) => p.id === first)?.recordIds ?? []
+      smokeAssert(crateIds.length === SPECS.length, `the first playlist holds ${crateIds.length} records, expected ${SPECS.length}`)
+      const second = (await api.library.createLocalPlaylist(`Smoke session ${stamp} B`)).id
       playlists.push(second)
+      const idsOf = (playlistId: PlaylistId): string[] => useLibrary.getState().library.playlists.find((p) => p.id === playlistId)?.recordIds ?? []
+      await addThroughLibraryScreen(first, second, crateIds.slice(1, 3))
+      // One more over the bridge, taken out again with the screen's "Remove from this playlist".
+      const extra = await api.library.addToPlaylist(second, [crateIds[0], crateIds[1]])
+      smokeAssert(extra.recordIds.join() === [crateIds[1], crateIds[2], crateIds[0]].join(), `addToPlaylist left the playlist as ${extra.recordIds.join()}`)
+      await smokeWaitFor('the added record to reach the store', () => idsOf(second).length === 3)
+      await removeThroughLibraryScreen(second, crateIds[0])
       const recordsMadeMs = Math.round(performance.now() - startedAt)
-      const secondIds = useLibrary.getState().library.playlists.find((p) => p.id === second)?.recordIds ?? []
-      smokeAssert(secondIds.length === 2, `the second playlist holds ${secondIds.length} records, expected 2`)
+      const secondIds = idsOf(second)
+      smokeAssert(secondIds.join() === crateIds.slice(1, 3).join(), `the second playlist holds ${secondIds.join()}, expected ${crateIds.slice(1, 3).join()}`)
+      smokeAssert(idsOf(first).join() === crateIds.join(), 'adding to and removing from the second playlist changed the first')
+      smokeAssert(useLibrary.getState().library.records.length === SPECS.length, 'adding records to a second playlist made copies of them')
+      const unknownRefused = await api.library.addToPlaylist(second, ['no-such-record']).then(
+        () => null,
+        (error: unknown) => String(error),
+      )
+      smokeAssert(unknownRefused !== null && idsOf(second).length === 2, 'an unknown record id was accepted by addToPlaylist')
 
       // --- start -------------------------------------------------------------------
       const startCalledAt = performance.now()
@@ -205,8 +269,8 @@ registerSmokeCheck(
         // Read again: had the deck come on late, the state holds the compressed moves the engine is really playing.
         const playing = transitionInto(upcoming.id)
         const lateBeats = view().decks[upcoming.id].lateBeats
-        const expected = gainsAt(playing.moves.high, beatAtProbe).in
-        const unedited = gainsAt(high, beatAtProbe).in
+        const expected = bandGainsAt('high', playing.moves.high, beatAtProbe).in
+        const unedited = bandGainsAt('high', high, beatAtProbe).in
         smokeAssert(Math.abs(live.autoGain.high - expected) < 0.12, `the incoming high gain is ${live.autoGain.high.toFixed(2)} on beat ${beatAtProbe.toFixed(2)}; the edited move says ${expected.toFixed(2)} (the unedited one ${unedited.toFixed(2)})`)
         smokeAssert(lateBeats > 0 || Math.abs(expected - unedited) > 0.15, 'the probe cannot tell the edited move from the planned one')
         smokeAssert(view().currentPlayId === upcoming.id, 'the upcoming play was not promoted on its Preprime Break')
@@ -248,10 +312,11 @@ registerSmokeCheck(
       sessionActions.stop()
       await api.settings.set({ masterGain: original.masterGain, lockLeadBeats: original.lockLeadBeats, targetBpm: original.targetBpm }).catch(() => undefined)
       const library = await api.library.get()
-      for (const playlistId of playlists) {
-        for (const id of library.playlists.find((p) => p.id === playlistId)?.recordIds ?? []) await api.library.deleteRecord(id).catch(() => undefined)
-        await api.library.deletePlaylist(playlistId).catch(() => undefined)
-      }
+      // The playlists of this check share records (the switch target reuses some), so each id is deleted once:
+      // a second delete of the same record is refused by main and shows up as a handler error in the log.
+      const recordIds = new Set(playlists.flatMap((playlistId) => library.playlists.find((p) => p.id === playlistId)?.recordIds ?? []))
+      for (const id of recordIds) await api.library.deleteRecord(id).catch(() => undefined)
+      for (const playlistId of playlists) await api.library.deletePlaylist(playlistId).catch(() => undefined)
     }
   },
   90000,

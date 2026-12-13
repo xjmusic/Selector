@@ -16,7 +16,7 @@ import { getDspClient } from './dspClient'
 import type { SynthResult } from './dspProtocol'
 
 export const DEMO_PLAYLIST_NAME = 'Demo Crate'
-export const DEMO_ARTIST = 'Selector Demo'
+export const DEMO_ARTIST = 'XJ Selector Demo'
 
 export interface DemoSpec {
   title: string

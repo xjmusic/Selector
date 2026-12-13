@@ -20,16 +20,12 @@
 }
 
 .rail-brand {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
+  display: block;
+  width: 40px;
+  height: 40px;
   margin: 0 auto var(--space-4);
-  border-radius: var(--radius-m);
-  background: var(--accent);
-  color: var(--text-on-accent);
-  font-size: var(--text-l);
-  font-weight: 800;
+  /* The artwork is a black tile with its own rounded corners; nothing is drawn around it. */
+  user-select: none;
 }
 
 .rail-item {
@@ -57,7 +53,7 @@
 }
 
 .rail-item[aria-current='page'] {
-  color: var(--accent);
+  color: var(--accent-text);
   background: var(--accent-dim);
 }
 
@@ -119,7 +115,7 @@
 
 /* Tints only hint at the service; the letter and the title attribute carry the meaning. */
 .provider-spotify {
-  background: rgba(79, 220, 124, 0.18);
+  background: var(--ok-dim);
   color: var(--ok);
 }
 
@@ -130,5 +126,5 @@
 
 .provider-beatport {
   background: var(--accent-dim);
-  color: var(--accent);
+  color: var(--accent-text);
 }

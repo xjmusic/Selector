@@ -6,19 +6,22 @@
  */
 import { SessionPlanner } from '@core/session'
 import { playabilityOf } from '@core/structure'
-import { primeDropMasterBeat } from '@core/timeline'
+import { primeDropMasterBeat, recordBeatOf } from '@core/timeline'
+import { fadeGain } from '@core/transition'
 import { isolateBand } from '@dsp/filters'
+import { slidingLoudness } from '@dsp/loudness'
 import { detectTransients } from '@dsp/stretch'
 import { seededRandom } from '@dsp/util'
 import { analysisKeyFor } from '@shared/grid'
 import { BANDS, DEFAULT_SETTINGS } from '@shared/types'
-import type { Play, Playlist, RecordAnalysis, SelectorRecord } from '@shared/types'
+import type { Play, Playlist, RecordAnalysis, SelectorRecord, Transition } from '@shared/types'
 import { getAnalysisCached, loadWaveform, useAnalysis } from '../audio/analysisService'
 import { DEMO_ARTIST, createDemoRecords, type DemoProgress, type DemoSpec } from '../audio/demo'
 import { getDspClient } from '../audio/dspClient'
 import type { SynthResult } from '../audio/dspProtocol'
-import { registerSmokeCheck, smokeAssert } from '../smoke'
+import { registerSmokeCheck, smokeAssert, smokeWaitFor } from '../smoke'
 import { statusOf, useLibrary } from '../state/library'
+import { clockFallbackOf } from './clock'
 import { loadDeckWorklet } from './deckChannel'
 import { DECK_PROCESSOR_NAME, type DeckCommand, type DeckReport } from './deckProtocol'
 import { GainAutomation, moveAutomationPoints } from './automation'
@@ -235,37 +238,47 @@ registerSmokeCheck(
   'automation-edit',
   async () => {
     const sampleRate = 48000
-    const context = new OfflineAudioContext(1, sampleRate * 2, sampleRate)
-    const source = context.createConstantSource()
-    const gain = context.createGain()
-    source.connect(gain).connect(context.destination)
-    source.start()
     const timeOf = (beat: number): number => beat * 0.25
-    const automation = new GainAutomation(gain.gain, 1)
-    // Outgoing fade from beat 1 (0.25 s) to beat 7 (1.75 s).
-    automation.apply(moveAutomationPoints({ outStart: 1, outEnd: 7, inStart: 1, inEnd: 7 }, 'out'), timeOf, 0)
-    let editAt = 0.75
-    void context.suspend(editAt).then(() => {
-      // A suspend lands on the next render-quantum boundary; like the live engine, never schedule behind what is already rendered.
-      editAt = context.currentTime
-      // The end of the fade is dragged from beat 7 to beat 5 (1.25 s) while it is one third done.
-      automation.apply(moveAutomationPoints({ outStart: 1, outEnd: 5, inStart: 1, inEnd: 5 }, 'out'), timeOf, editAt)
-      void context.resume()
-    })
-    const out = (await context.startRendering()).getChannelData(0)
-    const at = (seconds: number): number => out[Math.round(seconds * sampleRate)]
-    smokeAssert(Math.abs(at(0.1) - 1) < 1e-4, `the gain is ${at(0.1)} before the fade`)
-    smokeAssert(Math.abs(at(0.5) - (1 - 0.25 / 1.5)) < 2e-3, `the gain is ${at(0.5)} part-way through the original fade`)
-    const held = 1 - (editAt - 0.25) / 1.5
-    smokeAssert(Math.abs(at(editAt) - held) < 2e-3, `the gain is ${at(editAt)} at the edit, expected ${held}`)
-    const midway = (editAt + 1.25) / 2
-    smokeAssert(Math.abs(at(midway) - held / 2) < 2e-3, `the gain is ${at(midway)} half-way to the new end, expected ${held / 2}`)
-    smokeAssert(Math.abs(at(1.25)) < 1e-3 && at(1.9) === 0, 'the gain does not reach zero at the edited end')
-    let worstStep = 0
-    for (let i = 1; i < out.length; i++) worstStep = Math.max(worstStep, Math.abs(out[i] - out[i - 1]))
-    // The steepest planned slope is 0.67 over 0.5 s: about 3e-5 per sample.
-    smokeAssert(worstStep < 2e-4, `the gain jumps by ${worstStep} somewhere`)
-    note('automation-edit', { worstStep, atEdit: at(editAt) })
+    const worst: Record<string, number> = {}
+    // The straight line, and the curve the mids and highs really fade by.
+    for (const law of ['linear', 'equal-power'] as const) {
+      const context = new OfflineAudioContext(1, sampleRate * 2, sampleRate)
+      const source = context.createConstantSource()
+      const gain = context.createGain()
+      source.connect(gain).connect(context.destination)
+      source.start()
+      const automation = new GainAutomation(gain.gain, 1, law)
+      // Outgoing fade from beat 1 (0.25 s) to beat 7 (1.75 s).
+      automation.apply(moveAutomationPoints({ outStart: 1, outEnd: 7, inStart: 1, inEnd: 7 }, 'out'), timeOf, 0)
+      let editAt = 0.75
+      void context.suspend(editAt).then(() => {
+        // A suspend lands on the next render-quantum boundary; like the live engine, never schedule behind what is already rendered.
+        editAt = context.currentTime
+        // The end of the fade is dragged from beat 7 to beat 5 (1.25 s) while it is one third done.
+        automation.apply(moveAutomationPoints({ outStart: 1, outEnd: 5, inStart: 1, inEnd: 5 }, 'out'), timeOf, editAt)
+        void context.resume()
+      })
+      const out = (await context.startRendering()).getChannelData(0)
+      const at = (seconds: number): number => out[Math.round(seconds * sampleRate)]
+      // What each plan asks for at a time: a fade-out is the law run backwards.
+      const original = (seconds: number): number => fadeGain(law, 1 - (seconds - 0.25) / 1.5)
+      const edited = (seconds: number): number => fadeGain(law, 1 - (seconds - 0.25) / 1.0)
+      smokeAssert(Math.abs(at(0.1) - 1) < 1e-4, `${law}: the gain is ${at(0.1)} before the fade`)
+      smokeAssert(Math.abs(at(0.5) - original(0.5)) < 2e-3, `${law}: the gain is ${at(0.5)} part-way through the original fade, expected ${original(0.5)}`)
+      const held = original(editAt)
+      smokeAssert(Math.abs(at(editAt) - held) < 2e-3, `${law}: the gain is ${at(editAt)} at the edit, expected ${held}`)
+      // From the edit on: the new curve, plus what the gain was off by at the edit, melting away linearly by the new end.
+      const midway = (editAt + 1.25) / 2
+      const expected = edited(midway) + (held - edited(editAt)) / 2
+      smokeAssert(Math.abs(at(midway) - expected) < 3e-3, `${law}: the gain is ${at(midway)} half-way to the new end, expected ${expected}`)
+      smokeAssert(Math.abs(at(1.25)) < 1e-3 && at(1.9) === 0, `${law}: the gain does not reach zero at the edited end`)
+      let worstStep = 0
+      for (let i = 1; i < out.length; i++) worstStep = Math.max(worstStep, Math.abs(out[i] - out[i - 1]))
+      // The steepest planned slope is about 1.6 per second: 3e-5 per sample.
+      smokeAssert(worstStep < 2e-4, `${law}: the gain jumps by ${worstStep} somewhere`)
+      worst[law] = worstStep
+    }
+    note('automation-edit', { worstStep: worst })
   },
   20000,
 )
@@ -462,8 +475,8 @@ registerSmokeCheck(
       worstOverlap = Math.max(worstOverlap, Math.min(a, b) / reference)
       smokeAssert(Math.min(a, b) < floor, `README 9i: both lows sound at ${((index * window) / sampleRate).toFixed(3)} s (${db(a / reference)} and ${db(b / reference)} rel.)`)
     })
-    smokeAssert(rmsOf(lowA, startFrame, swapFrame - Math.round(2 * beatFrames)) > floor * 10, 'the outgoing lows are missing before the swap')
-    smokeAssert(rmsOf(lowB, swapFrame + Math.round(2 * beatFrames), dropFrame) > floor * 10, 'the incoming lows are missing after the swap')
+    smokeAssert(rmsOf(lowA, startFrame, swapFrame - Math.round(beatFrames / 4)) > floor * 10, 'the outgoing lows are missing before the swap')
+    smokeAssert(rmsOf(lowB, swapFrame + Math.round(beatFrames / 4), dropFrame) > floor * 10, 'the incoming lows are missing after the swap')
     smokeAssert(rmsOf(lowA, swapFrame) < floor, 'the outgoing lows are still there after the swap')
     smokeAssert(rmsOf(lowB, 0, swapFrame) < floor, 'the incoming lows are there before the swap')
 
@@ -485,6 +498,70 @@ registerSmokeCheck(
       perSecondDb.push(Math.round(200 * Math.log10(Math.max(level, 1e-9))) / 10)
       smokeAssert(level > 0.01 && level < 0.7, `the master level is implausible in second ${at / sampleRate} (${db(level)})`)
     }
+    // (e) The level holds through the transition. Loudness is K-weighted (BS.1770) in windows of exactly one beat, so
+    // the kick pattern itself does not show as ripple, and in the standard 400 ms "momentary" windows. The surrounding
+    // level is that of the two Prime Drops either side; a linear, long low swap used to dip about 7 dB for a second here.
+    const beatSec = 60 / targetBpm
+    const hopSec = beatSec / 4
+    const medianOf = (values: number[]): number => {
+      const sorted = [...values].sort((x, y) => x - y)
+      return sorted[Math.floor(sorted.length / 2)]
+    }
+    const levelCheck = (label: string, windowSec: number): { before: number; after: number; lowest: number; highest: number } => {
+      const loudness = slidingLoudness(mix.master, sampleRate, windowSec, hopSec)
+      // Window i covers [from + i/4 beat, + windowSec): pick the ones that lie wholly inside a span of master beats.
+      const inside = (fromBeat: number, toBeat: number): number[] =>
+        loudness.filter((_, i) => from + i / 4 >= fromBeat && from + i / 4 + windowSec / beatSec <= toBeat)
+      // The first bar of the render is left out: the measuring filters are still settling there.
+      const before = medianOf(inside(from + 4, transition.startMasterBeat))
+      const after = medianOf(inside(transition.endMasterBeat, to))
+      const through = inside(transition.startMasterBeat, transition.endMasterBeat)
+      smokeAssert(through.length > 8 && Number.isFinite(before) && Number.isFinite(after), `${label}: not enough audio to measure the level through the transition`)
+      const lowest = Math.min(...through)
+      const highest = Math.max(...through)
+      smokeAssert(lowest >= Math.min(before, after) - 3, `${label} loudness dips to ${lowest.toFixed(1)} LUFS in the transition; the Prime Drops around it are at ${before.toFixed(1)} and ${after.toFixed(1)} LUFS`)
+      smokeAssert(highest <= Math.max(before, after) + 3, `${label} loudness rises to ${highest.toFixed(1)} LUFS in the transition; the Prime Drops around it are at ${before.toFixed(1)} and ${after.toFixed(1)} LUFS`)
+      return { before, after, lowest, highest }
+    }
+    const beatLevel = levelCheck('per-beat', beatSec)
+    const momentaryLevel = levelCheck('momentary', 0.4)
+
+    // (f) No kick goes missing at the hand-over: what is heard of the bass (both decks' low bands together) has
+    // an onset on every beat of the transition, and no beat carries much less bass than its neighbours.
+    const lowSum = new Float32Array(lowA.length)
+    for (let i = 0; i < lowSum.length; i++) lowSum[i] = lowA[i] + lowB[i]
+    const worstBassOnsetMs = toMs(kicksOnGrid('bass through the transition', lowSum, transition.startMasterBeat + 1, transition.endMasterBeat - 1))
+    const bassPerBeat: number[] = []
+    for (let beat = transition.startMasterBeat; beat < transition.endMasterBeat; beat++) bassPerBeat.push(rmsOf(lowSum, frameOf(beat), frameOf(beat + 1)))
+    const bassMedian = medianOf(bassPerBeat)
+    const weakestBassDb = 20 * Math.log10(Math.min(...bassPerBeat) / bassMedian)
+    smokeAssert(weakestBassDb > -3, `a beat of the transition has ${weakestBassDb.toFixed(1)} dB less bass than the others: a kick is missing or cut short`)
+    // The incoming bass is fully open on the downbeat it takes over on, and the outgoing kick before it was whole.
+    const downbeatFrame = frameOf(transition.moves.low.inEnd)
+    smokeAssert(rmsOf(lowB, downbeatFrame, downbeatFrame + Math.round(beatFrames / 4)) > bassMedian * 0.5, 'the incoming record does not carry the kick on the downbeat of the low swap')
+    smokeAssert(rmsOf(lowA, downbeatFrame - Math.round(beatFrames), downbeatFrame - Math.round(beatFrames * 0.75)) > bassMedian * 0.5, 'the last outgoing kick before the low swap is not at full level')
+
+    // (g) No clicks: a click is a step in the waveform, and a step is energy far above where a low band has any.
+    // The hand-over (half a beat around the swap) must carry no more of it than the same half beat one bar earlier.
+    const clickEnergy = (signal: Float32Array, centreBeat: number): number => {
+      const centre = frameOf(centreBeat)
+      const half = Math.round(beatFrames / 4)
+      const segment = signal.subarray(Math.max(0, centre - half), Math.min(signal.length, centre + half))
+      return rmsOf(isolateBand(segment, sampleRate, 250, 1000, 'high'))
+    }
+    const clickAtSwap = clickEnergy(lowSum, transition.lowSwapMasterBeat)
+    const clickElsewhere = clickEnergy(lowSum, transition.lowSwapMasterBeat - 4)
+    smokeAssert(clickAtSwap <= Math.max(clickElsewhere * 2, reference * 1e-3), `the low hand-over clicks: ${db(clickAtSwap / reference)} above 1 kHz in the low band, ${db(clickElsewhere / reference)} a bar earlier`)
+    // And on the master the largest sample-to-sample step around the swap is no larger than the kicks make anyway.
+    const stepIn = (fromBeat: number, toBeat: number): number => {
+      let worst = 0
+      for (let i = Math.max(1, frameOf(fromBeat)); i < Math.min(mix.master[0].length, frameOf(toBeat)); i++) worst = Math.max(worst, Math.abs(mix.master[0][i] - mix.master[0][i - 1]))
+      return worst
+    }
+    const stepAtSwap = stepIn(transition.lowSwapMasterBeat - 0.5, transition.lowSwapMasterBeat + 0.05)
+    const stepElsewhere = stepIn(transition.startMasterBeat, transition.lowSwapMasterBeat - 1)
+    smokeAssert(stepAtSwap <= stepElsewhere * 1.25, `the master steps by ${stepAtSwap.toFixed(4)} per sample at the low swap; elsewhere in the transition the largest step is ${stepElsewhere.toFixed(4)}`)
+
     note('engine-mix', {
       order: [outgoing.recordId, incoming.recordId],
       transition: { start: transition.startMasterBeat, lowSwap: transition.lowSwapMasterBeat, end: transition.endMasterBeat, moves: transition.moves },
@@ -496,12 +573,196 @@ registerSmokeCheck(
       masterPeak: Math.max(peakOf(mix.master[0]), peakOf(mix.master[1])),
       masterRmsDb: db(masterRms),
       perSecondDb,
+      lufsPerBeatWindow: { before: beatLevel.before, after: beatLevel.after, lowestInTransition: beatLevel.lowest, highestInTransition: beatLevel.highest },
+      lufsMomentary: { before: momentaryLevel.before, after: momentaryLevel.after, lowestInTransition: momentaryLevel.lowest, highestInTransition: momentaryLevel.highest },
+      worstBassOnsetMs,
+      weakestBassBeatDb: weakestBassDb,
+      clickDb: { atSwap: db(clickAtSwap / reference), aBarEarlier: db(clickElsewhere / reference) },
+      masterStep: { atSwap: stepAtSwap, elsewhere: stepElsewhere },
       msMakingRecords: Math.round(madeAt - startedAt),
       msRendering: Math.round(renderedAt - madeAt),
     })
   },
   60000,
 )
+
+/**
+ * Two things only the real engine can show, with or without an audio output:
+ *
+ * - one record on two decks at once (a one-record playlist is mixed into
+ *   itself): both plays are prepared from a single stretch, and each deck must
+ *   still get audio of its own;
+ * - a deck that comes on while its transition is withheld starts with its
+ *   bands shut, and opens only along the transition it is then given.
+ */
+async function sharedAndWithheldDeckChecks(args: {
+  engine: MixEngine
+  events: MixEngineEvent[]
+  template: Play
+  transition: Transition
+  recordOf(play: Play): SelectorRecord
+  analysisOf(play: Play): RecordAnalysis
+  withAudio: boolean
+}): Promise<void> {
+  const { engine, events, template, transition, recordOf, analysisOf, withAudio } = args
+  const errorsBefore = events.filter((event) => event.type === 'error').length
+  // Each deck is put a couple of beats into its Prime Drop, where the record certainly has sound.
+  const playingNow = (id: string, beatsIn: number): Play => ({
+    ...template,
+    id,
+    anchorMasterBeat: Math.floor(engine.nowMasterBeat()) - template.prime.mixInBeats - beatsIn,
+  })
+
+  const twinA = playingNow('twin-a', 2)
+  const twinB = playingNow('twin-b', 6)
+  // Asked for together, as the session controller does for the current and the upcoming play: one stretch, two decks.
+  await Promise.all([engine.prepareDeck(twinA, recordOf(twinA), analysisOf(twinA)), engine.prepareDeck(twinB, recordOf(twinB), analysisOf(twinB))])
+  await engine.scheduleDeck(twinA)
+  await engine.scheduleDeck(twinB)
+  for (const twin of [twinA, twinB]) {
+    smokeAssert(engine.getDeckState(twin.id)?.status === 'scheduled', `deck ${twin.id} of a record on two decks is ${engine.getDeckState(twin.id)?.status}`)
+  }
+  smokeAssert(events.filter((event) => event.type === 'error').length === errorsBefore, 'putting one record on two decks raised an engine error')
+  if (withAudio) {
+    await wait(250)
+    for (const twin of [twinA, twinB]) {
+      const state = engine.getDeckState(twin.id, { meters: true })
+      smokeAssert(state?.audible, `deck ${twin.id} of a record on two decks is not playing`)
+      smokeAssert(state.meters.low + state.meters.mid + state.meters.high > 0.001, `deck ${twin.id} of a record on two decks has no audio`)
+    }
+  }
+  // A third play of it, after both are on: the audio is stretched afresh (or taken from what was kept), never from a spent buffer.
+  const twinC = playingNow('twin-c', 4)
+  await engine.prepareDeck(twinC, recordOf(twinC), analysisOf(twinC))
+  await engine.scheduleDeck(twinC)
+  smokeAssert(engine.getDeckState(twinC.id)?.status === 'scheduled', 'a third play of the same record did not get on a deck')
+  for (const twin of [twinA, twinB, twinC]) engine.releaseDeck(twin.id)
+
+  // The transition into this play is withheld; the deck comes on late, with nothing bringing it in yet.
+  const held = playingNow('held-play', 2)
+  engine.holdDeckSilent(held.id)
+  await engine.prepareDeck(held, recordOf(held), analysisOf(held))
+  await engine.scheduleDeck(held)
+  const shut = engine.getDeckState(held.id)
+  smokeAssert(shut?.status === 'scheduled', 'the withheld deck did not get on')
+  smokeAssert(BANDS.every((band) => shut.autoGain[band] === 0), `a deck whose transition is withheld came on with its bands open (${JSON.stringify(shut.autoGain)})`)
+  await wait(120)
+  const still = engine.getDeckState(held.id, { meters: true })
+  smokeAssert(still && BANDS.every((band) => still.autoGain[band] === 0), 'the withheld deck did not stay shut until its transition')
+  if (withAudio) smokeAssert(still.meters.low + still.meters.mid + still.meters.high < 1e-3, 'the withheld deck is heard before its transition')
+  // The re-timed transition arrives: the bands open along it, from zero.
+  const from = engine.nowMasterBeat() + 0.5
+  const move = { outStart: from, outEnd: from + 0.5, inStart: from, inEnd: from + 0.5 }
+  engine.applyTransition({ ...transition, id: 'held-transition', fromPlayId: 'nobody', toPlayId: held.id, startMasterBeat: from, endMasterBeat: from + 0.5, moves: { low: { ...move }, mid: { ...move }, high: { ...move } } })
+  const justAfter = engine.getDeckState(held.id)
+  smokeAssert(justAfter && BANDS.every((band) => justAfter.autoGain[band] === 0), 'the withheld deck jumped open when its transition was applied')
+  await smokeWaitFor('the withheld deck to open along its transition', () => BANDS.every((band) => engine.getDeckState(held.id)?.autoGain[band] === 1), 3000)
+  // A deck nobody asked to hold back still starts at full level when nothing brings it in (the first record of a session).
+  const free = playingNow('free-play', 2)
+  await engine.prepareDeck(free, recordOf(free), analysisOf(free))
+  await engine.scheduleDeck(free)
+  const open = engine.getDeckState(free.id)
+  smokeAssert(open && BANDS.every((band) => open.autoGain[band] === 1), 'a deck without a transition did not start at full level')
+  engine.releaseDeck(held.id)
+  engine.releaseDeck(free.id)
+}
+
+interface NoAudioLiveArgs {
+  engine: MixEngine
+  events: MixEngineEvent[]
+  first: Play
+  second: Play
+  transition: Transition
+  targetBpm: number
+  recordOf(play: Play): SelectorRecord
+  analysisOf(play: Play): RecordAnalysis
+  advanced: number
+}
+
+/**
+ * 'engine-live' on the simulated clock (no audio output, or SELECTOR_SMOKE_NO_AUDIO=1):
+ * everything the engine derives from the master clock is checked as strictly as
+ * with a device. What only rendered audio can show (meters, and the worklet's
+ * loop roll, brake, scratch and pitch dip) is not looked at here, and the note
+ * says so; 'engine-mix' and the deck core's unit tests cover that code offline.
+ */
+async function liveChecksWithoutAudio({ engine, events, first, second, transition, targetBpm, recordOf, analysisOf, advanced }: NoAudioLiveArgs): Promise<void> {
+  const playing = engine.getDeckState(first.id, { meters: true })
+  smokeAssert(playing?.status === 'scheduled' && playing.audible, `the first deck is ${playing?.status}, audible: ${playing?.audible}`)
+  const expectedBeat = first.startRecordBeat + engine.nowMasterBeat()
+  smokeAssert(Math.abs(playing.nominalRecordBeat - expectedBeat) < 0.05, `the deck is at record beat ${playing.nominalRecordBeat}, the clock says ${expectedBeat}`)
+  smokeAssert(playing.positionRecordBeat === playing.nominalRecordBeat, 'the untouched record is not on its nominal position')
+  smokeAssert(playing.autoGain.low === 1 && playing.autoGain.high === 1, 'the first record does not start at full level')
+  smokeAssert(engine.getMasterLevel() < 1e-4, 'the master shows a level although nothing is rendered')
+  smokeAssert(Math.abs(engine.audibleMasterBeat() - engine.nowMasterBeat()) < 0.05, 'the playhead is not on the simulated clock')
+  // The clock keeps running at the session tempo, not in fits and starts.
+  const beatAt = engine.nowMasterBeat()
+  const wallAt = performance.now()
+  await wait(300)
+  const drift = engine.nowMasterBeat() - beatAt - ((performance.now() - wallAt) / 1000) * (targetBpm / 60)
+  smokeAssert(Math.abs(drift) < 0.02, `the simulated clock drifted ${drift.toFixed(4)} beats from the wall clock in 0.3 s`)
+
+  // The knobs are the engine's own state and stick with or without audio, and every change is announced.
+  engine.loopRoll(first.id, 0.25)
+  engine.loopRoll(first.id, null)
+  engine.brake(first.id, true, 0.1)
+  engine.brake(first.id, false)
+  engine.scratchStart(first.id)
+  engine.scratchMove(first.id, -0.25)
+  engine.scratchEnd(first.id)
+  engine.pitchDip(first.id, 0.9)
+  smokeAssert(engine.getDeckState(first.id)?.user.pitch === 0.9, 'the pitch dip was not noted on the deck')
+  engine.pitchDip(first.id, null)
+  engine.setEq(first.id, 'mid', 1.3)
+  engine.setKill(first.id, 'low', true)
+  engine.setFilter(first.id, -0.5)
+  engine.setEcho(first.id, 0.4)
+  engine.setFader(first.id, 0.8)
+  const knobs = engine.getDeckState(first.id)?.user
+  smokeAssert(knobs && knobs.eq.mid === 1.3 && knobs.kill.low && knobs.filter === -0.5 && knobs.echo === 0.4 && knobs.fader === 0.8 && knobs.pitch === null, 'the knob values did not stick')
+  const controls: string[] = events.filter((event) => event.type === 'control').map((event) => (event.type === 'control' ? event.control : ''))
+  for (const control of ['loopRoll', 'brake', 'scratch', 'pitch', 'eq', 'kill', 'filter', 'echo', 'fader']) {
+    smokeAssert(controls.includes(control), `no event was emitted for ${control}`)
+  }
+
+  // The upcoming deck goes on while the first one plays, long before its transition, and follows the plan.
+  await engine.scheduleDeck(second)
+  const upcoming = engine.getDeckState(second.id)
+  smokeAssert(upcoming?.status === 'scheduled' && !upcoming.audible, 'the upcoming deck should be scheduled and still silent')
+  smokeAssert(upcoming.autoGain.low === 0 && upcoming.autoGain.high === 0, 'the upcoming deck is not held at zero ahead of its transition')
+  smokeAssert(events.some((event) => event.type === 'deck-scheduled' && event.playId === second.id && !event.late), 'no deck-scheduled event for the upcoming deck')
+  smokeAssert(transition.startMasterBeat > engine.nowMasterBeat(), 'the transition has already started; the check has run too slowly to look ahead of it')
+
+  // A deck whose start is already behind the playhead joins at once, in phase.
+  engine.releaseDeck(second.id)
+  const late: Play = { ...second, id: 'late-play', anchorMasterBeat: -4 }
+  await engine.prepareDeck(late, recordOf(late), analysisOf(late))
+  await engine.scheduleDeck(late)
+  const joined = engine.getDeckState(late.id)
+  smokeAssert(events.some((event) => event.type === 'deck-scheduled' && event.playId === late.id && event.late), 'the late deck was not reported as late')
+  smokeAssert(joined?.audible, 'the late deck is not playing by the clock')
+  smokeAssert(Math.abs(joined.nominalRecordBeat - (late.startRecordBeat + engine.nowMasterBeat() + 4)) < 0.05, 'the late deck is not in phase with the clock')
+
+  // A deck that has run to its end is reported as ended, although no worklet is there to say so.
+  const ending: Play = { ...first, endRecordBeat: recordBeatOf(first, engine.nowMasterBeat() + 0.5) }
+  engine.setPlayEnd(ending)
+  await smokeWaitFor('the deck-ended event of the simulated deck', () => events.some((event) => event.type === 'deck-ended' && event.playId === first.id), 3000)
+  smokeAssert(!engine.getDeckState(first.id)?.audible, 'the ended deck still counts as sounding')
+
+  await sharedAndWithheldDeckChecks({ engine, events, template: second, transition, recordOf, analysisOf, withAudio: false })
+
+  note('engine-live', {
+    clock: engine.clockMode,
+    notChecked: 'meters and worklet effects (loop roll, brake, scratch, pitch dip): nothing is rendered without an audio output',
+    sampleRate: engine.sampleRate,
+    beatsInHalfSecond: advanced,
+    events: events.length,
+  })
+  engine.stop()
+  smokeAssert(events.some((event) => event.type === 'stopped'), 'no stopped event')
+  smokeAssert(engine.getDeckIds().length === 0, 'decks survived stop()')
+  smokeAssert(engine.clockMode === 'audio', 'the engine is still on the simulated clock after stop()')
+}
 
 /**
  * The live path: a real AudioContext, the façade the session controller
@@ -527,12 +788,15 @@ registerSmokeCheck(
     const [first, second] = planner.getState().plays as [Play, Play]
     const transition = planner.getState().transitions[0]
 
+    const fallback = clockFallbackOf(await window.selector.app.getInfo())
     const engine = new MixEngine({
       masterGain: 0,
       loadAudio: async (record) => {
         const track = (byId.get(record.id) as DemoRecord).track
         return { channels: track.channels, sampleRate: track.sampleRate, durationSec: track.channels[0].length / track.sampleRate }
       },
+      // As the app's own engine has it in a smoke run: a machine without an output (or SELECTOR_SMOKE_NO_AUDIO=1) runs on the stand-in clock.
+      clockFallback: () => fallback,
     })
     const events: MixEngineEvent[] = []
     engine.subscribe((event) => events.push(event))
@@ -550,17 +814,18 @@ registerSmokeCheck(
       engine.applyTransition(transition)
       void engine.prepareDeck(second, recordOf(second), analysisOf(second))
 
-      // The clock must actually run: without an audio device the context cannot be tested any further.
+      // The clock must run: the context's own when there is an output, its stand-in when there is none.
+      const simulated = engine.clockMode === 'simulated'
+      smokeAssert(!(fallback === 'force' && !simulated), 'SELECTOR_SMOKE_NO_AUDIO=1 did not put the engine on the simulated clock')
+      smokeAssert(!(fallback === 'none' && simulated), 'the engine runs on a simulated clock outside the smoke test')
       const clockStart = engine.nowMasterBeat()
       await wait(500)
       const advanced = engine.nowMasterBeat() - clockStart
-      if (advanced === 0) {
-        // No output device (a bare CI machine): the context never runs, so there is nothing live to observe.
-        // The same engine code is still exercised numerically by 'engine-mix'.
-        note('engine-live', { skipped: 'the AudioContext clock does not advance on this machine' })
+      smokeAssert(advanced > 0.5 && advanced < 2.5, `the master clock (${engine.clockMode}) advanced ${advanced.toFixed(2)} beats in 0.5 s at ${targetBpm} BPM`)
+      if (simulated) {
+        await liveChecksWithoutAudio({ engine, events, first, second, transition, targetBpm, recordOf, analysisOf, advanced })
         return
       }
-      smokeAssert(advanced > 0.5 && advanced < 2.5, `the master clock advanced ${advanced.toFixed(2)} beats in 0.5 s at ${targetBpm} BPM`)
 
       const playing = engine.getDeckState(first.id, { meters: true })
       smokeAssert(playing?.status === 'scheduled' && playing.audible, `the first deck is ${playing?.status}, audible: ${playing?.audible}`)
@@ -642,7 +907,9 @@ registerSmokeCheck(
       smokeAssert(joined?.audible, 'the late deck did not start playing')
       smokeAssert(Math.abs(joined.nominalRecordBeat - (late.startRecordBeat + engine.nowMasterBeat() + 4)) < 0.05, 'the late deck is not in phase with the clock')
 
-      note('engine-live', { sampleRate: engine.sampleRate, beatsInHalfSecond: advanced, events: events.length })
+      await sharedAndWithheldDeckChecks({ engine, events, template: second, transition, recordOf, analysisOf, withAudio: true })
+
+      note('engine-live', { clock: engine.clockMode, sampleRate: engine.sampleRate, beatsInHalfSecond: advanced, events: events.length })
       engine.stop()
       smokeAssert(events.some((event) => event.type === 'stopped'), 'no stopped event')
       smokeAssert(engine.getDeckIds().length === 0, 'decks survived stop()')

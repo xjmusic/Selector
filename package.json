@@ -1,9 +1,9 @@
 {
   "name": "selector",
-  "productName": "Selector",
+  "productName": "XJ Selector",
   "version": "0.1.0",
   "description": "Next-gen Record Party",
-  "author": "XJ Music",
+  "author": "Outright Mental Inc",
   "homepage": "https://github.com/xjmusic/Selector",
   "repository": {
     "type": "git",
@@ -11,6 +11,7 @@
   },
   "license": "UNLICENSED",
   "private": true,
+  "packageManager": "pnpm@9.15.9",
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",

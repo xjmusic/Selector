@@ -164,7 +164,7 @@ export class OAuthAccount {
     })
     const refreshToken = typeof body.refresh_token === 'string' ? body.refresh_token : ''
     if (typeof body.access_token !== 'string' || refreshToken === '') {
-      throw new ProviderError('http', `${spec.label} did not issue a refresh token. Remove Selector's access in your ${spec.label} account and connect again.`)
+      throw new ProviderError('http', `${spec.label} did not issue a refresh token. Remove XJ Selector's access in your ${spec.label} account and connect again.`)
     }
     this.generation++
     await this.store({ accessToken: body.access_token, refreshToken, expiresAt: this.expiryOf(body) })

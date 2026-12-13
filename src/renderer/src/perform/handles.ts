@@ -4,6 +4,7 @@
  * corners; this module says where they are, which may still be moved, which
  * one is under the pointer and what a drag of it asks of the planner.
  */
+import { bandGainsAt } from '@core/transition'
 import { BANDS } from '@shared/types'
 import type { Band, BandMove, Transition, TransitionId } from '@shared/types'
 import { snapBeat, xOfBeat, type TimelineLayout, type TimelineView } from './timelineMath'
@@ -39,7 +40,7 @@ export const HANDLE_LABEL: Record<MoveKey, string> = {
 export interface HandleContext {
   /** Scheduling clock: what the planner measures "the past" against. */
   clockBeat: number
-  /** The transition is being held or was delayed by a late deck; the controller refuses edits. */
+  /** The transition is being withheld because its deck is not on yet; the controller refuses edits until it joins. */
   held: boolean
   /** No session is playing. */
   stopped?: boolean
@@ -56,7 +57,7 @@ export function handlesOf(transition: Transition, context: HandleContext): Handl
       let reason: string | undefined
       if (context.stopped) reason = 'The session is not playing.'
       else if (finished) reason = 'This transition has already finished.'
-      else if (context.held) reason = 'This transition was re-timed for a late deck and can no longer be edited.'
+      else if (context.held) reason = 'This transition is on hold for a late deck; it can be edited again once the record has joined.'
       else if (beat < context.clockBeat) reason = 'Already played: this part of the move is in the past.'
       out.push({ id: handleId(transition.id, band, key), transitionId: transition.id, band, key, beat, level: LEVEL[key], disabled: reason !== undefined, reason })
     }
@@ -135,22 +136,31 @@ export function editedBands(transition: Pick<Transition, 'moves'>): Band[] {
   return BANDS.filter((band) => transition.moves[band].edited === true)
 }
 
-/** Polyline (master beat, gain) of one side of a band move across the transition window. */
+/** Pieces a drawn fade is split into: enough for the curve to read as a curve at any zoom. */
+const RAMP_CURVE_STEPS = 24
+
+/**
+ * Polyline (master beat, gain) of one side of a band move across the
+ * transition window. Between the two corners it follows the band's fade law,
+ * so what is drawn is the gain the engine plays, not a straight line.
+ */
 export function rampPoints(transition: Pick<Transition, 'startMasterBeat' | 'endMasterBeat' | 'moves'>, band: Band, side: 'out' | 'in'): { beat: number; gain: number }[] {
   const move = transition.moves[band]
   const a = transition.startMasterBeat
   const b = Math.max(a, transition.endMasterBeat)
-  return side === 'out'
-    ? [
-        { beat: a, gain: 1 },
-        { beat: move.outStart, gain: 1 },
-        { beat: move.outEnd, gain: 0 },
-        { beat: b, gain: 0 },
-      ]
-    : [
-        { beat: a, gain: 0 },
-        { beat: move.inStart, gain: 0 },
-        { beat: move.inEnd, gain: 1 },
-        { beat: b, gain: 1 },
-      ]
+  const from = side === 'out' ? move.outStart : move.inStart
+  const to = side === 'out' ? move.outEnd : move.inEnd
+  const before = side === 'out' ? 1 : 0
+  const points = [
+    { beat: a, gain: before },
+    { beat: from, gain: before },
+  ]
+  if (to > from) {
+    for (let step = 1; step < RAMP_CURVE_STEPS; step++) {
+      const beat = from + ((to - from) * step) / RAMP_CURVE_STEPS
+      points.push({ beat, gain: bandGainsAt(band, move, beat)[side] })
+    }
+  }
+  points.push({ beat: to, gain: 1 - before }, { beat: b, gain: 1 - before })
+  return points
 }

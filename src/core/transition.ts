@@ -20,6 +20,52 @@ export const PHRASE_BONUS = 0.15
 const CENTRE_PULL = 0.05
 /** Longest high-band fade, in bars; beyond this a fade stops sounding like a blend and starts sounding like a leak. */
 const MAX_HIGH_FADE_BARS = 8
+/**
+ * Length, in beats, of each half of the low hand-over: the outgoing bass closes
+ * over this long, then the incoming bass opens over this long and is fully up
+ * exactly on the downbeat. An eighth of a beat is about 60 ms at 126 BPM:
+ * several cycles of the lowest notes, so the fade does not click, yet all of it
+ * sits in the tail of the outgoing record's last kick, so no kick goes missing.
+ */
+export const LOW_HANDOVER_BEATS = 0.125
+
+// --- fade laws -----------------------------------------------------------------
+
+/**
+ * Shape of a fade between its two corner points. The corner points of a
+ * BandMove are what the human sees and drags, in beats; the law says how the
+ * gain travels between them, and is the same function for the engine's
+ * automation and for the curves drawn on the timeline.
+ *
+ * - `linear`       straight line (kept for tests and tools; no band uses it).
+ * - `equal-power`  quarter sine: in² + out² = 1, so two unrelated signals
+ *                  crossing over keep their summed power. A linear crossfade
+ *                  dips 3 dB in the middle.
+ * - `smooth`       raised cosine: no corners at either end, for fades so short
+ *                  that a corner would be heard as a click.
+ */
+export type FadeLaw = 'linear' | 'equal-power' | 'smooth'
+
+/**
+ * The law each band fades by. Mids and highs of two records overlap, so they
+ * cross at equal power. Lows never overlap (README 9i); their fades are a
+ * fraction of a beat and only have to be click-free.
+ */
+export function fadeLawOf(band: Band): FadeLaw {
+  return band === 'low' ? 'smooth' : 'equal-power'
+}
+
+/**
+ * Gain of a fade-in at `progress` 0..1 (clamped). A fade-out by the same law is
+ * `fadeGain(law, 1 - progress)`. Exactly 0 at 0 and exactly 1 at 1 for every law.
+ */
+export function fadeGain(law: FadeLaw, progress: number): number {
+  if (!(progress > 0)) return 0
+  if (progress >= 1) return 1
+  if (law === 'equal-power') return Math.sin((progress * Math.PI) / 2)
+  if (law === 'smooth') return 0.5 - 0.5 * Math.cos(progress * Math.PI)
+  return progress
+}
 
 export interface TransitionInput {
   id: TransitionId
@@ -92,6 +138,8 @@ function chooseLowSwap(window: Window, similarity: readonly number[]): SwapChoic
   return best as SwapChoice
 }
 
+const formatHandover = (beats: number): string => (beats === 0.125 ? 'an eighth of a beat' : `${beats} of a beat`)
+
 function describeSwap(choice: SwapChoice, similarity: readonly number[], measured: boolean): string {
   const position = choice.bar === 0 ? 'the very start of the transition' : `bar line ${choice.bar} of ${similarity.length}`
   if (!choice.interior) {
@@ -139,20 +187,22 @@ export function planTransition(input: TransitionInput): Transition {
     `Transition window of ${formatBars(length / beatsPerBar)}, from the outgoing Postprime Break to ${cutShort ? 'the end of the outgoing audio (before the incoming Prime Drop)' : 'the incoming Prime Drop, which plays solo'}.`,
   )
 
-  // Low: never both at once. The outgoing bass is gone exactly at the swap; the incoming bass starts there.
+  // Low: never both at once, and never neither for longer than the tail of one kick. The hand-over is
+  // tucked in just ahead of the chosen bar line: the outgoing record keeps every kick up to the last beat
+  // of the bar, its bass closes in that kick's tail, and the incoming bass is fully open on the downbeat,
+  // so the incoming record owns the kick on the 1 and no beat is left without one.
   const measured = Boolean(input.outgoingAnalysis && input.incomingAnalysis)
   const choice = chooseLowSwap(window, similarity)
-  const swap = start + choice.bar * beatsPerBar
-  const lowFade = beatsPerBar >= 4 ? 2 : 1
-  const low: BandMove = {
-    outStart: Math.max(start, swap - lowFade),
-    outEnd: swap,
-    inStart: swap,
-    inEnd: Math.min(end, swap + lowFade),
-  }
+  const downbeat = start + choice.bar * beatsPerBar
+  // On the very first beat of the window there is no "just ahead": the incoming audio starts there, so it is a cut.
+  const handover = choice.bar > 0 ? LOW_HANDOVER_BEATS : 0
+  const swap = downbeat - handover
+  const low: BandMove = { outStart: swap - handover, outEnd: swap, inStart: swap, inEnd: downbeat }
   rationale.push(describeSwap(choice, similarity, measured))
   rationale.push(
-    `Low: outgoing fades out over ${formatBeats(low.outEnd - low.outStart)} ending on the swap, incoming fades in over ${formatBeats(low.inEnd - low.inStart)} starting on it, so the two basses are never heard together.`,
+    handover > 0
+      ? `Low: the outgoing bass closes over ${formatHandover(handover)} in the tail of its last kick and the incoming bass opens over the same span right after it, fully up on the downbeat, so the two basses are never heard together and no kick is missing.`
+      : 'Low: a cut on the first beat of the window: the incoming bass takes over with its first kick, so the two basses are never heard together.',
   )
 
   // Mid: a crossfade about a bar long, centred on the last phrase boundary before the low swap, or on the swap itself.
@@ -164,7 +214,7 @@ export function planTransition(input: TransitionInput): Transition {
   const midTo = clamp(Math.max(pivot + half, midFrom + Math.min(2 * half, length)), start, end)
   const mid: BandMove = { outStart: midFrom, outEnd: midTo, inStart: midFrom, inEnd: midTo }
   rationale.push(
-    `Mid: crossfade over ${formatBeats(midTo - midFrom)} around ${pivotBar === choice.bar ? 'the low swap' : `bar line ${pivotBar}, the phrase boundary before the low swap`}, keeping the overlap brief.`,
+    `Mid: equal-power crossfade over ${formatBeats(midTo - midFrom)} around ${pivotBar === choice.bar ? 'the low swap' : `bar line ${pivotBar}, the phrase boundary before the low swap`}, keeping the overlap brief.`,
   )
 
   // High: the forgiving band. Incoming highs arrive first and slowly; outgoing highs are the last thing to leave.
@@ -178,19 +228,29 @@ export function planTransition(input: TransitionInput): Transition {
   return { ...base, moves: { low, mid, high }, lowSwapMasterBeat: swap, barSimilarity: similarity, rationale }
 }
 
-/** 0 before `from`, 1 from `to` on, linear between. A zero-length ramp is a step at that beat. */
-function ramp(from: number, to: number, beat: number): number {
+/** Progress 0..1 of a ramp: 0 before `from`, 1 from `to` on. A zero-length ramp is a step at that beat. */
+function progressOf(from: number, to: number, beat: number): number {
   if (beat >= to) return 1
   if (beat <= from) return 0
   return (beat - from) / (to - from)
 }
 
-/** Linear gains of one band at `masterBeat`: `out` for the outgoing record, `in` for the incoming one. */
-export function gainsAt(move: BandMove, masterBeat: number): { out: number; in: number } {
+/**
+ * Gains of one band at `masterBeat`: `out` for the outgoing record, `in` for
+ * the incoming one, along straight lines between the corner points unless a
+ * `law` is given. What is heard is `bandGainsAt`.
+ */
+export function gainsAt(move: BandMove, masterBeat: number, law: FadeLaw = 'linear'): { out: number; in: number } {
   return {
-    out: 1 - ramp(move.outStart, move.outEnd, masterBeat),
-    in: ramp(move.inStart, move.inEnd, masterBeat),
+    // The fade-out is the mirror image of the fade-in, so an equal-power pair sums to constant power.
+    out: fadeGain(law, 1 - progressOf(move.outStart, move.outEnd, masterBeat)),
+    in: fadeGain(law, progressOf(move.inStart, move.inEnd, masterBeat)),
   }
+}
+
+/** Gains of `band` at `masterBeat` as the engine plays them: the move's corner points joined by the band's fade law. */
+export function bandGainsAt(band: Band, move: BandMove, masterBeat: number): { out: number; in: number } {
+  return gainsAt(move, masterBeat, fadeLawOf(band))
 }
 
 type MoveKey = 'outStart' | 'outEnd' | 'inStart' | 'inEnd'
@@ -286,4 +346,111 @@ export function replanTransition(transition: Transition, input: Omit<TransitionI
     lowSwapMasterBeat: transition.moves.low.edited ? moves.low.outEnd : fresh.lowSwapMasterBeat,
     rationale,
   }
+}
+
+// --- a late incoming deck -------------------------------------------------------
+
+/** A late record still gets at least this long a blend when the outgoing audio allows it. */
+export const MIN_LATE_WINDOW_BEATS = 4
+/** Fade-in of a late record that has nothing left to blend with. */
+export const LATE_FADE_IN_BEATS = 1
+
+/**
+ * The transition as it can still be played when the incoming deck only came on
+ * at `joinBeat`, after the planned start. The planned choreography is kept and
+ * compressed into what is left of the window (order of the moves, and with it
+ * "never two basses at once", survives a monotone remap).
+ *
+ * `blendUntilMasterBeat` is where the blend has to be over at the latest: the
+ * end of the audio that is really being mixed out of, and never later than the
+ * incoming Prime Drop, which plays solo (README 9e). The caller that knows the
+ * two plays works it out (see `SessionPlanner.delayTransition`). If almost
+ * nothing of the planned window is left, the moves are given up to
+ * MIN_LATE_WINDOW_BEATS, but only as far as that limit. If the deck joins at or
+ * after the limit there is nothing left to blend: the outgoing record is cut
+ * on the join and the incoming one fades in on its own.
+ *
+ * `startMasterBeat` stays the planned one (it is the incoming anchor, README
+ * 9f, and bars are counted from it); `endMasterBeat` is where the moves now
+ * end. The result carries `delayed`, so later edits and resets know the floor
+ * under its moves. Delaying a transition that already is delayed re-times it
+ * from its current moves.
+ */
+export function delayTransition(transition: Transition, joinBeat: number, blendUntilMasterBeat: number): Transition {
+  const { startMasterBeat: start, endMasterBeat: end } = transition
+  if (!(joinBeat > start)) return transition
+  const delayed = { joinMasterBeat: joinBeat, blendUntilMasterBeat }
+
+  if (joinBeat >= blendUntilMasterBeat) {
+    const fadeEnd = joinBeat + LATE_FADE_IN_BEATS
+    const moves = mapMoves(transition, () => ({ outStart: joinBeat, outEnd: joinBeat, inStart: joinBeat, inEnd: fadeEnd }))
+    return {
+      ...transition,
+      moves,
+      endMasterBeat: fadeEnd,
+      lowSwapMasterBeat: joinBeat,
+      delayed,
+      rationale: [
+        ...transition.rationale,
+        `Delayed: the incoming record was only ready on master beat ${joinBeat.toFixed(1)}, after the point where the blend had to be over (the end of the outgoing audio or its own Prime Drop), so the outgoing record is cut there and it fades in on its own over ${LATE_FADE_IN_BEATS} beat.`,
+      ],
+    }
+  }
+
+  const newEnd = Math.min(blendUntilMasterBeat, Math.max(end, joinBeat + MIN_LATE_WINDOW_BEATS))
+  const span = end - start
+  const scale = span > 0 ? (newEnd - joinBeat) / span : 0
+  const map = (beat: number): number => joinBeat + (Math.min(end, Math.max(start, beat)) - start) * scale
+  const moves = mapMoves(transition, (move) => ({
+    outStart: map(move.outStart),
+    outEnd: map(move.outEnd),
+    inStart: map(move.inStart),
+    inEnd: map(move.inEnd),
+  }))
+  // A squeezed window puts the low swap anywhere; put it back on a kick, unless a human chose the spot.
+  if (!transition.moves.low.edited) moves.low = reseatLowHandover(moves.low.inEnd, joinBeat, newEnd, start, transition.beatsPerBar) ?? moves.low
+  return {
+    ...transition,
+    moves,
+    endMasterBeat: newEnd,
+    lowSwapMasterBeat: moves.low.outEnd,
+    delayed,
+    rationale: [
+      ...transition.rationale,
+      `Delayed: the incoming record was only ready on master beat ${joinBeat.toFixed(1)} (${(joinBeat - start).toFixed(1)} beats late), so the planned moves were compressed into the ${(newEnd - joinBeat).toFixed(1)} beats up to master beat ${newEnd.toFixed(1)}.`,
+    ],
+  }
+}
+
+/**
+ * The low hand-over of a re-timed transition, moved to the kick nearest to
+ * where the squeeze put it: a bar line (counted from `start`) when one is
+ * within two beats, else a whole beat. Undefined when no whole beat is left
+ * between `from` and `to`; the squeezed move is then as good as it gets.
+ */
+function reseatLowHandover(wanted: number, from: number, to: number, start: number, beatsPerBar: number): BandMove | undefined {
+  const firstBeat = Math.ceil(from - 1e-9)
+  const lastBeat = Math.floor(to + 1e-9)
+  if (lastBeat < firstBeat) return undefined
+  let beat = clamp(Math.round(wanted), firstBeat, lastBeat)
+  const bars = (wanted - start) / beatsPerBar
+  for (const bar of [Math.round(bars), Math.floor(bars), Math.ceil(bars)]) {
+    const line = start + bar * beatsPerBar
+    if (line >= firstBeat && line <= lastBeat && Math.abs(line - wanted) <= 2) {
+      beat = line
+      break
+    }
+  }
+  // With no room ahead of that beat for the two short fades, the incoming bass takes over with a cut on the kick.
+  const handover = beat - 2 * LOW_HANDOVER_BEATS >= from ? LOW_HANDOVER_BEATS : 0
+  return { outStart: beat - 2 * handover, outEnd: beat - handover, inStart: beat - handover, inEnd: beat }
+}
+
+function mapMoves(transition: Transition, remap: (move: BandMove) => BandMove): Transition['moves'] {
+  const moves = { ...transition.moves }
+  for (const band of BANDS) {
+    const source = transition.moves[band]
+    moves[band] = { ...remap(source), ...(source.edited ? { edited: true } : {}) }
+  }
+  return moves
 }

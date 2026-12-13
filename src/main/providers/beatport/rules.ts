@@ -4,9 +4,17 @@
  * Electron so they are unit-tested.
  */
 
+import { normaliseText } from '../../store/trackMatching'
+
 export const BEATPORT_HOME = 'https://www.beatport.com/'
-/** Redirects to Beatport's identity host (account.beatport.com) and back to the store once signed in. */
-export const BEATPORT_LOGIN = 'https://www.beatport.com/account/login'
+/**
+ * Where Connect sends the window. Beatport has no sign-in page that can be
+ * linked to: its sign-in is started by the "Login" button in the page header
+ * (`/account/login` merely redirects to the home page, checked December 2026),
+ * so the window opens the store and the human presses that button. The
+ * Connections screen says so.
+ */
+export const BEATPORT_SIGN_IN_START = BEATPORT_HOME
 export const BEATPORT_PARTITION = 'persist:beatport'
 
 /**
@@ -60,6 +68,32 @@ export function beatportSearchUrl(record: { title: string; artists: readonly str
     .join(' ')
     .replace(/\s+/g, ' ')
   return `https://www.beatport.com/search/tracks?q=${encodeURIComponent(query)}`
+}
+
+/** Words that say which version a track is, or nothing at all; sharing one of them does not make two tracks alike. */
+const GENERIC_WORDS = new Set([
+  'original', 'extended', 'radio', 'club', 'dub', 'mix', 'remix', 'edit', 'version', 'instrumental', 'feat', 'ft',
+  'featuring', 'vs', 'the', 'and', 'of', 'in', 'on', 'to',
+])
+
+const significantWords = (text: string): string[] =>
+  normaliseText(text)
+    .split(' ')
+    .filter((word) => word.length >= 2 && !GENERIC_WORDS.has(word))
+
+/**
+ * Whether a downloaded file's name could plausibly be the given record: it
+ * shares at least one significant word with the record's title or artists.
+ * Deliberately weak. Beatport builds the name from a pattern the user chose,
+ * which may leave the title out, so "no" only ever means "ask the human"
+ * (the file is kept and offered for a one-click attach), never "reject". A
+ * record or file name without any significant word cannot be judged and passes.
+ */
+export function downloadNameMatches(fileName: string, record: { title: string; artists: readonly string[] }): boolean {
+  const inName = new Set(significantWords(fileName.replace(/\.[^.]*$/, '')))
+  const wanted = [record.title, ...record.artists].flatMap(significantWords)
+  if (inName.size === 0 || wanted.length === 0) return true
+  return wanted.some((word) => inName.has(word))
 }
 
 export interface CookieLike {

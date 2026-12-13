@@ -4,7 +4,7 @@ import { PROVIDER_LABEL, useLibrary } from '@renderer/state/library'
 import { attempt, toast } from '@renderer/state/toasts'
 import { Icon } from '@renderer/components/Icon'
 import { ProviderIcon } from '@renderer/components/badges'
-import { PROVIDER_GUIDES, renderStep } from './instructions'
+import { PROVIDER_GUIDES, errorHint, renderStep } from './instructions'
 
 const isSyncProvider = (provider: ConnectionProvider): provider is SyncProvider => provider !== 'beatport'
 
@@ -81,6 +81,7 @@ export function ConnectionCard({ state }: { state: ConnectionState }) {
   }
 
   const consoleUrl = guide.consoleUrl
+  const hint = errorHint(provider, state.error)
 
   return (
     <section className="panel connection-card" aria-label={name}>
@@ -104,6 +105,7 @@ export function ConnectionCard({ state }: { state: ConnectionState }) {
             {state.error}
           </p>
         )}
+        {hint && <p className="muted selectable">{hint}</p>}
 
         {needsClient && (
           <>

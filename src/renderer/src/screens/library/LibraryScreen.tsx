@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Playlist, PlaylistId, SelectorRecord } from '@shared/types'
+import type { Playlist, PlaylistId, RecordId, SelectorRecord } from '@shared/types'
 import {
   PROVIDER_LABEL,
   countStatuses,
@@ -17,7 +17,9 @@ import { attempt, toast } from '@renderer/state/toasts'
 import { Icon } from '@renderer/components/Icon'
 import { ConfirmDialog, PromptDialog } from '@renderer/components/Modal'
 import { PlaylistSidebar } from './PlaylistSidebar'
-import { RecordsTable, type RecordActions } from './RecordsTable'
+import { RecordsTable, type RecordActions, type RowSelection } from './RecordsTable'
+import { AddToPlaylistDialog } from './AddToPlaylistDialog'
+import { describeAdded, removablePlaylist, toggleSelection, visibleSelection } from './playlistMembership'
 import { WorkflowGuide } from './WorkflowGuide'
 import { KeptDownloads } from './KeptDownloads'
 import { DemoJobBanner } from './DemoJobBanner'
@@ -30,6 +32,7 @@ type Dialog =
   | { kind: 'delete-playlist'; playlist: Playlist }
   | { kind: 'delete-record'; record: SelectorRecord }
   | { kind: 'detach-audio'; record: SelectorRecord }
+  | { kind: 'add-to-playlist'; recordIds: RecordId[]; recordTitle?: string }
 
 const STATUS_TABS: { value: StatusFilter; label: string }[] = [
   { value: 'all', label: 'All' },
@@ -62,6 +65,61 @@ export function LibraryScreen() {
   const scoped = useMemo(() => (selectedId ? recordsOfPlaylist(library, selectedId) : library.records), [library, selectedId])
   const counts = useMemo(() => countStatuses(filterRecords(scoped, { status: 'all', text })), [scoped, text])
   const visible = useMemo(() => sortRecords(filterRecords(scoped, { status, text }), sort), [scoped, status, text, sort])
+
+  // ---- Selection ----------------------------------------------------------
+
+  const [selection, setSelection] = useState<ReadonlySet<RecordId>>(() => new Set())
+  // The row a shift-click extends from. A ref: it changes nothing on screen.
+  const selectionAnchor = useRef<RecordId | null>(null)
+  const visibleIds = useMemo(() => visible.map((record) => record.id), [visible])
+  // Only rows that can be seen are ever acted on: a filter must not leave hidden records in "3 selected".
+  const selectedIds = useMemo(() => visibleSelection(selection, visibleIds), [selection, visibleIds])
+  const clearSelection = useCallback((): void => {
+    selectionAnchor.current = null
+    setSelection(new Set())
+  }, [])
+  // A selection belongs to the list it was made in.
+  useEffect(clearSelection, [selectedId, clearSelection])
+
+  const rowSelection = useMemo<RowSelection>(
+    () => ({
+      selected: selection,
+      onToggle: (recordId, range) => {
+        // Read now: the updater below runs later, when the anchor has already moved on to this row.
+        const anchor = selectionAnchor.current
+        selectionAnchor.current = recordId
+        setSelection((current) => toggleSelection(current, visibleIds, recordId, anchor, range))
+      },
+      onToggleAll: () => {
+        selectionAnchor.current = null
+        setSelection((current) => (visibleIds.every((id) => current.has(id)) ? new Set() : new Set(visibleIds)))
+      },
+    }),
+    [selection, visibleIds],
+  )
+
+  const removable = removablePlaylist(playlist)
+
+  const addToPlaylist = useCallback(
+    async (target: Playlist, recordIds: RecordId[]): Promise<void> => {
+      const before = new Set(target.recordIds)
+      const updated = await attempt('Could not add to the playlist', () => window.selector.library.addToPlaylist(target.id, recordIds))
+      if (!updated) return
+      toast.success(describeAdded(updated.name, recordIds.length, updated.recordIds.filter((id) => !before.has(id)).length))
+      clearSelection()
+    },
+    [clearSelection],
+  )
+
+  const removeFromPlaylist = useCallback(
+    async (target: Playlist, recordIds: RecordId[]): Promise<void> => {
+      const updated = await attempt('Could not remove from the playlist', () => window.selector.library.removeFromPlaylist(target.id, recordIds))
+      if (!updated) return
+      toast.success(`Removed ${recordIds.length} record${recordIds.length === 1 ? '' : 's'} from "${updated.name}"`)
+      clearSelection()
+    },
+    [clearSelection],
+  )
 
   // ---- Import ------------------------------------------------------------
 
@@ -151,8 +209,10 @@ export function LibraryScreen() {
       reveal: (record) => void attempt('Could not open the folder', () => window.selector.library.reveal(record.id)),
       detach: (record) => setDialog({ kind: 'detach-audio', record }),
       remove: (record) => setDialog({ kind: 'delete-record', record }),
+      addToPlaylist: (record) => setDialog({ kind: 'add-to-playlist', recordIds: [record.id], recordTitle: record.title }),
+      removeFromPlaylist: (record, from) => void removeFromPlaylist(from, [record.id]),
     }),
-    [go],
+    [go, removeFromPlaylist],
   )
 
   const closeDialog = (): void => setDialog(null)
@@ -197,7 +257,7 @@ export function LibraryScreen() {
             message={
               <>
                 <p>
-                  <strong>{dialog.playlist.name}</strong> will be removed from Selector.
+                  <strong>{dialog.playlist.name}</strong> will be removed from XJ Selector.
                   {dialog.playlist.provider !== 'local' && ` Nothing changes on ${PROVIDER_LABEL[dialog.playlist.provider]}.`}
                 </p>
                 <p>Records with audio, and records that are in another playlist, are kept. Wanted records only this playlist refers to are removed.</p>
@@ -228,6 +288,24 @@ export function LibraryScreen() {
             onConfirm={() => {
               closeDialog()
               void attempt('Could not detach the audio', () => window.selector.library.detachAudio(dialog.record.id))
+            }}
+          />
+        )
+      case 'add-to-playlist':
+        return (
+          <AddToPlaylistDialog
+            recordIds={dialog.recordIds}
+            recordTitle={dialog.recordTitle}
+            onClose={closeDialog}
+            onPick={(target) => {
+              closeDialog()
+              void addToPlaylist(target, dialog.recordIds)
+            }}
+            onCreate={(name) => {
+              closeDialog()
+              void attempt('Could not create the playlist', () => window.selector.library.createLocalPlaylist(name)).then((created) => {
+                if (created) void addToPlaylist(created, dialog.recordIds)
+              })
             }}
           />
         )
@@ -264,7 +342,18 @@ export function LibraryScreen() {
 
   const body = () => {
     if (libraryEmpty) return <WorkflowGuide onNewPlaylist={() => setDialog({ kind: 'create-playlist' })} onImport={() => void importAudio()} />
-    if (visible.length > 0) return <RecordsTable records={visible} sort={sort} onSort={(key) => setSort((s) => nextSort(s, key))} actions={recordActions} />
+    if (visible.length > 0) {
+      return (
+        <RecordsTable
+          records={visible}
+          sort={sort}
+          onSort={(key) => setSort((s) => nextSort(s, key))}
+          actions={recordActions}
+          selection={rowSelection}
+          removableFrom={removable}
+        />
+      )
+    }
     if (scoped.length > 0) {
       return (
         <div className="empty">
@@ -396,6 +485,35 @@ export function LibraryScreen() {
 
         <DemoJobBanner />
         <KeptDownloads />
+
+        {selectedIds.length > 0 && (
+          <div className="selection-bar" role="region" aria-label="Selected records" data-testid="library-selection-bar">
+            <span className="num">{selectedIds.length} selected</span>
+            <span className="grow" />
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setDialog({ kind: 'add-to-playlist', recordIds: selectedIds })}
+              data-testid="library-add-to-playlist"
+            >
+              Add to playlist ▸
+            </button>
+            {removable && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void removeFromPlaylist(removable, selectedIds)}
+                title="Records with audio stay in the library. A wanted record that is in no other playlist is removed."
+                data-testid="library-remove-from-playlist"
+              >
+                Remove from this playlist
+              </button>
+            )}
+            <button type="button" className="btn btn-sm btn-ghost" onClick={clearSelection}>
+              Clear
+            </button>
+          </div>
+        )}
 
         <div className="library-body">{body()}</div>
       </section>

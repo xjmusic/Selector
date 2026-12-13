@@ -121,6 +121,11 @@ export class SettingsStore {
     return this.queue.run(() => this.write({ ...this.file, libraryDir }))
   }
 
+  /** Resolves once every change queued so far has been written. */
+  flush(): Promise<void> {
+    return this.queue.idle()
+  }
+
   private async write(file: SettingsFile): Promise<void> {
     await writeFileAtomic(this.filePath, JSON.stringify(file, null, 2), { keepBackup: true })
     this.file = file

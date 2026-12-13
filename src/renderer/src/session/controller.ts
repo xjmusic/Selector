@@ -16,6 +16,7 @@
  * `SessionControllerDeps`, so it runs under the unit tests with a fake engine.
  */
 import { SessionPlanner } from '@core/session'
+import { playabilityOf } from '@core/structure'
 import type { CommandResult, SessionLibrary } from '@core/session'
 import { audioEndMasterBeat, audioEndRecordBeat, masterBeatOf, playStartMasterBeat, recordBeatOf } from '@core/timeline'
 import type {
@@ -38,7 +39,6 @@ import {
   HOLD_MARGIN_BEATS,
   JOIN_LEAD_BEATS,
   coarseLock,
-  delayTransition,
   describeUnplayablePlaylist,
   lockInfoOf,
   playlistReadiness,
@@ -48,6 +48,8 @@ import {
 /** The part of the MixEngine the controller drives. The real engine satisfies it as is; tests pass a fake. */
 export interface SessionEngine {
   readonly isRunning: boolean
+  /** 'simulated' when the engine found no running audio clock and (in the smoke test only) runs on a stand-in. */
+  readonly clockMode?: 'audio' | 'simulated'
   start(targetBpm: number, leadSec?: number): Promise<number>
   stop(): void
   nowMasterBeat(): number
@@ -60,6 +62,8 @@ export interface SessionEngine {
   releaseDeck(playId: PlayId): void
   applyTransition(transition: Transition): void
   clearOutgoingTransition(playId: PlayId): void
+  /** The transition into this play is withheld: if its deck comes on before one is applied again, it comes on silent. */
+  holdDeckSilent(playId: PlayId): void
   setEq(playId: PlayId, band: Band, value: number): void
   setKill(playId: PlayId, band: Band, on: boolean): void
   setFilter(playId: PlayId, value: number): void
@@ -127,7 +131,7 @@ export interface DeckView {
  * A transition that could not be played as planned because the incoming deck
  * was not on in time.
  * - `waiting`: the outgoing record is being kept at full level until the incoming one is ready;
- * - `delayed`: the incoming record joined at `joinBeat` and the moves were compressed (see `session.transitions`);
+ * - `delayed`: the incoming record joined at `joinBeat` and the planner re-timed the moves (see `session.transitions`); they can be edited again;
  * - `skipped`: the incoming record never made it; the mix went on from the record before it.
  */
 export interface HoldView {
@@ -148,9 +152,9 @@ export interface SessionView {
   /** What is happening while `preparing`. */
   statusDetail: string | null
   /**
-   * The plan as it is being played: the planner's state, with the controller's
-   * own log entries merged in and, for a transition whose record came on late,
-   * the compressed moves and the outgoing play's real end.
+   * The plan as it is being played: the planner's state (its log is the one
+   * log of the session), with the real end of a play whose transition is
+   * being withheld or was taken over by another record.
    */
   session: SessionState
   playlistId: PlaylistId | null
@@ -197,7 +201,6 @@ const SHORT_RUNWAY_SEC = 20
 const RELEASE_GRACE_BEATS = 2
 /** How far ahead the end of the last sounding record is reported as a problem. */
 const RUNNING_OUT_BEATS = 16
-const MAX_LOG_ENTRIES = 500
 /** Continuous knobs are logged once they have been still for this long. */
 const CONTROL_LOG_DEBOUNCE_MS = 450
 
@@ -283,6 +286,24 @@ interface Hold {
   phase: 'waiting' | 'delayed'
   sinceBeat: number
   joinBeat: number
+  /**
+   * The transition's start has passed without its deck, and the log says so. A
+   * hold is opened a little ahead of the start (HOLD_MARGIN_BEATS) so that the
+   * fades are out of the engine before they would begin; until the start has
+   * really been missed nobody is told the record is late, because it may
+   * still make it.
+   */
+  announced: boolean
+  /** The planner has been asked to re-time the transition for the late join. */
+  retimed?: boolean
+}
+
+/** A record whose audio could not be prepared this session. */
+interface Quarantined {
+  /** Identity of the file that failed; a different one is worth another try. */
+  tag: string
+  /** Shown wherever the planner explains why the record is not a candidate. */
+  reason: string
 }
 
 /** What the engine was last told about one planned transition. */
@@ -319,12 +340,12 @@ export class SessionController {
   private readonly applied = new Map<TransitionId, AppliedTransition>()
   /** Analyses of the records in the plan, kept so they outlive the cache they came from. */
   private pinned = new Map<RecordId, RecordAnalysis>()
-  /** Records whose audio could not be prepared this session, with the identity of the file that failed. */
-  private readonly quarantine = new Map<RecordId, string>()
+  /** Records whose audio could not be prepared this session. The planner is told to leave them out. */
+  private readonly quarantine = new Map<RecordId, Quarantined>()
+  /** Plays whose record was found deleted or unplayable in the library, so each is dealt with (and logged) once. */
+  private readonly vanished = new Set<PlayId>()
 
-  private log: LogEntry[] = []
-  private lastPlannerEntry: LogEntry | undefined
-  private absorbedState: SessionState | null = null
+  /** The session as last built for the view; what stays on screen after the planner is let go. */
   private effectiveSession: SessionState = EMPTY_SESSION
   private sessionDirty = true
   private decksDirty = true
@@ -422,9 +443,6 @@ export class SessionController {
     const bpm = settings.targetBpm
     this.sessionBpm = bpm
     this.playlistId = playlistId
-    this.log = []
-    this.lastPlannerEntry = undefined
-    this.absorbedState = null
     this.effectiveSession = { ...EMPTY_SESSION, targetBpm: bpm }
     this.quarantine.clear()
     this.pinned = new Map()
@@ -447,6 +465,8 @@ export class SessionController {
     }
     if (stale()) return stopped()
 
+    // What went wrong in an earlier attempt must still be readable in the log of the attempt that worked.
+    let carried: LogEntry[] = []
     for (let attempt = 1; ; attempt++) {
       const planner = new SessionPlanner({
         settings: this.plannerSettings(),
@@ -454,6 +474,7 @@ export class SessionController {
         getLibrary: () => this.deps.getLibrary(),
         getAnalysis: this.lookupAnalysis,
       })
+      for (const [recordId, entry] of this.quarantine) planner.excludeRecord(recordId, entry.reason)
       const result = planner.start(playlistId)
       if (!result.ok) {
         const library = this.deps.getLibrary()
@@ -464,6 +485,7 @@ export class SessionController {
         const playable = readiness.prepared - readiness.preparedWithoutAnalysis
         return this.fail(playable > 0 ? result.reason : describeUnplayablePlaylist(current, readiness))
       }
+      for (const entry of carried) planner.note(0, entry.kind, entry.message)
       this.attachPlanner(planner)
       this.reconcile()
       const first = planner.getCurrentPlay()
@@ -475,9 +497,10 @@ export class SessionController {
       if (stale()) return stopped()
       if (ready) break
       const reason = track.failed ?? 'it could not be prepared'
+      if (attempt >= MAX_START_ATTEMPTS) return this.fail(`The session could not start: ${reason}`)
+      carried = planner.getState().log.filter((entry) => entry.kind === 'warning')
       this.detachPlanner()
       this.dropAllTracks()
-      if (attempt >= MAX_START_ATTEMPTS) return this.fail(`The session could not start: ${reason}`)
     }
 
     // A record with a short runway reaches its transition within seconds; have the next deck ready before the clock runs.
@@ -502,6 +525,10 @@ export class SessionController {
       return this.fail(messageOf(error))
     }
     if (stale()) return stopped()
+    // Said in the session's own log too: whoever reads it must know that this session made no sound.
+    if (this.engine.clockMode === 'simulated') {
+      this.note('warning', 'No audio output is running: this session follows a simulated clock and makes no sound (automated test mode).')
+    }
 
     this.active = true
     this.status = 'playing'
@@ -517,9 +544,9 @@ export class SessionController {
   stop(): void {
     if (this.status === 'idle' || this.status === 'stopped' || this.status === 'error') return
     this.generation += 1
-    // The planner's last snapshot carries "Session stopped."; take it in before letting go of the planner.
+    // The planner's last snapshot carries "Session stopped.", stamped with where the clock is; keep it before letting go of the planner.
     this.planner?.stop(this.getClockMasterBeat())
-    this.absorb()
+    this.keepSession()
     this.teardown()
     this.status = 'stopped'
     this.statusDetail = null
@@ -630,11 +657,14 @@ export class SessionController {
   onLibraryChanged(): void {
     if (this.quarantine.size > 0) {
       const records = new Map(this.deps.getLibrary().records.map((record) => [record.id, record]))
-      for (const [recordId, tag] of [...this.quarantine]) {
+      for (const [recordId, entry] of [...this.quarantine]) {
         const record = records.get(recordId)
-        if (!record || audioTag(record) !== tag) this.quarantine.delete(recordId)
+        if (record && audioTag(record) === entry.tag) continue
+        this.quarantine.delete(recordId)
+        this.planner?.includeRecord(recordId)
       }
     }
+    this.reviewPlannedRecords()
     const planner = this.planner
     if (!planner || (this.status !== 'playing' && this.status !== 'preparing')) return
     const playlistId = planner.getState().playlistId
@@ -642,6 +672,52 @@ export class SessionController {
     if (!playlist) return
     const missing = this.analysableIds(playlist.recordIds).filter((id) => !this.deps.getAnalysis(id))
     if (missing.length > 0) void this.deps.loadAnalyses(missing).catch(() => undefined)
+  }
+
+  /**
+   * A record of the running plan that was deleted from the library, or that is
+   * no longer playable (its confirmation withdrawn, its audio detached). The
+   * planner only looks at the library when it selects, so a record it has
+   * already planned would be mixed in regardless. The next record is replaced,
+   * also inside the lock window: the human took it away on purpose. Once its
+   * transition has started, or for the record that is playing, the audio is
+   * already on a deck and plays on; the log says so.
+   */
+  private reviewPlannedRecords(): void {
+    const planner = this.playingPlanner()
+    if (!planner) return
+    const library = this.deps.getLibrary()
+    const problemWith = (play: Play): string | undefined => {
+      const record = library.records.find((r) => r.id === play.recordId)
+      if (!record) return 'was removed from the library'
+      const playability = playabilityOf(record, this.lookupAnalysis(record.id))
+      return playability.playable ? undefined : `is no longer playable (${playability.reason})`
+    }
+    const titleOf = (play: Play): string => this.titleOf(play.recordId)
+    const now = this.getClockMasterBeat()
+
+    const upcoming = planner.getUpcomingPlay()
+    if (upcoming && !this.vanished.has(upcoming.id)) {
+      const problem = problemWith(upcoming)
+      if (problem) {
+        this.vanished.add(upcoming.id)
+        if (now < upcoming.anchorMasterBeat) {
+          // Logs the replacement itself, or a warning when the playlist has nothing else to offer.
+          planner.replaceUpcoming(now, `${titleOf(upcoming)} ${problem}.`)
+        } else {
+          this.note('warning', `${titleOf(upcoming)} ${problem}, but its transition has already started: it plays on from the deck it is on.`)
+        }
+      }
+    }
+    const current = planner.getCurrentPlay()
+    if (current && !this.vanished.has(current.id)) {
+      const problem = problemWith(current)
+      if (problem) {
+        this.vanished.add(current.id)
+        this.note('warning', `${titleOf(current)} ${problem} while it is playing: it plays on from the deck it is on and is not selected again.`)
+      }
+    }
+    this.publish()
   }
 
   // --- live controls (README 10) -----------------------------------------------------
@@ -763,9 +839,8 @@ export class SessionController {
     return { ...this.settings, targetBpm: this.sessionBpm }
   }
 
-  /** The planner's view of the analyses: the cache, backed by what the plan already holds, minus what failed to play. */
+  /** The planner's view of the analyses: the cache, backed by what the plan already holds. */
   private readonly lookupAnalysis = (recordId: RecordId): RecordAnalysis | null => {
-    if (this.quarantine.has(recordId)) return null
     return this.deps.getAnalysis(recordId) ?? this.pinned.get(recordId) ?? null
   }
 
@@ -778,10 +853,15 @@ export class SessionController {
   private attachPlanner(planner: SessionPlanner): void {
     this.detachPlanner()
     this.planner = planner
-    this.lastPlannerEntry = undefined
-    this.absorbedState = null
     this.unsubscribePlanner = planner.subscribe(() => {
       this.sessionDirty = true
+      // A planner that has stopped has nothing left to execute; whoever stopped it publishes the final state.
+      if (planner.getState().status !== 'playing') return
+      // A change made from inside a reconcile (a note, a re-timed transition) is picked up by that reconcile's next pass.
+      if (this.reconciling) {
+        this.reconcileAgain = true
+        return
+      }
       this.reconcile()
       this.publish()
     })
@@ -823,6 +903,7 @@ export class SessionController {
     this.tracks.clear()
     this.holds.clear()
     this.applied.clear()
+    this.vanished.clear()
     // Stopping releases every deck, including ones that were only being prepared.
     if (hadSession) this.engine.stop()
     this.resumeBackground?.()
@@ -831,9 +912,9 @@ export class SessionController {
 
   private fail(message: string): CommandResult {
     this.generation += 1
-    this.absorb()
+    this.planner?.stop(this.getClockMasterBeat())
+    this.keepSession()
     this.teardown()
-    if (this.effectiveSession.status === 'playing') this.effectiveSession = { ...this.effectiveSession, status: 'stopped' }
     this.status = 'error'
     this.statusDetail = null
     this.lastError = message
@@ -842,15 +923,18 @@ export class SessionController {
     return refuse(message)
   }
 
+  /** Writes to the session's one log, which the planner owns. Without a planner there is no session to log about. */
   private note(kind: LogEntry['kind'], message: string): void {
-    this.log.push({ masterBeat: this.getClockMasterBeat(), kind, message })
-    if (this.log.length > MAX_LOG_ENTRIES) this.log = this.log.slice(this.log.length - MAX_LOG_ENTRIES)
-    this.sessionDirty = true
+    this.planner?.note(this.getClockMasterBeat(), kind, message)
   }
 
   private titleOf(recordId: RecordId): string {
-    const record = this.deps.getLibrary().records.find((r) => r.id === recordId)
-    return record?.title ? `"${record.title}"` : `record ${recordId}`
+    let title = this.deps.getLibrary().records.find((r) => r.id === recordId)?.title
+    if (!title) {
+      // Deleted from the library while in the plan: the deck still knows what it is playing.
+      for (const track of this.tracks.values()) if (track.record.id === recordId) title = track.record.title
+    }
+    return title ? `"${title}"` : `record ${recordId}`
   }
 
   private markAllDirty(): void {
@@ -948,42 +1032,19 @@ export class SessionController {
       return
     }
     track.failed = reason
-    this.quarantine.set(track.record.id, audioTag(track.record))
+    const why = `its audio could not be prepared for playback (${reason})`
+    this.quarantine.set(track.record.id, { tag: audioTag(track.record), reason: why })
     this.lastError = `${title} could not be prepared for playback: ${reason}`
+    const planner = this.planner
+    planner?.excludeRecord(track.record.id, why)
     this.note('warning', `${title} could not be prepared for playback (${reason}). It is left out of the selection for the rest of this session.`)
     track.done.resolve(false)
 
-    const planner = this.planner
-    const upcoming = planner?.getUpcomingPlay()
-    if (planner && upcoming?.id === track.play.id) this.replaceFailedUpcoming(planner, title)
+    // The upcoming record cannot be played, so the planner chooses another, even inside the lock window. The
+    // replacement may itself be late; the hold logic covers that. Once the transition has started the planner declines.
+    if (planner && planner.getUpcomingPlay()?.id === track.play.id) planner.replaceUpcoming(this.getClockMasterBeat(), `${title} cannot be played.`)
     this.reconcile()
     this.publish()
-  }
-
-  /**
-   * The upcoming record cannot be played, so another one is chosen, even inside
-   * the lock window: the lock protects a human's expectation of what comes
-   * next, and a record that cannot sound is nobody's expectation. The
-   * replacement may itself be late; the hold logic covers that.
-   */
-  private replaceFailedUpcoming(planner: SessionPlanner, title: string): void {
-    const now = this.getClockMasterBeat()
-    const transition = planner.getUpcomingTransition()
-    if (!transition || (this.active && now >= transition.startMasterBeat)) return
-    const locked = planner.isLocked(now)
-    if (locked) planner.setSettings({ ...this.plannerSettings(), lockLeadBeats: 0 })
-    let result: CommandResult
-    try {
-      result = planner.reroll(now)
-    } finally {
-      if (locked) planner.setSettings(this.plannerSettings())
-    }
-    this.note(
-      result.ok ? 'engine' : 'warning',
-      result.ok
-        ? `Another next record was selected automatically because ${title} cannot be played${locked ? ' (inside the lock window)' : ''}.`
-        : `No replacement for ${title} could be selected: ${result.reason}`,
-    )
   }
 
   private schedule(track: DeckTrack, play: Play): void {
@@ -1177,37 +1238,59 @@ export class SessionController {
       if (!hold) {
         if (toTrack?.scheduled && toTrack.scheduledAtBeat > transition.startMasterBeat) {
           // The deck came on between two ticks, just after its transition had started.
-          hold = { phase: 'delayed', sinceBeat: transition.startMasterBeat, joinBeat: toTrack.scheduledAtBeat + JOIN_LEAD_BEATS }
-          this.note('engine', `${title} came on ${(toTrack.scheduledAtBeat - transition.startMasterBeat).toFixed(1)} beats late, in phase; its transition was compressed into the time left.`)
+          hold = { phase: 'delayed', sinceBeat: transition.startMasterBeat, joinBeat: toTrack.scheduledAtBeat + JOIN_LEAD_BEATS, announced: true }
         } else if (!toTrack?.scheduled && now >= transition.startMasterBeat - HOLD_MARGIN_BEATS) {
-          hold = { phase: 'waiting', sinceBeat: now, joinBeat: Number.NaN }
-          this.note(
-            'warning',
-            `${title} is not ready for its transition${toTrack?.failed ? ` (${toTrack.failed})` : ''}. ${this.titleOf(plays[index].recordId)} keeps playing past its Postprime Break; the next record joins in phase as soon as it is ready.`,
-          )
+          hold = { phase: 'waiting', sinceBeat: now, joinBeat: Number.NaN, announced: false }
+          // Should the deck come on while its transition is withheld, it must not be heard before its fade-in is in place.
+          this.engine.holdDeckSilent(to.id)
         }
         if (hold) {
           this.holds.set(transition.id, hold)
           this.holdsDirty = true
         }
       } else if (hold.phase === 'waiting' && toTrack?.scheduled) {
-        hold.phase = 'delayed'
-        hold.joinBeat = Math.max(now, toTrack.scheduledAtBeat) + JOIN_LEAD_BEATS
+        if (toTrack.scheduledAtBeat > transition.startMasterBeat) {
+          hold.phase = 'delayed'
+          hold.joinBeat = Math.max(now, toTrack.scheduledAtBeat) + JOIN_LEAD_BEATS
+        } else {
+          // The deck came on inside the margin, before the first beat of its transition: it is on time. The hold is
+          // dropped and the planned transition, which was taken out of the engine for it, is applied again below.
+          this.holds.delete(transition.id)
+          if (hold.announced) this.note('engine', `${title} came on just in time after all: its transition plays as planned.`)
+          hold = undefined
+        }
         this.holdsDirty = true
-        this.note('engine', `${title} is ready and joined ${(hold.joinBeat - transition.startMasterBeat).toFixed(1)} beats late, in phase; its transition was compressed into the time left.`)
+      }
+      if (hold?.phase === 'waiting' && !hold.announced && !toTrack?.scheduled && now >= transition.startMasterBeat) {
+        hold.announced = true
+        this.holdsDirty = true
+        this.note(
+          'warning',
+          `${title} is not ready for its transition${toTrack?.failed ? ` (${toTrack.failed})` : ''}. ${this.titleOf(plays[index].recordId)} keeps playing past its Postprime Break; the next record joins in phase as soon as it is ready.`,
+        )
       }
 
       const phase = hold?.phase ?? 'plan'
       const fromIndex = this.soundingSourceIndex(state, index, now)
       const from = plays[fromIndex]
+      if (hold?.phase === 'delayed' && !hold.retimed) {
+        // The late join becomes part of the plan: the planner compresses the moves into what is left, logs it, and
+        // the transition can be edited again. A record that never got on a deck has nothing to blend out of.
+        hold.retimed = true
+        const blendUntil = this.tracks.get(from.id)?.scheduled ? audioEndMasterBeat(from) : Number.NEGATIVE_INFINITY
+        const retimed = this.planner?.delayTransition(transition.id, hold.joinBeat, blendUntil, now)
+        if (retimed?.ok) {
+          // The planner's new state carries the re-timed transition; it is applied on the next pass.
+          this.reconcileAgain = true
+          continue
+        }
+        this.note('warning', `The transition into ${title} could not be re-timed for its late start${retimed ? `: ${retimed.reason}` : '.'}`)
+      }
       const previous = this.applied.get(transition.id)
       if (previous && previous.source === transition && previous.phase === phase && previous.fromPlayId === from.id) continue
 
-      let effective: Transition | null = null
-      // A record that never got on a deck has nothing to blend out of.
-      const blendUntil = this.tracks.get(from.id)?.scheduled ? audioEndMasterBeat(from) : Number.NEGATIVE_INFINITY
-      if (hold?.phase === 'delayed') effective = delayTransition(transition, hold.joinBeat, blendUntil)
-      else if (!hold) effective = transition
+      // While waiting the outgoing deck has no transition at all; otherwise it plays what the plan says (re-timed or not).
+      let effective: Transition | null = hold?.phase === 'waiting' ? null : transition
       if (from.id !== transition.fromPlayId && previous?.fromPlayId !== from.id) {
         // The planned outgoing record never sounded and its slot has passed: the mix goes on from the one that still plays.
         this.note('warning', `${this.titleOf(plays[index].recordId)} never made it onto a deck and is skipped: ${this.titleOf(from.recordId)} is mixed straight into ${title}.`)
@@ -1282,64 +1365,36 @@ export class SessionController {
 
   private refusalForHeld(transitionId: TransitionId): CommandResult | undefined {
     const hold = this.holds.get(transitionId)
-    if (!hold) return undefined
-    return refuse(
-      hold.phase === 'waiting'
-        ? 'This transition is on hold because its record is not ready yet; its moves will be fitted into the time left when it joins.'
-        : 'This transition was delayed because its record was not ready in time; its moves were fitted into the time left and can no longer be edited.',
-    )
+    // Once the record has joined, the re-timed transition is an ordinary part of the plan again.
+    if (hold?.phase !== 'waiting') return undefined
+    return refuse('This transition is on hold because its record is not ready yet; its moves will be fitted into the time left when it joins.')
   }
 
   // --- internals: the view ------------------------------------------------------------------
 
-  /** Takes the planner's new log entries into the merged log. */
-  private absorb(): void {
-    const planner = this.planner
-    if (!planner) return
-    const state = planner.getState()
-    if (state === this.absorbedState) return
-    this.absorbedState = state
-    const from = this.lastPlannerEntry ? state.log.lastIndexOf(this.lastPlannerEntry) + 1 : 0
-    for (let i = from; i < state.log.length; i++) {
-      const entry = state.log[i]
-      // A fade drag reaches the planner as one edit per snapped step; the log keeps where the drag ended, not every step.
-      const band = moveEditBand(entry)
-      const last = this.log[this.log.length - 1]
-      if (band !== null && last !== undefined && moveEditBand(last) === band) this.log[this.log.length - 1] = entry
-      else this.log.push(entry)
-    }
-    if (state.log.length > 0) this.lastPlannerEntry = state.log[state.log.length - 1]
-    if (this.log.length > MAX_LOG_ENTRIES) this.log = this.log.slice(this.log.length - MAX_LOG_ENTRIES)
+  /** Fixes the session as it stands into `effectiveSession`, for the view to keep showing once the planner is gone. */
+  private keepSession(): void {
     this.sessionDirty = true
+    this.buildSession()
   }
 
   private buildSession(): SessionState {
     const planner = this.planner
-    this.absorb()
-    if (!this.sessionDirty) return this.effectiveSession
+    if (!planner || !this.sessionDirty) return this.effectiveSession
     this.sessionDirty = false
-    const state = planner?.getState() ?? this.effectiveSession
-    let transitions = state.transitions
+    const state = planner.getState()
     let plays = state.plays
-    if (planner) {
-      for (const entry of this.applied.values()) {
-        if (entry.phase !== 'delayed' || !entry.effective) continue
-        const index = transitions.findIndex((transition) => transition.id === entry.source.id)
-        if (index < 0) continue
-        if (transitions === state.transitions) transitions = [...transitions]
-        // On screen a transition always joins plays[i] and plays[i + 1], also when the engine fades a different deck out with it.
-        transitions[index] = { ...entry.effective, fromPlayId: entry.source.fromPlayId }
-      }
-      for (const [playId, entry] of this.outgoingByPlay()) {
-        const index = plays.findIndex((play) => play.id === playId)
-        if (index < 0) continue
-        const end = effectiveEnd(plays[index], entry)
-        if (end === plays[index].endRecordBeat) continue
-        if (plays === state.plays) plays = [...plays]
-        plays[index] = { ...plays[index], endRecordBeat: end }
-      }
+    // The planner ends a play where its own transition ends. While that transition is withheld, or when the record
+    // is taken out by a later transition because its successor never sounded, the deck really plays to somewhere else.
+    for (const [playId, entry] of this.outgoingByPlay()) {
+      const index = plays.findIndex((play) => play.id === playId)
+      if (index < 0) continue
+      const end = effectiveEnd(plays[index], entry)
+      if (end === plays[index].endRecordBeat) continue
+      if (plays === state.plays) plays = [...plays]
+      plays[index] = { ...plays[index], endRecordBeat: end }
     }
-    this.effectiveSession = { ...state, plays, transitions, log: [...this.log] }
+    this.effectiveSession = plays === state.plays ? state : { ...state, plays }
     return this.effectiveSession
   }
 
@@ -1371,6 +1426,8 @@ export class SessionController {
     const currentIndex = state ? state.plays.findIndex((play) => play.id === state.currentPlayId) : -1
     const holds: Record<TransitionId, HoldView> = {}
     for (const [transitionId, hold] of this.holds) {
+      // Inside the margin ahead of the transition's start the record may still make it; nothing is reported yet.
+      if (!hold.announced) continue
       // Still waiting for a record that was taken out, or whose turn is over: it was skipped.
       const index = state ? state.transitions.findIndex((transition) => transition.id === transitionId) : -1
       const to = index >= 0 ? state?.plays[index + 1] : undefined
@@ -1397,7 +1454,7 @@ export class SessionController {
     let waitingFor: DeckTrack | undefined
     const currentIndex = state.plays.findIndex((play) => play.id === state.currentPlayId)
     for (const [transitionId, hold] of this.holds) {
-      if (hold.phase !== 'waiting') continue
+      if (hold.phase !== 'waiting' || !hold.announced) continue
       const index = state.transitions.findIndex((transition) => transition.id === transitionId)
       const to = index >= 0 && index + 1 >= currentIndex ? state.plays[index + 1] : undefined
       const track = to ? this.tracks.get(to.id) : undefined
@@ -1532,11 +1589,4 @@ const percent = (value: number): string => `${Math.round(value * 100)}%`
 function formatLoop(beats: number): string {
   if (beats >= 1) return `${beats} beat${beats === 1 ? '' : 's'}`
   return `1/${Math.round(1 / beats)} beat`
-}
-
-/** The band of a planner "move edited" entry, or null for any other entry. */
-function moveEditBand(entry: LogEntry): string | null {
-  if (entry.kind !== 'user') return null
-  const match = /^(Low|Mid|High) move edited:/.exec(entry.message)
-  return match ? match[1] : null
 }

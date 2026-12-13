@@ -161,7 +161,8 @@ export class YoutubeClient implements AccountSource {
       const body = await this.api.getJson(
         this.url(resource, { ...params, maxResults: String(PAGE), ...(pageToken ? { pageToken } : {}) }),
       )
-      if (!isObject(body)) break
+      // Never `break` here: a page that is not a listing must fail the call, or the pages so far would pass for all of it.
+      if (!isObject(body)) throw new ProviderError('http', 'YouTube answered a listing request with something that is not a listing.')
       items.push(...listOf(body.items))
       pageToken = textOf(body.nextPageToken)
       if (!pageToken) break

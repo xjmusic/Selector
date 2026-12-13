@@ -69,7 +69,7 @@ export async function renderMixOffline(input: OfflineRenderInput): Promise<Offli
   const frames = Math.ceil((toMasterBeat - fromMasterBeat) * secPerBeat * sampleRate)
   const lookup = (recordId: RecordId): RecordAnalysis | null | undefined =>
     typeof input.analyses === 'function' ? input.analyses(recordId) : input.analyses[recordId]
-  const loadAudio = input.loadAudio ?? ((record: SelectorRecord) => loadRecordAudio(record.id, record.audio?.importedAt))
+  const loadAudio = input.loadAudio ?? ((record: SelectorRecord) => loadRecordAudio(record.id, record.audio?.importedAt, record.title))
   const dsp = input.dsp ?? getDspClient()
 
   const heard = input.plays.filter((play) => playStartMasterBeat(play) < toMasterBeat && playEndMasterBeat(play) > fromMasterBeat)

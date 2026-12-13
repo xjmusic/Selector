@@ -27,16 +27,32 @@ interface Described {
 }
 
 /**
- * Same title and at least one artist in common. Providers disagree about how
- * many artists a track has (featured guests, remixers), so demanding identical
- * artist lists would duplicate records; demanding none in common, or accepting
- * tracks with no artist at all, would merge different songs that share a title.
+ * Every way a side's artist credit may be spelled, normalised: each name on
+ * its own, plus all of them joined with "&". The joined form is what makes an
+ * act with an ampersand in its name match itself across providers: YouTube
+ * titles are split on "&" (["Above", "Beyond"], see youtubeTitle.splitArtists)
+ * while Spotify reports the act as one artist ("Above & Beyond"), and neither
+ * half equals the whole.
+ */
+function artistForms(artists: readonly string[]): Set<string> {
+  const forms = new Set(artists.map(normaliseText).filter((name) => name !== ''))
+  if (forms.size > 1) forms.add(normaliseText(artists.join(' & ')))
+  return forms
+}
+
+/**
+ * Same title and at least one artist in common (as a single name, or as the
+ * whole credit, see `artistForms`). Providers disagree about how many artists
+ * a track has (featured guests, remixers), so demanding identical artist lists
+ * would duplicate records; demanding none in common, or accepting tracks with
+ * no artist at all, would merge different songs that share a title.
  */
 export function sameArtistAndTitle(a: Described, b: Described): boolean {
   const title = normaliseText(a.title)
   if (title === '' || title !== normaliseText(b.title)) return false
-  const artistsA = new Set(a.artists.map(normaliseText).filter((name) => name !== ''))
-  return b.artists.some((name) => artistsA.has(normaliseText(name)))
+  const formsA = artistForms(a.artists)
+  for (const form of artistForms(b.artists)) if (formsA.has(form)) return true
+  return false
 }
 
 /**

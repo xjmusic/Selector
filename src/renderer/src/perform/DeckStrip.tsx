@@ -8,16 +8,20 @@ import { BANDS } from '@shared/types'
 import type { Band, Meter, PlayId } from '@shared/types'
 import { deckLive, sessionActions, sessionNow, usePlayContext, useSession, type PlayContext } from '../session/store'
 import { useLibrary } from '../state/library'
+import { attempt } from '../state/toasts'
 import { Fader, Knob, Momentary } from './controls'
 import { engageEchoOut, performDeckAction } from './deckActions'
 import { readPalette, type Palette } from './drawTimeline'
 import { onFrame } from './frame'
 import { ECHO_RANGE, EQ_RANGE, FADER_RANGE, FILTER_RANGE, eqLabel, filterLabel, formatDb, meterFraction, percentLabel } from './knobMath'
 import { ROLE_LABEL, beatsLeft, deckPosition, formatHz, formatStretch, harmonicRelation, stretchPercent } from './mixModel'
+import { markerFacts, markerLabels, recordFacts, sectionLabel, withLabel } from './recordFacts'
 import { PITCH_DIP_RATE, PITCH_PUSH_RATE, ROLL_BEATS, ROLL_LABELS } from './shortcuts'
 import { columnMapping, peakOf } from './waveCols'
 
-export type DeckRole = 'current' | 'upcoming' | 'outgoing'
+import type { DeckRole } from './deckSlots'
+
+export type { DeckRole }
 
 const ROLE_CHIP: Record<DeckRole, string> = { current: 'NOW', upcoming: 'NEXT', outgoing: 'OUT' }
 const BAND_NAME: Record<Band, string> = { low: 'LOW', mid: 'MID', high: 'HIGH' }
@@ -33,14 +37,17 @@ interface DeckStripProps {
   role: DeckRole
   /** The deck this one is mixed with, for the harmonic relation. */
   otherPlayId: PlayId | null
+  /** Name of the strip ('A', 'B', …) the play keeps for its whole life. */
+  slot: string
 }
 
-export function DeckStrip({ playId, role, otherPlayId }: DeckStripProps) {
+export function DeckStrip({ playId, role, otherPlayId, slot }: DeckStripProps) {
   const context = usePlayContext(playId)
   const other = usePlayContext(otherPlayId)
   const deck = useSession((s) => s.decks[playId])
   const targetBpm = useSession((s) => s.targetBpm)
-  const playlistName = useLibrary((s) => s.library.playlists.find((p) => p.id === context?.play.playlistId)?.name)
+  const playlists = useLibrary((s) => s.library.playlists)
+  const playlistName = playlists.find((p) => p.id === context?.play.playlistId)?.name
   const [open, setOpen] = useState(false)
 
   const contextRef = useRef<PlayContext | null>(context)
@@ -83,7 +90,9 @@ export function DeckStrip({ playId, role, otherPlayId }: DeckStripProps) {
       const recordBeat = live?.status === 'scheduled' ? live.nominalRecordBeat : recordBeatOf(play, now)
       const meter = ctx.record && isUsableMeter(ctx.record.prep.meter) ? ctx.record.prep.meter : FALLBACK_METER
       const position = deckPosition(ctx.structure?.sections ?? [], meter, play, recordBeat)
-      const sectionName = position.section ? ROLE_LABEL[position.section.role] : 'Record'
+      // The human's own name for the section ("vocal drop") goes with its role, as on the timeline flags.
+      const labels = markerLabels(ctx.record?.prep.markers)
+      const sectionName = position.section ? withLabel(ROLE_LABEL[position.section.role], sectionLabel(position.section, labels)) : 'Record'
       setText(whereRef.current, `${sectionName}${position.section?.role === 'prime-drop' ? ' ★ solo' : ''} · ${position.barInSection}.${position.beatInBar}`)
       setText(nextRef.current, position.nextMarker ? `${ROLE_LABEL[position.nextMarker.role]} in ${beatsLeft(position.nextMarker.beats)}` : 'no label ahead')
       const end = playEndMasterBeat(play)
@@ -104,8 +113,17 @@ export function DeckStrip({ playId, role, otherPlayId }: DeckStripProps) {
   const warnings = structure?.issues.filter((issue) => issue.severity === 'warning') ?? []
 
   return (
-    <article className={`pf-deck pf-deck-${role}`} data-testid={`perform-deck-${role}`} aria-label={`Deck: ${record?.title ?? 'record'}`}>
+    <article
+      className={`pf-deck pf-deck-${role}`}
+      data-testid={`perform-deck-${role}`}
+      data-slot={slot}
+      data-play-id={playId}
+      aria-label={`Deck ${slot}: ${record?.title ?? 'record'}`}
+    >
       <header className="pf-deck-head">
+        <span className="faint num" title={`Deck ${slot}: this record stays on this strip until it has played out`}>
+          {slot}
+        </span>
         <span className={`pf-role pf-role-${role}`}>{ROLE_CHIP[role]}</span>
         <div className="grow">
           <div className="pf-deck-title truncate" title={record?.title}>
@@ -323,7 +341,40 @@ export function DeckStrip({ playId, role, otherPlayId }: DeckStripProps) {
                 <dd>{record.prep.notes}</dd>
               </div>
             )}
+            {record &&
+              recordFacts(record, (id) => playlists.find((p) => p.id === id)?.name).map((fact, index) => (
+                <div key={`${fact.term}-${index}`} data-fact={fact.term}>
+                  <dt>{fact.term}</dt>
+                  <dd className="pf-fact-value">
+                    {fact.value}
+                    {fact.url !== undefined && <ExternalLink url={fact.url} />}
+                  </dd>
+                </div>
+              ))}
           </dl>
+          {record && record.prep.markers.length > 0 && (
+            <table className="pf-markers" data-testid="perform-deck-markers">
+              <caption>Labels set in Prepare</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Beat</th>
+                  <th scope="col">Bar</th>
+                  <th scope="col">Role</th>
+                  <th scope="col">Label</th>
+                </tr>
+              </thead>
+              <tbody>
+                {markerFacts(record, structure?.sections ?? []).map((marker) => (
+                  <tr key={marker.id}>
+                    <td className="num">{marker.beat}</td>
+                    <td className="num">{marker.bar ?? '–'}</td>
+                    <td>{marker.role}</td>
+                    <td>{marker.label ?? '–'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
           <ul className="pf-insights">
             {warnings.map((issue) => (
               <li key={issue.code + (issue.markerId ?? '')} className="pf-insight-warn">
@@ -338,6 +389,18 @@ export function DeckStrip({ playId, role, otherPlayId }: DeckStripProps) {
         </div>
       )}
     </article>
+  )
+}
+
+/**
+ * A source or shop address is opened in the system browser by the main process (http(s) only);
+ * an anchor would navigate the app's own window away from the running session.
+ */
+function ExternalLink({ url }: { url: string }) {
+  return (
+    <button type="button" className="pf-fact-link" title={url} onClick={() => void attempt('Could not open the browser', () => window.selector.app.openExternal(url))}>
+      open ↗
+    </button>
   )
 }
 

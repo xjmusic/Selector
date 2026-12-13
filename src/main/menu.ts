@@ -1,5 +1,6 @@
 import { Menu, app, shell, type MenuItemConstructorOptions } from 'electron'
 
+export const PRODUCT_NAME = 'XJ Selector'
 const HOMEPAGE = 'https://github.com/xjmusic/Selector'
 
 /**
@@ -8,6 +9,13 @@ const HOMEPAGE = 'https://github.com/xjmusic/Selector'
  */
 export function installAppMenu(actions: { revealLibrary(): void }): void {
   const isMac = process.platform === 'darwin'
+  // What the "about" role shows: the native panel on macOS, a plain dialog on Windows and Linux.
+  app.setAboutPanelOptions({
+    applicationName: PRODUCT_NAME,
+    applicationVersion: app.getVersion(),
+    credits: `${PRODUCT_NAME} — an XJ music product.`,
+    copyright: '© 2026 Outright Mental Inc.',
+  })
   const template: MenuItemConstructorOptions[] = [
     ...(isMac
       ? [
@@ -48,9 +56,11 @@ export function installAppMenu(actions: { revealLibrary(): void }): void {
     {
       label: 'View',
       submenu: [
-        { role: 'reload' },
-        { role: 'toggleDevTools' },
-        { type: 'separator' },
+        // Development only. In a packaged app a menu item is what makes Ctrl/Cmd+R exist at all, and a reload ends
+        // a playing session on the spot, one modifier key away from the bare R that rerolls the next record.
+        ...(app.isPackaged
+          ? []
+          : ([{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }] satisfies MenuItemConstructorOptions[])),
         { role: 'resetZoom' },
         { role: 'zoomIn' },
         { role: 'zoomOut' },
@@ -61,7 +71,11 @@ export function installAppMenu(actions: { revealLibrary(): void }): void {
     { role: 'windowMenu' },
     {
       role: 'help',
-      submenu: [{ label: 'Selector on GitHub', click: () => void shell.openExternal(HOMEPAGE) }],
+      submenu: [
+        { label: `${PRODUCT_NAME} on GitHub`, click: () => void shell.openExternal(HOMEPAGE) },
+        // On macOS "About" lives in the application menu above.
+        ...(isMac ? [] : [{ type: 'separator' } satisfies MenuItemConstructorOptions, { role: 'about', label: `About ${PRODUCT_NAME}` } satisfies MenuItemConstructorOptions]),
+      ],
     },
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))

@@ -8,11 +8,17 @@ const SECRETS_FILE = 'secrets.json'
 /**
  * The slice of Electron's `safeStorage` this store needs, injected so the store
  * can be tested without Electron. In the app: pass `safeStorage` itself.
+ *
+ * These are the asynchronous calls; Electron has deprecated the synchronous
+ * `isEncryptionAvailable` / `encryptString` / `decryptString`. Values written
+ * with the old calls are read by `decryptStringAsync`, so nothing stored by an
+ * earlier version is lost.
  */
 export interface SecretCrypto {
-  isEncryptionAvailable(): boolean
-  encryptString(plainText: string): Uint8Array
-  decryptString(encrypted: Buffer): string
+  isAsyncEncryptionAvailable(): Promise<boolean>
+  encryptStringAsync(plainText: string): Promise<Uint8Array>
+  /** `shouldReEncrypt`: the OS key has changed; the value should be encrypted again and stored. */
+  decryptStringAsync(encrypted: Buffer): Promise<{ result: string; shouldReEncrypt: boolean }>
 }
 
 interface StoredSecret {
@@ -55,6 +61,8 @@ export class SecretStore {
   private readonly filePath: string
   private readonly queue = new SerialQueue()
   private entries: Record<string, StoredSecret> | null = null
+  /** What the keychain said the last time it was asked; undefined until then. */
+  private lastAvailable: boolean | undefined
 
   constructor(
     dir: string,
@@ -63,18 +71,29 @@ export class SecretStore {
     this.filePath = join(dir, SECRETS_FILE)
   }
 
-  /** Whether new values are encrypted at rest. */
-  get encryptionAvailable(): boolean {
+  /**
+   * Whether new values are encrypted at rest. Asked of the keychain every
+   * time: a keyring can become available (or go away) while the app runs.
+   */
+  async encryptionAvailable(): Promise<boolean> {
+    let available = false
     try {
-      return this.crypto.isEncryptionAvailable()
+      available = (await this.crypto.isAsyncEncryptionAvailable()) === true
     } catch {
-      return false
+      // A keychain that cannot even be asked is one that cannot be used.
     }
+    this.lastAvailable = available
+    return available
   }
 
-  /** True when secrets are being written unencrypted (protected by file permissions only). */
+  /**
+   * True when secrets are being written unencrypted (protected by file
+   * permissions only), as of the last time the keychain was asked: every read
+   * and write asks, and so does `encryptionAvailable()`. False before the first
+   * of those, so call `encryptionAvailable()` when the answer matters.
+   */
   get plaintextFallback(): boolean {
-    return !this.encryptionAvailable
+    return this.lastAvailable === false
   }
 
   private async load(): Promise<Record<string, StoredSecret>> {
@@ -101,8 +120,14 @@ export class SecretStore {
       if (!entry) return undefined
       if (entry.enc === 'plain') return entry.value
       try {
-        if (!this.encryptionAvailable) return undefined
-        return this.crypto.decryptString(Buffer.from(entry.value, 'base64'))
+        if (!(await this.encryptionAvailable())) return undefined
+        const { result, shouldReEncrypt } = await this.crypto.decryptStringAsync(Buffer.from(entry.value, 'base64'))
+        if (shouldReEncrypt) {
+          // The OS key was rotated: store the value under the new one while the old ciphertext can still be read.
+          // Failing to do so costs nothing now; the next read tries again.
+          await this.write({ ...(await this.load()), [key]: await this.encrypt(result) }).catch(() => undefined)
+        }
+        return result
       } catch {
         return undefined
       }
@@ -117,11 +142,13 @@ export class SecretStore {
     asString(key, 'Secret key', { max: 200 })
     asString(value, 'Secret value', { max: 100_000, allowEmpty: true })
     return this.queue.run(async () => {
-      const entry: StoredSecret = this.encryptionAvailable
-        ? { enc: 'safe', value: Buffer.from(this.crypto.encryptString(value)).toString('base64') }
-        : { enc: 'plain', value }
+      const entry: StoredSecret = (await this.encryptionAvailable()) ? await this.encrypt(value) : { enc: 'plain', value }
       await this.write({ ...(await this.load()), [key]: entry })
     })
+  }
+
+  private async encrypt(value: string): Promise<StoredSecret> {
+    return { enc: 'safe', value: Buffer.from(await this.crypto.encryptStringAsync(value)).toString('base64') }
   }
 
   async delete(key: string): Promise<void> {
@@ -131,6 +158,11 @@ export class SecretStore {
       delete entries[key]
       await this.write(entries)
     })
+  }
+
+  /** Resolves once every change queued so far has been written. */
+  flush(): Promise<void> {
+    return this.queue.idle()
   }
 
   async keys(): Promise<string[]> {
