@@ -547,7 +547,7 @@
 }
 
 .prep-col-bar {
-  width: 64px;
+  width: 60px;
 }
 
 .prep-col-beat {
@@ -555,7 +555,7 @@
 }
 
 .prep-col-time {
-  width: 86px;
+  width: 78px;
 }
 
 .prep-col-kind {
@@ -567,7 +567,7 @@
 }
 
 .prep-col-actions {
-  width: 92px;
+  width: 84px;
 }
 
 .prep-col-from {
@@ -593,6 +593,37 @@
 
 @container (max-width: 540px) {
   .prep-markers-table .prep-col-beat {
+    display: none;
+  }
+}
+
+/* Narrower still (three panels side by side): a marker's own name is the rarest thing to need. */
+@container (max-width: 500px) {
+  .prep-markers-table .prep-col-name {
+    display: none;
+  }
+}
+
+@container (max-width: 430px) {
+  .prep-markers-table .prep-col-kind {
+    width: 74px;
+  }
+
+  .prep-markers-table .prep-col-role {
+    width: 108px;
+  }
+}
+
+.prep-markers-count {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container (max-width: 470px) {
+  .prep-markers-count {
     display: none;
   }
 }

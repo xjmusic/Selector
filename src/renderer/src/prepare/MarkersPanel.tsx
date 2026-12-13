@@ -74,7 +74,7 @@ export function MarkersPanel({ prep, roles, selectedMarkerId, flagged, commands,
     <section className="prep-panel prep-markers-panel" aria-label="Markers" data-tutorial="prepare-markers">
       <header className="prep-panel-head">
         <h3 title={LEGEND}>Markers</h3>
-        <span className="num faint">
+        <span className="num faint prep-markers-count">
           {drops} drop{drops === 1 ? '' : 's'} · {prep.markers.length - drops} break{prep.markers.length - drops === 1 ? '' : 's'}
         </span>
         <span className="grow" />
@@ -124,7 +124,7 @@ export function MarkersPanel({ prep, roles, selectedMarkerId, flagged, commands,
               <col className="prep-col-time" />
               <col className="prep-col-kind" />
               <col className="prep-col-role" />
-              <col />
+              <col className="prep-col-name" />
               <col className="prep-col-actions" />
             </colgroup>
             <thead>
@@ -134,7 +134,7 @@ export function MarkersPanel({ prep, roles, selectedMarkerId, flagged, commands,
                 <th className="cell-num">Time</th>
                 <th>Kind</th>
                 <th>Role</th>
-                <th>Name</th>
+                <th className="prep-col-name">Name</th>
                 <th aria-label="Actions" />
               </tr>
             </thead>
@@ -183,7 +183,7 @@ export function MarkersPanel({ prep, roles, selectedMarkerId, flagged, commands,
                         <span className="faint">—</span>
                       )}
                     </td>
-                    <td>
+                    <td className="prep-col-name">
                       <LabelInput marker={marker} />
                     </td>
                     <td className="prep-row-actions">

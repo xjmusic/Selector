@@ -303,7 +303,8 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
   }, [bench, gridChecked])
 
   const stepAction = (): void => {
-    if (!commands) return
+    // Enter does what the strip's button says, and nothing when the step offers no button.
+    if (!commands || !stepCopy.action || audio.status === 'error') return
     if (step === 'grid') markGridChecked()
     else if (step === 'prime') commands.markPrime()
     else if (step === 'breaks') commands.addLabel('break')
@@ -586,9 +587,9 @@ const DEMO_STAGE: Record<DemoProgress['stage'], string> = { synthesizing: 'synth
 function DemoButton() {
   const busy = useDemoJob((s) => s.running)
   return (
-    <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void addDemoRecords()} data-testid="prepare-add-demo">
+    <button type="button" className="btn" disabled={busy} onClick={() => void addDemoRecords()} data-testid="prepare-add-demo">
       {busy && <span className="spinner prep-spinner-sm" />}
-      Add demo records
+      Try the demo crate
     </button>
   )
 }
@@ -677,17 +678,16 @@ export function PrepareScreen() {
     <div className="screen prep" data-testid="prepare-screen">
       {withAudio.length === 0 || demoRunning ? (
         <div className="empty grow prep-empty">
-          <h2>{demoRunning ? 'Making the demo records' : 'No records to prepare yet'}</h2>
-          <p>
-            Every record must be prepared by hand before it can be played: a beat grid that fits the audio, the meter, about a dozen Drops and Breaks, and the Prime Drop.
-            A record shows up here as soon as it has an audio file.
+          <h2>{demoRunning ? 'Making the demo records' : 'Nothing to prepare yet'}</h2>
+          <p>Records appear here as soon as they have audio. Import your music in the Library, or try the demo crate.</p>
+          <p className="faint">
+            Preparing a record takes about a minute: check the beat grid, mark your favourite part, check the breaks either side of it, confirm. Drops and Breaks are suggested for you.
           </p>
-          <p className="faint">Import audio or acquire a wanted record in the library — or start with six synthesized demo records that arrive fully prepared.</p>
           <div className="row gap-4">
-            <DemoButton />
-            <button type="button" className="btn" onClick={() => go('library')}>
-              Go to the library
+            <button type="button" className="btn btn-primary" onClick={() => go('library')}>
+              Go to Library
             </button>
+            <DemoButton />
           </div>
           <DemoProgressLine />
         </div>

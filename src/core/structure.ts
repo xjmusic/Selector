@@ -134,7 +134,7 @@ function validateMarkers(prep: Preparation, beatCount: number, issues: Validatio
       issues.push({
         severity: 'error',
         code: 'marker.duplicate',
-        message: `Two labels share beat ${marker.beat}; a beat can be a Drop or a Break, not both.`,
+        message: `Two markers share beat ${marker.beat}; a beat can be a Drop or a Break, not both.`,
         markerId: marker.id,
       })
       continue
@@ -284,14 +284,14 @@ function addWarnings(
     issues.push({
       severity: 'warning',
       code: 'markers.count',
-      message: `${plural(prep.markers.length, 'label')} set; a record usually needs about a dozen Drops and Breaks.`,
+      message: `${plural(prep.markers.length, 'marker')} set; a record usually needs about a dozen Drops and Breaks.`,
     })
   }
   if (markers.length > 0 && markers[0].beat === 0) {
     issues.push({
       severity: 'warning',
       code: 'intro.none',
-      message: 'The first label sits on beat 0, so the record has no intro before it.',
+      message: 'The first marker sits on beat 0, so the record has no intro before it.',
       markerId: markers[0].id,
     })
   }

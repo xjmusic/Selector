@@ -58,7 +58,7 @@ With your own music the journey is:
 1. **Connections** — connect Spotify and/or YouTube, and Beatport (see below).
 2. **Connections → playlists** — tick the playlists to sync. Every track becomes a *wanted* record in the Library, linked to its playlist. You can also create local playlists and import audio files you already own (button, or drop files on the Library window). Records already in the library go into a local playlist with **Add to playlist** (tick rows and use the selection bar, or the row menu), and come out of one with *Remove from this playlist*.
 3. **Library** — for each wanted record choose *Find on Beatport* (or attach a file yourself). A record with audio is *acquired*.
-4. **Prepare** — the record is analysed in the background and a beat grid is suggested. Check the grid against the waveform and the metronome click, set the meter, label Drops (`D`) and Breaks (`B`) on the playhead, mark the Prime Drop (`P`), and press **Confirm prepared** (`Ctrl/Cmd+Enter`). The verdict panel says what is still missing. Editing a confirmed record withdraws the confirmation until you confirm again.
+4. **Prepare** — the record is analysed in the background; a beat grid is suggested, and so are Drops and Breaks, drawn dashed with a `?` until you touch or confirm them. A strip at the top walks through four steps, each with one button: **1 Check the grid** (press `Space` and listen to the click on the kick; the grid panel says "Steady tempo · locked" or "Check this grid"), **2 Mark your favourite part** (click the overview strip to drop the playhead in the drop you would play this record for, then press `P`: that Drop becomes the Prime Drop and the Breaks either side of it become the Preprime and Postprime Breaks), **3 Check the breaks** (drag them if they are off), **4 Confirm** (`Ctrl/Cmd+Enter`), which opens the next unprepared record unless you turn that off. When the suggestions are right that is four actions a record. Nothing is ever confirmed for you. Everything can still be done by hand: `D` and `B` mark a Drop or a Break at the playhead, **Suggest again** and **Clear suggestions** redo or remove the draft, and the Check panel says what is still missing. Editing a confirmed record withdraws the confirmation until you confirm again.
 5. **Perform** — pick a playlist and a target tempo and press Start. The timeline scrolls right to left; the next record, why it was chosen, and every fade of the coming transition are shown. Until the next record is locked in you can **Reroll**, pick another record by hand, or switch to another playlist; fade handles on the timeline can be dragged at any time before they play. Each deck has EQ knobs, kill switches, filter, echo, fader, pitch dip/push, brake, echo out, loop rolls and a scratch strip; momentary effects slip back into place when released. `?` lists the keyboard shortcuts.
 
 ### Spotify and YouTube developer apps
@@ -91,7 +91,7 @@ src/renderer/src/
   audio/        DSP Web Worker client, decode, background analysis service, demo records
   engine/       MixEngine: AudioContext clock, deck AudioWorklet, isolator/effects graph, automation
   session/      SessionController: drives MixEngine from SessionPlanner in real time; the session store
-  prepare/      Prepare screen (waveform workbench, grid, meter, labels, verdict)
+  prepare/      Prepare screen (waveform workbench, step strip, grid, meter, markers and their suggestions, check)
   perform/      Perform screen (timeline, decision panel, deck strips, log)
   screens/      Library, Connections, Settings
   state/, components/, styles/   stores, shared widgets, design tokens (the XJ music palette and type)
@@ -111,7 +111,7 @@ scripts/smoke.mjs   launches the built app headless and collects the self-check 
 | 6 choose playlists to sync | `src/main/providers/sync.ts`; `screens/connections/RemotePlaylists.tsx` |
 | 7a–7b records from playlists | `sync.ts` → `LibraryStore` (records with sources and playlist links) |
 | 7c acquire from Beatport | `beatport.ts`, `beatport/capture.ts`; Library record menu and the kept-downloads banner |
-| 7d, 8a–8d preparation | `src/renderer/src/prepare/*`; validation in `src/core/structure.ts` |
+| 7d, 8a–8d preparation | `src/renderer/src/prepare/*`; validation in `src/core/structure.ts`; suggested Drops and Breaks (a draft, never confirmed for the human) in `src/core/suggest.ts` |
 | 8e structure insights | `src/core/structure.ts`, `src/core/insights.ts`; Prepare verdict panel, Perform deck strips |
 | 9a target tempo, time-stretch | `src/dsp/stretch.ts`, `engine/prepare.ts`, `audio/dsp.worker.ts` |
 | 9b–9d selection | `src/core/selection.ts`, `harmony.ts`, `similarity.ts`; analysis precached by `audio/analysisService.ts` with `src/dsp/analyze.ts` |
