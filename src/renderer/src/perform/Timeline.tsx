@@ -10,10 +10,12 @@ import { useLibrary } from '../state/library'
 import { toast } from '../state/toasts'
 import { drawTimeline, readPalette, type Palette, type PlayRole, type PlayScene, type TimelineLive, type TimelineScene } from './drawTimeline'
 import { onFrame } from './frame'
+import { registerVirtualAnchors } from '../onboarding/anchorRegistry'
+import type { VirtualAnchorId } from '../onboarding/model'
 import { dragPatch, editedBands, handlePoint, handlesOf, hitTestHandle, type Handle } from './handles'
 import { transitionsOf, userBandGains } from './mixModel'
 import { markerLabels } from './recordFacts'
-import { assignLanes, layoutTimeline, pxPerBeat, zoomByWheel, zoomStep, type LaneIndex, type TimelineLayout, type TimelineView } from './timelineMath'
+import { assignLanes, layoutTimeline, pxPerBeat, xOfBeat, zoomByWheel, zoomStep, type LaneIndex, type TimelineLayout, type TimelineView } from './timelineMath'
 import { usePerformUi } from './uiStore'
 
 const FALLBACK_METER: Meter = { beatsPerBar: 4, beatUnit: 4, downbeatOffset: 0 }
@@ -105,6 +107,11 @@ export function Timeline() {
   const wrapRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const size = useRef({ width: 1, height: 1, dpr: 1 })
+  /**
+   * Where the canvas is on the page, taken when its box is measured. The tutorial's ring follows things drawn on the
+   * canvas every frame; reading the position afresh each frame would force a layout in the middle of the meters' updates.
+   */
+  const clientOrigin = useRef({ left: 0, top: 0, at: 0 })
   /** False until the canvas has been given the size of its box. */
   const measured = useRef(false)
   const palette = useRef<Palette | null>(null)
@@ -156,6 +163,8 @@ export function Timeline() {
       const dpr = window.devicePixelRatio || 1
       const width = Math.max(1, Math.floor(wrap.clientWidth))
       const height = Math.max(1, Math.floor(wrap.clientHeight))
+      const box = canvas.getBoundingClientRect()
+      clientOrigin.current = { left: box.left, top: box.top, at: performance.now() }
       const previous = size.current
       // Setting a canvas's size reallocates and clears it, so only when something changed.
       if (measured.current && previous.width === width && previous.height === height && previous.dpr === dpr) return
@@ -233,7 +242,49 @@ export function Timeline() {
       },
     }
     window.__selectorPerform = { ...window.__selectorPerform, timeline: probe }
+    // The tutorial points at things drawn here; their rectangles come from the view and layout of the last paint.
+    const unregisterAnchors = registerVirtualAnchors((id: VirtualAnchorId) => {
+      if (!measured.current) return null
+      const { view } = lastLive.current
+      const { width, height } = size.current
+      // Something above the canvas (the guide bar coming or going) can move it without resizing it: twice a
+      // second the position is read again, which is no cost; every frame would be.
+      if (performance.now() - clientOrigin.current.at > 500) {
+        const box = canvas.getBoundingClientRect()
+        clientOrigin.current = { left: box.left, top: box.top, at: performance.now() }
+      }
+      const origin = clientOrigin.current
+      const layout = layoutTimeline(height)
+      const now = view.nowBeat
+      const column = (beat: number, y: number, h: number): { x: number; y: number; w: number; h: number } | null => {
+        const x = xOfBeat(view, beat)
+        if (!Number.isFinite(x) || x < 0 || x > width) return null
+        return { x: origin.left + x - 3, y: origin.top + y, w: 6, h }
+      }
+      const transitions = sceneRef.current.transitions
+      switch (id) {
+        case 'perform-join': {
+          const next = transitions.find((t) => t.startMasterBeat >= now) ?? transitions.find((t) => t.endMasterBeat > now)
+          return next ? column(next.startMasterBeat, 0, height) : null
+        }
+        case 'perform-low-swap': {
+          const next = transitions.find((t) => t.endMasterBeat > now)
+          return next ? column(next.lowSwapMasterBeat, layout.auto.low.y, layout.auto.low.h) : null
+        }
+        case 'perform-lock-tag': {
+          const lock = sessionLock()
+          return lock && !lock.locked ? column(lock.lockMasterBeat, layout.ruler.y, layout.ruler.h) : null
+        }
+        case 'perform-fade-handle': {
+          const handle = lastLive.current.handles.find((h) => !h.disabled)
+          if (!handle) return null
+          const point = handlePoint(handle, view, layout)
+          return { x: origin.left + point.x - 8, y: origin.top + point.y - 8, w: 16, h: 16 }
+        }
+      }
+    })
     return () => {
+      unregisterAnchors()
       canvas.removeEventListener('wheel', onWheel)
       if (window.__selectorPerform?.timeline === probe) window.__selectorPerform = { ...window.__selectorPerform, timeline: undefined }
     }

@@ -7,13 +7,17 @@ interface ModalProps {
   footer: ReactNode
   /** Wraps body + footer in a form so Enter submits. */
   onSubmit?(): void
-  /** 'wide' for content that needs two columns; the default suits confirmations and single fields. */
-  width?: 'default' | 'wide'
+  /** 'wide' for content that needs two columns; 'welcome' for the first-launch pages; the default suits confirmations and single fields. */
+  width?: 'default' | 'wide' | 'welcome'
+  /** False: a click beside the dialog does nothing (the welcome must not vanish on a stray click). Default true. */
+  dismissOnScrim?: boolean
+  /** Extra attributes of the dialog element, for tests. */
+  testId?: string
 }
 
 const FOCUSABLE = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
 
-export function Modal({ title, onClose, children, footer, onSubmit, width = 'default' }: ModalProps) {
+export function Modal({ title, onClose, children, footer, onSubmit, width = 'default', dismissOnScrim = true, testId }: ModalProps) {
   const titleId = useId()
   const ref = useRef<HTMLDivElement>(null)
 
@@ -66,10 +70,18 @@ export function Modal({ title, onClose, children, footer, onSubmit, width = 'def
     <div
       className="modal-scrim"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose()
+        if (dismissOnScrim && event.target === event.currentTarget) onClose()
       }}
     >
-      <div ref={ref} className={width === 'wide' ? 'modal modal-wide' : 'modal'} role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}>
+      <div
+        ref={ref}
+        className={width === 'default' ? 'modal' : `modal modal-${width}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onKeyDown={onKeyDown}
+        data-testid={testId}
+      >
         <div className="modal-header">
           <h2 id={titleId}>{title}</h2>
         </div>
@@ -89,12 +101,17 @@ interface ConfirmProps {
   title: string
   message: ReactNode
   confirmLabel: string
+  /** Default "Cancel". */
+  cancelLabel?: string
   danger?: boolean
+  /** Focus the cancel button even though the action is not destructive: a stray Enter keeps things as they are. */
+  focusCancel?: boolean
   onConfirm(): void
   onClose(): void
 }
 
-export function ConfirmDialog({ title, message, confirmLabel, danger, onConfirm, onClose }: ConfirmProps) {
+export function ConfirmDialog({ title, message, confirmLabel, cancelLabel = 'Cancel', danger, focusCancel, onConfirm, onClose }: ConfirmProps) {
+  const cancelFirst = danger === true || focusCancel === true
   return (
     <Modal
       title={title}
@@ -103,10 +120,10 @@ export function ConfirmDialog({ title, message, confirmLabel, danger, onConfirm,
       footer={
         <>
           {/* Cancel takes focus for destructive actions so a stray Enter is harmless. */}
-          <button type="button" className="btn" onClick={onClose} data-autofocus={danger ? '' : undefined}>
-            Cancel
+          <button type="button" className="btn" onClick={onClose} data-autofocus={cancelFirst ? '' : undefined}>
+            {cancelLabel}
           </button>
-          <button type="submit" className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`} data-autofocus={danger ? undefined : ''}>
+          <button type="submit" className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`} data-autofocus={cancelFirst ? undefined : ''}>
             {confirmLabel}
           </button>
         </>

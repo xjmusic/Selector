@@ -265,7 +265,7 @@ export function Preflight() {
                 <OutputPicker compact />
               </div>
               <div className="pf-pre-actions">
-                <button type="button" className="btn btn-primary pf-start" onClick={() => void start()} disabled={playable === 0 || starting} data-testid="perform-start">
+                <button type="button" className="btn btn-primary pf-start" onClick={() => void start()} disabled={playable === 0 || starting} data-testid="perform-start" data-tutorial="perform-start">
                   {starting ? 'Starting…' : 'Start'}
                 </button>
                 {playable === 0 && <span className="pf-note">Nothing in this playlist can be played yet.</span>}

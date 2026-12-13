@@ -130,7 +130,7 @@ export function DecisionPanel() {
         {selection && <span className="pill pill-accent">{MODE_LABEL[selection.mode]}</span>}
         <span className="grow" />
         {upcoming && lock && (
-          <span className={`pill num ${locked ? 'pill-warn' : ''}`} data-testid="perform-lock-chip" title="README 10: the choice of record can change until there is no longer enough time before it starts">
+          <span className={`pill num ${locked ? 'pill-warn' : ''}`} data-testid="perform-lock-chip" data-tutorial="perform-lock" title="README 10: the choice of record can change until there is no longer enough time before it starts">
             {locked ? `LOCKED · starts in ${lock.beatsUntilStart}` : `locks in ${lock.beatsUntilLock} beats · ${lock.secondsUntilLock}s`}
           </span>
         )}
@@ -149,7 +149,7 @@ export function DecisionPanel() {
                 {chosenRecord?.prep.grid ? ` · ${chosenRecord.prep.grid.bpm.toFixed(1)} BPM` : ''}
               </div>
             </div>
-            <button type="button" className="btn btn-primary btn-sm" onClick={reroll} disabled={!canChange || busy} title={canChange ? 'Ask for a different next record (R)' : lockReason} data-testid="perform-reroll">
+            <button type="button" className="btn btn-primary btn-sm" onClick={reroll} disabled={!canChange || busy} title={canChange ? 'Ask for a different next record (R)' : lockReason} data-testid="perform-reroll" data-tutorial="perform-reroll">
               Reroll
             </button>
           </div>

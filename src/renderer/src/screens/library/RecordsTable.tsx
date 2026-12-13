@@ -331,6 +331,9 @@ const RecordRow = memo(function RecordRow({ record, actions, selected, onToggle,
               className={`btn btn-sm${status === 'acquired' && analysis?.kind !== 'failed' ? ' btn-primary' : ''}`}
               onClick={() => actions.prepare(record)}
               title="Open in Prepare (double-click the row, or press Enter)"
+              // The tutorial points at the Prepare button of one particular row.
+              data-tutorial="library-prepare"
+              data-record-id={record.id}
             >
               Prepare
             </button>

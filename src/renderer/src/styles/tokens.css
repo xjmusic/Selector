@@ -25,7 +25,7 @@
  * TYPE       --font-ui, --font-mono (all numbers: BPM, beats, bars, time, dB, keys);
  *            --text-xs … --text-xl sizes. Add class .num for tabular mono numbers.
  * MOTION     --ease, --dur-fast, --dur.
- * LAYERS     --z-sticky, --z-menu, --z-modal, --z-toast.
+ * LAYERS     --z-sticky, --z-coach (tutorial rings), --z-menu, --z-modal, --z-toast.
  *
  * Component classes (components.css): .btn (+ .btn-primary, .btn-ghost, .btn-danger,
  * .btn-sm, .btn-icon), .input, .select, .field (+ .field-label, .field-hint), .range,
@@ -208,6 +208,8 @@
   --shadow-pop: 0 12px 40px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--border-strong);
 
   --z-sticky: 10;
+  /* The tutorial's coach marks: above the screens, below menus, dialogs, the drop overlay and toasts. */
+  --z-coach: 50;
   --z-menu: 100;
   --z-modal: 200;
   --z-toast: 300;

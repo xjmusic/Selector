@@ -23,6 +23,7 @@ import { MixEngine, type DeckState } from '../engine/MixEngine'
 import { useLibrary } from '../state/library'
 import { SessionController, idleSessionView, type DeckTarget, type SessionView } from './controller'
 import type { LockInfo } from './plan'
+import { emitSessionSignal } from './signals'
 
 export type { DeckTarget, DeckView, HoldView, SessionAlert, SessionControllerStatus, SessionView } from './controller'
 export type { LockInfo } from './plan'
@@ -101,6 +102,17 @@ function ensureWaveforms(view: SessionView): void {
  * human); live controls return false when the addressed deck does not exist.
  * Decks are addressed by play id or by role: 'current', 'upcoming', 'outgoing'.
  */
+/** Passes a live control's result through, announcing it when the deck took it. */
+const touched = (applied: boolean): boolean => {
+  if (applied) emitSessionSignal('live-touch')
+  return applied
+}
+/** Passes a plan command's verdict through, announcing it when the planner accepted it. */
+const edited = (result: CommandResult): CommandResult => {
+  if (result.ok) emitSessionSignal('plan-edit')
+  return result
+}
+
 export const sessionActions = {
   /** Starts a session on the playlist; a running one is stopped first. The tempo is the `targetBpm` setting at this moment. */
   start: (playlistId: PlaylistId): Promise<CommandResult> => getSessionController().start(playlistId),
@@ -117,24 +129,25 @@ export const sessionActions = {
     getSessionController().cancelPrime()
     if (useSession.getState().status !== 'playing' && useSession.getState().status !== 'preparing') engine?.idle()
   },
-  reroll: (): CommandResult => getSessionController().reroll(),
-  overrideNext: (recordId: RecordId): Promise<CommandResult> => getSessionController().overrideNext(recordId),
-  switchPlaylist: (playlistId: PlaylistId): Promise<CommandResult> => getSessionController().switchPlaylist(playlistId),
-  editMove: (transitionId: TransitionId, band: Band, patch: Partial<BandMove>): CommandResult => getSessionController().editMove(transitionId, band, patch),
-  resetMoves: (transitionId: TransitionId): CommandResult => getSessionController().resetMoves(transitionId),
+  // Plan edits and live controls announce themselves (session/signals.ts) once accepted; reading back is not a touch.
+  reroll: (): CommandResult => edited(getSessionController().reroll()),
+  overrideNext: async (recordId: RecordId): Promise<CommandResult> => edited(await getSessionController().overrideNext(recordId)),
+  switchPlaylist: async (playlistId: PlaylistId): Promise<CommandResult> => edited(await getSessionController().switchPlaylist(playlistId)),
+  editMove: (transitionId: TransitionId, band: Band, patch: Partial<BandMove>): CommandResult => edited(getSessionController().editMove(transitionId, band, patch)),
+  resetMoves: (transitionId: TransitionId): CommandResult => edited(getSessionController().resetMoves(transitionId)),
 
-  setEq: (deck: DeckTarget, band: Band, value: number): boolean => getSessionController().setEq(deck, band, value),
-  setKill: (deck: DeckTarget, band: Band, on: boolean): boolean => getSessionController().setKill(deck, band, on),
-  setFilter: (deck: DeckTarget, value: number): boolean => getSessionController().setFilter(deck, value),
-  setEcho: (deck: DeckTarget, amount: number): boolean => getSessionController().setEcho(deck, amount),
-  setEchoOut: (deck: DeckTarget, on: boolean): boolean => getSessionController().setEchoOut(deck, on),
-  setFader: (deck: DeckTarget, value: number): boolean => getSessionController().setFader(deck, value),
-  pitchDip: (deck: DeckTarget, rate: number | null): boolean => getSessionController().pitchDip(deck, rate),
-  brake: (deck: DeckTarget, on: boolean, seconds?: number): boolean => getSessionController().brake(deck, on, seconds),
-  scratchStart: (deck: DeckTarget): boolean => getSessionController().scratchStart(deck),
+  setEq: (deck: DeckTarget, band: Band, value: number): boolean => touched(getSessionController().setEq(deck, band, value)),
+  setKill: (deck: DeckTarget, band: Band, on: boolean): boolean => touched(getSessionController().setKill(deck, band, on)),
+  setFilter: (deck: DeckTarget, value: number): boolean => touched(getSessionController().setFilter(deck, value)),
+  setEcho: (deck: DeckTarget, amount: number): boolean => touched(getSessionController().setEcho(deck, amount)),
+  setEchoOut: (deck: DeckTarget, on: boolean): boolean => touched(getSessionController().setEchoOut(deck, on)),
+  setFader: (deck: DeckTarget, value: number): boolean => touched(getSessionController().setFader(deck, value)),
+  pitchDip: (deck: DeckTarget, rate: number | null): boolean => touched(getSessionController().pitchDip(deck, rate)),
+  brake: (deck: DeckTarget, on: boolean, seconds?: number): boolean => touched(getSessionController().brake(deck, on, seconds)),
+  scratchStart: (deck: DeckTarget): boolean => touched(getSessionController().scratchStart(deck)),
   scratchMove: (deck: DeckTarget, deltaBeats: number): boolean => getSessionController().scratchMove(deck, deltaBeats),
   scratchEnd: (deck: DeckTarget): boolean => getSessionController().scratchEnd(deck),
-  loopRoll: (deck: DeckTarget, beats: number | null): boolean => getSessionController().loopRoll(deck, beats),
+  loopRoll: (deck: DeckTarget, beats: number | null): boolean => touched(getSessionController().loopRoll(deck, beats)),
 } as const
 
 // --- non-reactive reads, for animation frames -----------------------------------
