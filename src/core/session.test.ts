@@ -4,7 +4,9 @@ import type { Play, RecordId, SessionState, Settings } from '@shared/types'
 import {
   MAX_LOG_ENTRIES,
   MAX_PLAYS,
+  OPENING_RUN_UP_BARS,
   SessionPlanner,
+  openingStartBeat,
   masterBeatOf,
   playEndMasterBeat,
   playStartMasterBeat,
@@ -13,7 +15,7 @@ import {
 } from './session'
 import { audioEndMasterBeat } from './timeline'
 import { LATE_FADE_IN_BEATS, bandGainsAt, gainsAt, isValidMove } from './transition'
-import { buildRecord, makePlaylist, playOf, randomLibrary, seededRng, standardSpec } from './testing/fixtures'
+import { buildRecord, libraryOf, makePlaylist, playOf, randomLibrary, seededRng, standardSpec } from './testing/fixtures'
 import type { TestLibrary } from './testing/fixtures'
 
 function plannerFor(lib: TestLibrary, seed = 1, settings: Partial<Settings> = {}): SessionPlanner {
@@ -34,8 +36,14 @@ function expectConsistent(state: SessionState, fromPlay = 0): void {
   expect(state.plays.length).toBeLessThanOrEqual(MAX_PLAYS)
   expect(state.log.length).toBeLessThanOrEqual(MAX_LOG_ENTRIES)
   state.plays.forEach((play, i) => {
-    expect(play.startRecordBeat).toBe(play.prime.preprimeBreakBeat)
-    expect(playStartMasterBeat(play)).toBe(play.anchorMasterBeat)
+    // Only the opening record of a session may start inside its Preprime Break (see OPENING_RUN_UP_BARS).
+    if (play.id === 'play-1') {
+      expect(play.startRecordBeat).toBe(openingStartBeat(play.prime, 4))
+      expect(playStartMasterBeat(play)).toBe(0)
+    } else {
+      expect(play.startRecordBeat).toBe(play.prime.preprimeBreakBeat)
+      expect(playStartMasterBeat(play)).toBe(play.anchorMasterBeat)
+    }
     expect(play.selection.chosen).toBe(play.recordId)
     if (i === 0 || i < fromPlay) return
     const previous = state.plays[i - 1]
@@ -92,7 +100,7 @@ describe('SessionPlanner.start', () => {
     expect(planner.getState().plays).toEqual([])
   })
 
-  it('puts the first Preprime Break on master beat 0 and plans the next record at once', () => {
+  it('starts the first record on master beat 0 and plans the next record at once', () => {
     const lib = randomLibrary(2, 10)
     const planner = plannerFor(lib)
     expect(planner.start('pl-1')).toEqual({ ok: true })
@@ -102,8 +110,8 @@ describe('SessionPlanner.start', () => {
     expect(state.targetBpm).toBe(DEFAULT_SETTINGS.targetBpm)
     expect(state.plays).toHaveLength(2)
     const [first, next] = state.plays
-    expect(first.anchorMasterBeat).toBe(0)
-    expect(first.startRecordBeat).toBe(first.prime.preprimeBreakBeat)
+    expect(playStartMasterBeat(first)).toBe(0)
+    expect(first.startRecordBeat).toBe(openingStartBeat(first.prime, 4))
     expect(first.selection.mode).toBe('first-random')
     expect(next.selection.mode).toBe('auto')
     expect(next.recordId).not.toBe(first.recordId)
@@ -615,7 +623,84 @@ describe('settings and restart', () => {
     expect(planner.start('pl-1').ok).toBe(true)
     expect(planner.getState().status).toBe('playing')
     expect(planner.getState().plays).toHaveLength(2)
-    expect(planner.getState().plays[0].anchorMasterBeat).toBe(0)
+    expect(playStartMasterBeat(planner.getState().plays[0])).toBe(0)
+  })
+})
+
+describe('the first sound of a session', () => {
+  const runUp = OPENING_RUN_UP_BARS * 4
+  const withBreak = (id: string, breakBeats: number) =>
+    buildRecord(
+      standardSpec(id, {
+        sections: [
+          { kind: 'drop', beats: 64 },
+          { kind: 'break', beats: breakBeats },
+          { kind: 'drop', beats: 64, prime: true },
+          { kind: 'break', beats: 32 },
+          { kind: 'drop', beats: 64 },
+          { kind: 'break', beats: 32 },
+        ],
+      }),
+    )
+
+  it('openingStartBeat is a whole number of bars before the Prime Drop, never before the Preprime Break', () => {
+    expect(openingStartBeat({ preprimeBreakBeat: 96, primeDropBeat: 160 }, 4)).toBe(160 - runUp)
+    // A break of exactly the run-up, or shorter, is played whole.
+    expect(openingStartBeat({ preprimeBreakBeat: 128, primeDropBeat: 160 }, 4)).toBe(128)
+    expect(openingStartBeat({ preprimeBreakBeat: 144, primeDropBeat: 160 }, 4)).toBe(144)
+    // Other meters count their own bars; a meter that makes no sense falls back to 4/4.
+    expect(openingStartBeat({ preprimeBreakBeat: 0, primeDropBeat: 96 }, 3)).toBe(96 - OPENING_RUN_UP_BARS * 3)
+    expect(openingStartBeat({ preprimeBreakBeat: 0, primeDropBeat: 96 }, 0)).toBe(96 - runUp)
+    // A Prime Drop off the bar grid still gets whole bars of run-up, so it lands where it was labelled.
+    expect(openingStartBeat({ preprimeBreakBeat: 10, primeDropBeat: 75 }, 4)).toBe(75 - runUp)
+  })
+
+  it('opens a long Preprime Break on its last bars, on master beat 0, and says so in the log', () => {
+    const lib = libraryOf([withBreak('long', 64), withBreak('other', 64)])
+    const planner = plannerFor(lib)
+    expect(planner.start('pl-1').ok).toBe(true)
+    const state = planner.getState()
+    const [first, next] = state.plays
+    expect(first.prime.mixInBeats).toBe(64)
+    expect(first.startRecordBeat).toBe(first.prime.primeDropBeat - runUp)
+    expect(playStartMasterBeat(first)).toBe(0)
+    // The Prime Drop arrives after exactly the run-up; the Preprime Break lies before the session started.
+    expect(primeDropMasterBeat(first)).toBe(runUp)
+    expect(first.anchorMasterBeat).toBe(-(64 - runUp))
+    const entry = state.log.find((e) => e.message.startsWith('Opening:'))
+    expect(entry?.kind).toBe('engine')
+    expect(entry?.message).toContain('8 bars before its Prime Drop')
+    expect(entry?.message).toContain('skipping the first 8 bars')
+    // README 9e/9f hold for the record after it exactly as before: it is heard from the top of its Preprime Break,
+    // which sits on the first record's Postprime Break.
+    expect(next.startRecordBeat).toBe(next.prime.preprimeBreakBeat)
+    expect(next.anchorMasterBeat).toBe(masterBeatOf(first, first.prime.postprimeBreakBeat))
+    expect(state.transitions[0].startMasterBeat).toBe(next.anchorMasterBeat)
+    expectConsistent(state)
+  })
+
+  it('plays a short Preprime Break whole and logs nothing about it', () => {
+    const lib = libraryOf([withBreak('short', 16), withBreak('other', 16)])
+    const planner = plannerFor(lib)
+    expect(planner.start('pl-1').ok).toBe(true)
+    const [first] = planner.getState().plays
+    expect(first.startRecordBeat).toBe(first.prime.preprimeBreakBeat)
+    expect(first.anchorMasterBeat).toBe(0)
+    expect(planner.getState().log.some((e) => e.message.startsWith('Opening:'))).toBe(false)
+  })
+
+  it('only ever shortens the first play: later records and a record mixed into itself start on the Preprime Break', () => {
+    const lib = libraryOf([withBreak('a', 64), withBreak('b', 64), withBreak('c', 64)])
+    const planner = plannerFor(lib, 3)
+    expect(planner.start('pl-1').ok).toBe(true)
+    for (let beat = 0; beat < 2000; beat += 8) planner.advance(beat)
+    const state = planner.getState()
+    expect(state.history.length).toBeGreaterThan(3)
+    for (const play of state.plays) {
+      if (play.id === 'play-1') continue
+      expect(play.startRecordBeat).toBe(play.prime.preprimeBreakBeat)
+    }
+    expectConsistent(state)
   })
 })
 

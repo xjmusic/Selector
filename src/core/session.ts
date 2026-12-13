@@ -14,6 +14,7 @@ import type {
   PlayId,
   Playlist,
   PlaylistId,
+  PrimeStructure,
   RecordAnalysis,
   RecordId,
   SelectionDecision,
@@ -50,6 +51,28 @@ export const MAX_LOG_ENTRIES = 500
  * so the limit also grows with the library (see `historyLimit`).
  */
 export const MIN_HISTORY = 1024
+/**
+ * How much of its Preprime Break the very first record of a session plays
+ * before its Prime Drop. Every later record is heard from the top of its
+ * Preprime Break, because that is where it is mixed in (README 9f); the first
+ * one is mixed into nothing, and a long breakdown as the first sound of a
+ * session undersells everything that follows. A break no longer than this is
+ * played whole.
+ */
+export const OPENING_RUN_UP_BARS = 8
+
+/**
+ * Record beat on which the opening record of a session starts: a whole number
+ * of bars before its Prime Drop (so the drop still lands on the phrase the ear
+ * expects), at most `OPENING_RUN_UP_BARS`, never before the Preprime Break.
+ */
+export function openingStartBeat(prime: Pick<PrimeStructure, 'preprimeBreakBeat' | 'primeDropBeat'>, beatsPerBar: number): number {
+  const perBar = beatsPerBar > 0 && Number.isFinite(beatsPerBar) ? beatsPerBar : 4
+  const runUp = OPENING_RUN_UP_BARS * perBar
+  if (!(prime.primeDropBeat - prime.preprimeBreakBeat > runUp)) return prime.preprimeBreakBeat
+  return prime.primeDropBeat - runUp
+}
+
 /** Guard for `advance` when the playhead jumps far ahead: plays promoted per call. */
 const MAX_PROMOTIONS_PER_ADVANCE = 64
 
@@ -210,7 +233,7 @@ export class SessionPlanner {
     } catch (error) {
       return refuse(messageOf(error))
     }
-    const first = this.buildPlay(decision, library, 0)
+    const first = this.buildPlay(decision, library, 0, true)
     if (!first) return refuse('The chosen record stopped being playable while the session was starting.')
 
     this.status = 'playing'
@@ -227,6 +250,15 @@ export class SessionPlanner {
     this.lastMoveEdit = undefined
     this.write(0, 'engine', `Session started on playlist "${playlist.name}" at ${this.settings.targetBpm} BPM.`)
     this.write(0, 'selection', decision.rationale.join(' '))
+    const skipped = first.startRecordBeat - first.prime.preprimeBreakBeat
+    if (skipped > 0) {
+      const perBar = this.beatsPerBarOf(first.recordId, library)
+      this.write(
+        0,
+        'engine',
+        `Opening: ${this.titleOf(first.recordId)} starts ${formatBars((first.prime.primeDropBeat - first.startRecordBeat) / perBar)} before its Prime Drop, skipping the first ${formatBars(skipped / perBar)} of its Preprime Break. Nothing is being mixed out of, so the session opens on the run-up instead of a long breakdown; every later record plays its whole Preprime Break.`,
+      )
+    }
     this.planUpcoming(0, 'auto')
     this.commit()
     return OK
@@ -684,7 +716,14 @@ export class SessionPlanner {
     return true
   }
 
-  private buildPlay(decision: SelectionDecision, library: SessionLibrary, anchorMasterBeat: number): Play | undefined {
+  /**
+   * `opening`: the play is the first of the session. Its audio starts on
+   * master beat `anchorMasterBeat` rather than its Preprime Break, a short
+   * run-up before the Prime Drop (see `OPENING_RUN_UP_BARS`); the anchor moves
+   * back by what is skipped, so every beat of the record keeps its place
+   * relative to the Preprime Break and the rest of the plan needs no special case.
+   */
+  private buildPlay(decision: SelectionDecision, library: SessionLibrary, anchorMasterBeat: number, opening = false): Play | undefined {
     const record = library.records.find((r) => r.id === decision.chosen)
     if (!record) return undefined
     const playability = playabilityOf(record, this.getAnalysis(record.id))
@@ -692,17 +731,23 @@ export class SessionPlanner {
     const prime = { ...playability.structure.prime }
     if (record.title) this.plannedTitles.set(record.id, record.title)
     const id: PlayId = `play-${++this.sequence}`
+    // Audio starts on the Preprime Break: everything before it is never heard in a mix (README 9f).
+    const startRecordBeat = opening ? openingStartBeat(prime, this.beatsPerBarOf(record.id, library)) : prime.preprimeBreakBeat
     return {
       id,
       recordId: record.id,
       playlistId: decision.playlistId,
-      anchorMasterBeat,
+      anchorMasterBeat: anchorMasterBeat - (startRecordBeat - prime.preprimeBreakBeat),
       prime,
-      // Audio starts on the Preprime Break: everything before it is never heard in a mix (README 9f).
-      startRecordBeat: prime.preprimeBreakBeat,
+      startRecordBeat,
       endRecordBeat: prime.postprimeBreakBeat + prime.mixOutBeats,
       selection: decision,
     }
+  }
+
+  private beatsPerBarOf(recordId: RecordId, library: SessionLibrary): number {
+    const meter = library.records.find((r) => r.id === recordId)?.prep.meter
+    return isUsableMeter(meter) ? meter.beatsPerBar : 4
   }
 
   private planTransitionFor(id: TransitionId, outgoing: Play, incoming: Play, library: SessionLibrary): Transition {
