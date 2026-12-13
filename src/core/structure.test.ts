@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Marker, Preparation } from '@shared/types'
 import { analysisKeyFor } from './grid'
-import { analyzeStructure, isPlayable, playabilityOf, recordStatus } from './structure'
+import { analyzeStructure, isPlayable, isTooShortToMix, playabilityOf, recordStatus } from './structure'
 import { buildRecord, randomSpec, seededRng, standardSpec } from './testing/fixtures'
 
 const codes = (prep: Preparation, beatCount: number, severity: 'error' | 'warning'): string[] =>
@@ -114,9 +114,9 @@ describe('analyzeStructure — validation (README 8a–8d)', () => {
     const odd: Marker[] = [
       { id: 'a', beat: 0, kind: 'break' },
       { id: 'b', beat: 18, kind: 'drop' },
-      { id: 'c', beat: 44, kind: 'break' },
+      { id: 'c', beat: 56, kind: 'break' },
     ]
-    const s = analyzeStructure(basePrep(odd, 'b'), 60)
+    const s = analyzeStructure(basePrep(odd, 'b'), 80)
     expect(s.valid).toBe(true)
     const warnings = s.issues.filter((i) => i.severity === 'warning').map((i) => i.code)
     expect(warnings).toContain('marker.offBar')
@@ -127,6 +127,19 @@ describe('analyzeStructure — validation (README 8a–8d)', () => {
     expect(warnings).toContain('runway.mixOut.short')
     const many: Marker[] = Array.from({ length: 21 }, (_, i) => ({ id: `m${i}`, beat: 16 + i * 16, kind: i % 2 ? 'drop' : 'break' }) as Marker)
     expect(codes(basePrep(many, 'm1'), 400, 'warning')).toContain('markers.count')
+  })
+
+  it('says a stab is too short to mix, once, instead of listing everything it lacks', () => {
+    // 12 s at 126 BPM: 25 beats, about 6 bars.
+    const s = analyzeStructure(basePrep([]), 25)
+    expect(s.valid).toBe(false)
+    expect(s.issues.map((i) => i.code)).toEqual(['record.tooShort'])
+    expect(s.issues[0].message).toMatch(/^Too short to mix \(0:12\)/)
+    expect(isTooShortToMix(12, 126)).toBe(true)
+    expect(isTooShortToMix(12, undefined)).toBe(true)
+    // a 46-second jingle still counts as a record
+    expect(isTooShortToMix(46, 100)).toBe(false)
+    expect(isTooShortToMix(undefined, 126)).toBe(false)
   })
 })
 

@@ -10,8 +10,60 @@
  */
 import { formatBars } from '@core/format'
 import { isUsableGrid } from '@core/grid'
+import { lowPresence } from '@core/similarity'
 import { MIN_RUNWAY_BARS } from '@core/structure'
-import type { Preparation, RecordStructure } from '@shared/types'
+import type { Meter, Preparation, RecordAnalysis, RecordStructure } from '@shared/types'
+
+/** A beat whose low end is at least this share of the record's usual drum-section level has a kick to check against. */
+export const DRUMS_PRESENT = 0.5
+/** Beats in a row with drums before a passage counts as "where the drums are" (so one stray hit does not). */
+const DRUM_RUN_BEATS = 8
+
+/**
+ * Whether the beat has drums to check the grid against, from the analysis. Null when there is no analysis to tell:
+ * then every beat counts. Pads and beatless intros do not: the click cannot be checked against nothing.
+ */
+export function drumsDetector(analysis: Pick<RecordAnalysis, 'beatEnergy'> | null | undefined): ((beat: number) => boolean) | null {
+  const low = analysis?.beatEnergy?.low
+  if (!analysis || !low || low.length === 0) return null
+  const presence = lowPresence(analysis, 0, low.length, 1)
+  return (beat) => {
+    const index = Math.floor(beat)
+    return index >= 0 && index < presence.length && presence[index] >= DRUMS_PRESENT
+  }
+}
+
+/**
+ * The bar line where the drums first come in for good: the first of DRUM_RUN_BEATS beats in a row with a kick,
+ * moved back to its bar line. Null when the analysis cannot tell or the record has no such run.
+ */
+export function firstDrumBarBeat(analysis: Pick<RecordAnalysis, 'beatEnergy'> | null | undefined, meter: Pick<Meter, 'beatsPerBar' | 'downbeatOffset'>): number | null {
+  const drums = drumsDetector(analysis)
+  const count = analysis?.beatEnergy?.low?.length ?? 0
+  if (!drums) return null
+  for (let beat = 0; beat + DRUM_RUN_BEATS <= count; beat++) {
+    let run = 0
+    while (run < DRUM_RUN_BEATS && drums(beat + run)) run++
+    if (run === DRUM_RUN_BEATS) {
+      const perBar = Math.max(1, meter.beatsPerBar)
+      const bar = Math.floor((beat - meter.downbeatOffset) / perBar)
+      return Math.max(0, meter.downbeatOffset + bar * perBar)
+    }
+  }
+  return null
+}
+
+/**
+ * Beats of listening with the click that count towards checking the grid, from one paint to the next: the
+ * playhead moved forward from `fromBeat` to `toBeat` without a seek. Only beats with drums count.
+ */
+export function heardGridBeats(fromBeat: number, toBeat: number, drums: ((beat: number) => boolean) | null): number {
+  const span = toBeat - fromBeat
+  // A jump (a seek, or a stall longer than a beat) is not listening.
+  if (!(span > 0) || span > 1) return 0
+  if (!drums) return span
+  return drums(fromBeat) || drums(toBeat) ? span : 0
+}
 
 export type PrepareStepId = 'grid' | 'prime' | 'breaks' | 'confirm'
 export const PREPARE_STEP_IDS: readonly PrepareStepId[] = ['grid', 'prime', 'breaks', 'confirm']
@@ -43,6 +95,10 @@ export interface PrepareStepInput {
   analysing: boolean
   /** The audio is decoded and can be played. */
   audioReady: boolean
+  /** Bar number (1-based) where the drums come in, when that is later than the first bars (a beatless intro). */
+  drumsFromBar?: number
+  /** The record is too short to mix (see isTooShortToMix): the steps do not apply. */
+  tooShort?: string
 }
 
 export interface PrepareStep {
@@ -97,6 +153,7 @@ export interface PrepareStepCopy {
 /** What the strip says for the current step. `suggestedCount` is the number of labels still flagged as suggestions. */
 export function prepareStepCopy(step: PrepareStepId | null, input: PrepareStepInput, suggestedCount: number, beatsPerBar: number): PrepareStepCopy {
   const { structure, prep } = input
+  if (input.tooShort) return { help: `${input.tooShort} It stays in the Library; it is simply not something to prepare.` }
   switch (step) {
     case null:
       return { help: 'Prepared. Editing the grid or the markers withdraws the confirmation.' }
@@ -107,7 +164,10 @@ export function prepareStepCopy(step: PrepareStepId | null, input: PrepareStepIn
           : { help: 'No tempo was detected. Type the BPM, or tap along with T, then nudge the grid onto the kick.' }
       }
       return {
-        help: 'Press Space and listen: the click should sit exactly on the kick. If it drifts, fix BPM or nudge; if it is right, move on.',
+        help:
+          input.drumsFromBar !== undefined && input.drumsFromBar > 2
+            ? `The drums come in at bar ${input.drumsFromBar}: click "Check the grid" to go there, press Space and listen. The click should sit exactly on the kick. If it drifts, fix BPM or nudge; if it is right, move on.`
+            : 'Press Space and listen: the click should sit exactly on the kick. If it drifts, fix BPM or nudge; if it is right, move on.',
         action: 'Grid sounds right',
       }
     case 'prime':

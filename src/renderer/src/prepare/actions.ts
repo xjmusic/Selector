@@ -29,8 +29,8 @@ export interface Commands {
   makePrime(markerId: MarkerId): void
   /** Shows the Preprime Break, the Prime Drop and the Postprime Break together. */
   showPrime(): void
-  /** Moves the playhead to the first bar line of the record. */
-  jumpToFirstBar(): void
+  /** Moves the playhead to the first bar line of the record, or to the bar line at `beat` when given. */
+  jumpToFirstBar(beat?: number): void
   deleteSelected(): void
   setDownbeatHere(): void
   setFirstBeatHere(): void
@@ -121,9 +121,9 @@ export function createCommands(bench: Workbench, facts: () => Facts): Commands {
 
     showPrime,
 
-    jumpToFirstBar() {
+    jumpToFirstBar(beat) {
       const { grid, meter } = facts()
-      bench.seek(grid ? beatToSec(grid, meter.downbeatOffset) : 0)
+      bench.seek(grid ? beatToSec(grid, beat ?? meter.downbeatOffset) : 0)
     },
 
     deleteSelected() {

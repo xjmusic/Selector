@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { beatCountFor, gridKey, isUsableGrid } from '@core/grid'
+import { barNumberOf, beatCountFor, gridKey, isUsableGrid, secToBeat } from '@core/grid'
 import { analyzeStructure } from '@core/structure'
 import type { MarkerId, RecordId, SectionRole, SelectorRecord } from '@shared/types'
 import { analysisNeedOf } from '../audio/analysisCache'
@@ -20,7 +20,7 @@ import { canRedo, canUndo } from './history'
 import { Glyph } from './icons'
 import { MarkersPanel } from './MarkersPanel'
 import { PrepareSteps } from './PrepareStepStrip'
-import { currentPrepareStep, prepareStepCopy, prepareSteps, type PrepareStepId, type PrepareStepInput } from './prepareSteps'
+import { currentPrepareStep, drumsDetector, firstDrumBarBeat, heardGridBeats, prepareStepCopy, prepareSteps, type PrepareStepId, type PrepareStepInput } from './prepareSteps'
 import { DEFAULT_METER, samePrep } from './prepEdit'
 import { Queue } from './Queue'
 import { nextUnprepared } from './queueModel'
@@ -285,26 +285,43 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
 
   // The four steps, from real state (prepareSteps.ts). Published so the tutorial can follow along.
   const analysing = job !== undefined && job.phase !== 'done' && job.phase !== 'error'
-  const stepInput: PrepareStepInput = { prep, structure, isPrepared, gridChecked, breaksChecked, analysing, audioReady: audio.status === 'ready' }
+  const drumsFromBeat = analysisCurrent ? firstDrumBarBeat(analysis, meter) : null
+  const tooShortIssue = structure.issues.find((issue) => issue.code === 'record.tooShort')
+  const stepInput: PrepareStepInput = {
+    prep,
+    structure,
+    isPrepared,
+    gridChecked,
+    breaksChecked,
+    analysing,
+    audioReady: audio.status === 'ready',
+    ...(drumsFromBeat !== null ? { drumsFromBar: barNumberOf(meter, drumsFromBeat) } : {}),
+    ...(tooShortIssue ? { tooShort: tooShortIssue.message } : {}),
+  }
   const steps = prepareSteps(stepInput)
   const step = currentPrepareStep(steps)
   const stepCopy = prepareStepCopy(step, stepInput, suggestedCount, meter.beatsPerBar)
   useEffect(() => publishStep(record.id, step ?? 'done'), [record.id, step])
 
-  // Listening is checking: a few beats of the record with the click on, and the grid counts as heard.
+  // Listening is checking: a few beats of the record with the click on, and the grid counts as heard. Only beats
+  // with a kick count: over a beatless intro of pads there is nothing to hear the click against.
+  const drums = useMemo(() => (analysisCurrent ? drumsDetector(analysis) : null), [analysisCurrent, analysis])
+  const drumsRef = useRef(drums)
+  drumsRef.current = drums
   useEffect(() => {
     if (!bench || gridChecked) return
-    let heardFrom: number | null = null
+    let lastBeat: number | null = null
+    let heard = 0
     return bench.onPaint(() => {
       const current = facts.current
       if (!bench.audition.playing || !bench.audition.clickOn || !current.grid) {
-        heardFrom = null
+        lastBeat = null
         return
       }
-      const position = bench.audition.audiblePosition()
-      // A seek backwards while playing starts the count again.
-      if (heardFrom === null || position < heardFrom) heardFrom = position
-      if (((position - heardFrom) * current.grid.bpm) / 60 >= GRID_HEARD_BEATS) markGridChecked()
+      const beat = secToBeat(current.grid, bench.audition.audiblePosition())
+      if (lastBeat !== null) heard += heardGridBeats(lastBeat, beat, drumsRef.current)
+      lastBeat = beat
+      if (heard >= GRID_HEARD_BEATS) markGridChecked()
     })
   }, [bench, gridChecked])
 
@@ -325,7 +342,8 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
   const goToStep = (target: PrepareStepId): void => {
     if (!bench || !commands) return
     if (target === 'grid') {
-      commands.jumpToFirstBar()
+      // Where the drums come in, not bar 1: a beatless intro has no kick to hear the click against.
+      commands.jumpToFirstBar(drumsFromBeat ?? undefined)
       bench.audition.setClick(true)
       if (!bench.audition.playing) void bench.audition.play()
     } else if (target === 'prime') {

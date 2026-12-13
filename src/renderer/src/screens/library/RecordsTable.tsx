@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import type { AcquireStatus, Playlist, RecordId, SelectorRecord } from '@shared/types'
+import { isTooShortToMix, tooShortMessage } from '@core/structure'
 import {
   displayBpmOf,
   formatBpm,
@@ -228,9 +229,16 @@ const RecordRow = memo(function RecordRow({ record, actions, selected, onToggle,
         </span>
       )
     }
+    if (status !== 'prepared' && record.audio && isTooShortToMix(record.audio.durationSec, record.prep.grid?.bpm)) {
+      return (
+        <span className="pill" title={tooShortMessage(record.audio.durationSec ?? 0)} data-testid="record-too-short">
+          Too short to mix
+        </span>
+      )
+    }
     if (status === 'prepared' && record.prep.quick) {
       return (
-        <span className="pill pill-dot pill-prepared" title="Prepared from its suggestions without being heard (Accept suggestions). It plays; open it in Prepare to check it by ear and confirm." data-testid="record-quick">
+        <span className="pill pill-dot pill-unheard" title="Prepared from its suggestions without being heard (Accept suggestions). It plays; open it in Prepare to check it by ear and confirm." data-testid="record-quick">
           Not heard
         </span>
       )
