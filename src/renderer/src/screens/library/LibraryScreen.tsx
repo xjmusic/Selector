@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { retryAnalysis } from '@renderer/audio/analysisService'
+import { useImportJob } from '@renderer/state/importJob'
+import { Menu } from '@renderer/components/Menu'
 import type { Playlist, PlaylistId, RecordId, SelectorRecord } from '@shared/types'
 import {
   PROVIDER_LABEL,
@@ -16,6 +19,7 @@ import { useNav } from '@renderer/state/nav'
 import { attempt, toast } from '@renderer/state/toasts'
 import { Icon } from '@renderer/components/Icon'
 import { ConfirmDialog, PromptDialog } from '@renderer/components/Modal'
+import { STATUS_LABEL } from '@renderer/components/badges'
 import { PlaylistSidebar } from './PlaylistSidebar'
 import { RecordsTable, type RecordActions, type RowSelection } from './RecordsTable'
 import { AddToPlaylistDialog } from './AddToPlaylistDialog'
@@ -23,8 +27,10 @@ import { describeAdded, removablePlaylist, toggleSelection, visibleSelection } f
 import { WorkflowGuide } from './WorkflowGuide'
 import { KeptDownloads } from './KeptDownloads'
 import { DemoJobBanner } from './DemoJobBanner'
+import { ImportBanner } from './ImportBanner'
+import { AnalysisStrip } from './AnalysisStrip'
+import { runImport } from './importFlow'
 import './smokeChecks'
-import { droppedFiles, outcomeOfDrop, planDrop, resolveImportTarget } from './importTarget'
 
 type Dialog =
   | { kind: 'create-playlist' }
@@ -34,14 +40,13 @@ type Dialog =
   | { kind: 'detach-audio'; record: SelectorRecord }
   | { kind: 'add-to-playlist'; recordIds: RecordId[]; recordTitle?: string }
 
+/** In the order the work goes. "No audio" comes last and is hidden while it counts nothing (see the render). */
 const STATUS_TABS: { value: StatusFilter; label: string }[] = [
   { value: 'all', label: 'All' },
-  { value: 'wanted', label: 'Wanted' },
-  { value: 'acquired', label: 'Acquired' },
-  { value: 'prepared', label: 'Prepared' },
+  { value: 'acquired', label: STATUS_LABEL.acquired },
+  { value: 'prepared', label: STATUS_LABEL.prepared },
+  { value: 'wanted', label: STATUS_LABEL.wanted },
 ]
-
-const hasFiles = (event: DragEvent): boolean => !!event.dataTransfer && [...event.dataTransfer.types].includes('Files')
 
 export function LibraryScreen() {
   const library = useLibrary((s) => s.library)
@@ -58,7 +63,7 @@ export function LibraryScreen() {
   const [text, setText] = useState('')
   const [sort, setSort] = useState<RecordSort>({ key: 'order', dir: 'asc' })
   const [dialog, setDialog] = useState<Dialog | null>(null)
-  const [dragging, setDragging] = useState(false)
+  const importing = useImportJob((s) => s.importId !== null)
 
   const select = useCallback((playlistId: PlaylistId | undefined) => go('library', { playlistId }), [go])
 
@@ -123,69 +128,14 @@ export function LibraryScreen() {
 
   // ---- Import ------------------------------------------------------------
 
-  /** Imports into the given local playlist, or into the one `resolveImportTarget` picks. Omit paths to show the picker. */
-  const importAudio = useCallback(
-    async (into?: Playlist, filePaths?: string[]): Promise<void> => {
-      const current = useLibrary.getState().library.playlists
-      const target = into ? ({ kind: 'existing', playlistId: into.id } as const) : resolveImportTarget(current, useNav.getState().playlistId)
-      let playlistId: PlaylistId
-      if (target.kind === 'existing') playlistId = target.playlistId
-      else {
-        const created = await attempt('Could not create a playlist for the import', () => window.selector.library.createLocalPlaylist(target.name))
-        if (!created) return
-        playlistId = created.id
-      }
-      const records = await attempt('Import failed', () => window.selector.library.importFiles(playlistId, filePaths))
-      if (!records || records.length === 0) return
-      toast.success(`Imported ${records.length} record${records.length === 1 ? '' : 's'}`)
-      go('library', { playlistId })
-    },
-    [go],
-  )
-
-  // Files can be dropped anywhere on the window while the library is showing.
-  const dragDepth = useRef(0)
-  useEffect(() => {
-    const onEnter = (event: DragEvent): void => {
-      if (!hasFiles(event)) return
-      dragDepth.current++
-      setDragging(true)
-    }
-    const onLeave = (event: DragEvent): void => {
-      if (!hasFiles(event)) return
-      dragDepth.current = Math.max(0, dragDepth.current - 1)
-      if (dragDepth.current === 0) setDragging(false)
-    }
-    const onOver = (event: DragEvent): void => {
-      if (!hasFiles(event)) return
-      // Without this the drop event never fires (and the window would navigate to the file).
-      event.preventDefault()
-      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
-    }
-    const onDrop = (event: DragEvent): void => {
-      if (!hasFiles(event)) return
-      event.preventDefault()
-      dragDepth.current = 0
-      setDragging(false)
-      const outcome = outcomeOfDrop(planDrop(droppedFiles(event.dataTransfer, window.selector.app.getPathForFile)))
-      if (outcome.action === 'reject') {
-        toast.error(outcome.error)
-        return
-      }
-      if (outcome.notice) toast.info(outcome.notice)
-      void importAudio(undefined, outcome.action === 'import' ? outcome.paths : undefined)
-    }
-    window.addEventListener('dragenter', onEnter)
-    window.addEventListener('dragleave', onLeave)
-    window.addEventListener('dragover', onOver)
-    window.addEventListener('drop', onDrop)
-    return () => {
-      window.removeEventListener('dragenter', onEnter)
-      window.removeEventListener('dragleave', onLeave)
-      window.removeEventListener('dragover', onOver)
-      window.removeEventListener('drop', onDrop)
-    }
-  }, [importAudio])
+  /**
+   * Shows the picker for files or for a folder. Into the given local playlist, or else wherever `runImport` decides:
+   * the local playlist on screen, a playlist named after the folder, or "Imports" for loose files.
+   * (Dropping onto the window is handled once for every screen, in App.)
+   */
+  const importMusic = useCallback((pick: 'files' | 'folder', into?: Playlist): void => {
+    void runImport({ paths: null, pick, ...(into ? { playlistId: into.id } : {}) })
+  }, [])
 
   // ---- Playlist + record actions ------------------------------------------
 
@@ -211,6 +161,7 @@ export function LibraryScreen() {
       remove: (record) => setDialog({ kind: 'delete-record', record }),
       addToPlaylist: (record) => setDialog({ kind: 'add-to-playlist', recordIds: [record.id], recordTitle: record.title }),
       removeFromPlaylist: (record, from) => void removeFromPlaylist(from, [record.id]),
+      retryAnalysis: (record) => void attempt('Could not analyse the file', () => retryAnalysis(record.id)),
     }),
     [go, removeFromPlaylist],
   )
@@ -260,7 +211,7 @@ export function LibraryScreen() {
                   <strong>{dialog.playlist.name}</strong> will be removed from XJ Selector.
                   {dialog.playlist.provider !== 'local' && ` Nothing changes on ${PROVIDER_LABEL[dialog.playlist.provider]}.`}
                 </p>
-                <p>Records with audio, and records that are in another playlist, are kept. Wanted records only this playlist refers to are removed.</p>
+                <p>Records with audio, and records that are in another playlist, are kept. Records without audio that only this playlist refers to are removed.</p>
               </>
             }
             confirmLabel={dialog.playlist.provider === 'local' ? 'Delete playlist' : 'Remove playlist'}
@@ -278,8 +229,8 @@ export function LibraryScreen() {
             title="Detach audio?"
             message={
               <p>
-                The audio file and cached analysis of <strong>{dialog.record.title}</strong> are removed from the library, and the record goes back to
-                Wanted.
+                The audio file and cached analysis of <strong>{dialog.record.title}</strong> are removed from the library, and the record is left
+                without audio.
               </p>
             }
             confirmLabel="Detach audio"
@@ -318,7 +269,7 @@ export function LibraryScreen() {
                 <strong>{dialog.record.title}</strong>
                 {dialog.record.artists.length > 0 && ` by ${dialog.record.artists.join(', ')}`} is removed from the library
                 {dialog.record.audio ? ', together with its audio file and all preparation work.' : '.'} If a synced playlist still contains it, the next
-                sync brings it back as Wanted.
+                sync brings it back without audio.
               </p>
             }
             confirmLabel="Delete record"
@@ -336,12 +287,13 @@ export function LibraryScreen() {
   // ---- Render --------------------------------------------------------------
 
   const libraryEmpty = library.records.length === 0 && library.playlists.length === 0
+  const shortcut = navigator.platform.toLowerCase().includes('mac') ? '⌘' : 'Ctrl+'
   const filtered = status !== 'all' || text.trim() !== ''
   // Unfiltered: whether Perform is possible must not depend on the search box.
   const preparedInScope = useMemo(() => countStatuses(scoped).prepared, [scoped])
 
   const body = () => {
-    if (libraryEmpty) return <WorkflowGuide onNewPlaylist={() => setDialog({ kind: 'create-playlist' })} onImport={() => void importAudio()} />
+    if (libraryEmpty) return <WorkflowGuide onImportFiles={() => importMusic('files')} onImportFolder={() => importMusic('folder')} />
     if (visible.length > 0) {
       return (
         <RecordsTable
@@ -376,10 +328,15 @@ export function LibraryScreen() {
       return (
         <div className="empty">
           <h2>This playlist is empty</h2>
-          <p>Import audio files you own, or drop them anywhere on this window.</p>
-          <button type="button" className="btn btn-primary" onClick={() => void importAudio(playlist)}>
-            <Icon name="import" /> Import audio files…
-          </button>
+          <p>Drop a folder or files here, or choose them.</p>
+          <div className="row gap-3">
+            <button type="button" className="btn btn-primary" disabled={importing} onClick={() => importMusic('files', playlist)}>
+              <Icon name="import" /> Add files…
+            </button>
+            <button type="button" className="btn" disabled={importing} onClick={() => importMusic('folder', playlist)}>
+              <Icon name="folder" /> Add folder…
+            </button>
+          </div>
         </div>
       )
     }
@@ -401,10 +358,15 @@ export function LibraryScreen() {
     return (
       <div className="empty">
         <h2>No records yet</h2>
-        <p>Your playlists are empty. Sync them, or import audio files into a local playlist.</p>
-        <button type="button" className="btn btn-primary" onClick={() => void importAudio()}>
-          <Icon name="import" /> Import audio files…
-        </button>
+        <p>Import your music to get started.</p>
+        <div className="row gap-3">
+          <button type="button" className="btn btn-primary" disabled={importing} onClick={() => importMusic('files')}>
+            <Icon name="import" /> Add files…
+          </button>
+          <button type="button" className="btn" disabled={importing} onClick={() => importMusic('folder')}>
+            <Icon name="folder" /> Add folder…
+          </button>
+        </div>
       </div>
     )
   }
@@ -417,7 +379,7 @@ export function LibraryScreen() {
         onCreate={() => setDialog({ kind: 'create-playlist' })}
         onRename={(p) => setDialog({ kind: 'rename-playlist', playlist: p })}
         onDelete={(p) => setDialog({ kind: 'delete-playlist', playlist: p })}
-        onImport={(p) => void importAudio(p)}
+        onImport={(p, pick) => importMusic(pick, p)}
         onSync={(p) => void syncNow(p)}
         onPerform={(p) => go('perform', { playlistId: p.id })}
       />
@@ -437,13 +399,25 @@ export function LibraryScreen() {
               {isSyncActive(sync[playlist.id]) ? <span className="spinner" /> : <Icon name="sync" />} Sync now
             </button>
           )}
-          <button type="button" className="btn" onClick={() => void importAudio()} title="Import audio files into a local playlist">
-            <Icon name="import" /> Import audio…
-          </button>
+          <Menu
+            label="Add music"
+            triggerClassName="btn btn-primary"
+            triggerAnchor="library-import"
+            trigger={
+              <>
+                <Icon name="import" /> Add music…
+              </>
+            }
+            actions={[
+              { label: 'Add files…', hint: `${shortcut}O`, onSelect: () => importMusic('files'), disabled: importing },
+              { label: 'Add folder…', hint: `${shortcut}Shift+O`, onSelect: () => importMusic('folder'), disabled: importing },
+            ]}
+          />
           {playlist && (
             <button
               type="button"
-              className="btn btn-primary"
+              // "Add music" is the one primary action of this screen; Perform has a screen of its own in the rail.
+              className="btn"
               onClick={() => go('perform', { playlistId: playlist.id })}
               disabled={preparedInScope === 0}
               title={preparedInScope === 0 ? 'Prepare at least one record first' : 'Play this playlist'}
@@ -456,7 +430,7 @@ export function LibraryScreen() {
         {!libraryEmpty && (
           <div className="library-filters">
             <div className="tabs" role="group" aria-label="Filter by status">
-              {STATUS_TABS.map((tab) => (
+              {STATUS_TABS.filter((tab) => tab.value !== 'wanted' || counts.wanted > 0 || status === 'wanted').map((tab) => (
                 <button key={tab.value} type="button" className="tab" aria-pressed={status === tab.value} onClick={() => setStatus(tab.value)}>
                   {tab.label}
                   <span className="num">{tab.value === 'all' ? counts.total : counts[tab.value]}</span>
@@ -484,6 +458,8 @@ export function LibraryScreen() {
         )}
 
         <DemoJobBanner />
+        <ImportBanner />
+        <AnalysisStrip />
         <KeptDownloads />
 
         {selectedIds.length > 0 && (
@@ -503,7 +479,7 @@ export function LibraryScreen() {
                 type="button"
                 className="btn btn-sm"
                 onClick={() => void removeFromPlaylist(removable, selectedIds)}
-                title="Records with audio stay in the library. A wanted record that is in no other playlist is removed."
+                title="Records with audio stay in the library. A record without audio that is in no other playlist is removed."
                 data-testid="library-remove-from-playlist"
               >
                 Remove from this playlist
@@ -517,16 +493,6 @@ export function LibraryScreen() {
 
         <div className="library-body">{body()}</div>
       </section>
-
-      {dragging && (
-        <div className="drop-overlay" aria-hidden="true">
-          <div className="drop-card">
-            <Icon name="import" size={28} />
-            <h2>Drop audio files to import</h2>
-            <p className="muted">They are copied into your library as new records in a local playlist.</p>
-          </div>
-        </div>
-      )}
 
       {renderDialog()}
     </div>

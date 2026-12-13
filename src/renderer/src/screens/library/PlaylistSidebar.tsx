@@ -12,7 +12,7 @@ import {
 } from '@renderer/state/library'
 import { Icon } from '@renderer/components/Icon'
 import { Menu, type MenuAction } from '@renderer/components/Menu'
-import { ProviderIcon } from '@renderer/components/badges'
+import { ProviderIcon, STATUS_LABEL } from '@renderer/components/badges'
 
 interface Props {
   selectedId: PlaylistId | undefined
@@ -20,21 +20,27 @@ interface Props {
   onCreate(): void
   onRename(playlist: Playlist): void
   onDelete(playlist: Playlist): void
-  onImport(playlist: Playlist): void
+  onImport(playlist: Playlist, pick: 'files' | 'folder'): void
   onSync(playlist?: Playlist): void
   onPerform(playlist: Playlist): void
 }
 
 function Counts({ counts }: { counts: StatusCounts }) {
   return (
-    <span className="playlist-counts num" aria-label={`${counts.wanted} wanted, ${counts.acquired} acquired, ${counts.prepared} prepared`}>
-      <span className="count-wanted" title="Wanted">
-        {counts.wanted}
-      </span>
-      <span className="count-acquired" title="Acquired">
+    <span
+      className="playlist-counts num"
+      aria-label={`${counts.acquired} to prepare, ${counts.prepared} prepared${counts.wanted > 0 ? `, ${counts.wanted} without audio` : ''}`}
+    >
+      {/* Someone who only imports their own files never has a record without audio, and never sees this counter. */}
+      {counts.wanted > 0 && (
+        <span className="count-wanted" title={STATUS_LABEL.wanted}>
+          {counts.wanted}
+        </span>
+      )}
+      <span className="count-acquired" title={STATUS_LABEL.acquired}>
         {counts.acquired}
       </span>
-      <span className="count-prepared" title="Prepared">
+      <span className="count-prepared" title={STATUS_LABEL.prepared}>
         {counts.prepared}
       </span>
     </span>
@@ -69,7 +75,8 @@ export function PlaylistSidebar({ selectedId, onSelect, onCreate, onRename, onDe
     const perform: MenuAction = { label: 'Perform this playlist', onSelect: () => onPerform(playlist), disabled: prepared === 0 }
     if (playlist.provider === 'local') {
       return [
-        { label: 'Import audio files…', onSelect: () => onImport(playlist) },
+        { label: 'Add files…', onSelect: () => onImport(playlist, 'files') },
+        { label: 'Add folder…', onSelect: () => onImport(playlist, 'folder') },
         perform,
         { label: 'Rename…', onSelect: () => onRename(playlist), separated: true },
         { label: 'Delete playlist…', onSelect: () => onDelete(playlist), danger: true },
@@ -100,7 +107,7 @@ export function PlaylistSidebar({ selectedId, onSelect, onCreate, onRename, onDe
           className="btn btn-ghost btn-sm"
           onClick={() => onSync()}
           disabled={!anySyncable || anySyncing}
-          title={anySyncable ? 'Re-fetch every synced playlist' : 'No synced playlists yet. Choose some in Connections'}
+          title={anySyncable ? 'Re-fetch every synced playlist' : 'No synced playlists yet. Choose some under Connect'}
         >
           {anySyncing ? <span className="spinner" /> : <Icon name="sync" size={14} />}
           Sync now
@@ -158,7 +165,7 @@ export function PlaylistSidebar({ selectedId, onSelect, onCreate, onRename, onDe
 
         {library.playlists.length === 0 && (
           <p className="playlists-hint faint">
-            No playlists yet. Sync some from Connections, or create a local one with the + button.
+            No playlists yet. A folder you import becomes a playlist, loose files go into one called “Imports”, and + makes another.
           </p>
         )}
       </div>

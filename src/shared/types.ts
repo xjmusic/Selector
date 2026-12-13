@@ -62,6 +62,26 @@ export interface RecordAudio {
   durationSec?: number
   sampleRate?: number
   channels?: number
+  /**
+   * Fingerprint of the file's content taken at import (size + a hash of its
+   * first and last 256 KiB), used only to recognise a file that is already in
+   * the library. Absent on audio that arrived before v0.1.1 or by other routes.
+   */
+  contentKey?: string
+}
+
+/** What a file's own tags say about its tempo and key: shown beside the detected values, never used instead of them. */
+export interface TagHints {
+  bpm?: number
+  /** Verbatim, e.g. "8A", "Am", "F#m". */
+  key?: string
+}
+
+/** Why the automatic analysis of a record's audio failed, remembered so the Library can say so after a restart. */
+export interface AnalysisFailure {
+  message: string
+  /** `audio.importedAt` of the file that failed; a different file gets a fresh attempt. */
+  audioImportedAt: string
 }
 
 /** Constant-tempo beat grid (README 8a). */
@@ -123,6 +143,13 @@ export interface SelectorRecord {
   providerDurationMs?: number
   isrc?: string
   artworkUrl?: string
+  /**
+   * File name, inside the record's folder, of cover art taken from the audio
+   * file's tags at import. `artworkUrl` then points at it through the media protocol.
+   */
+  artworkFile?: string
+  /** Tempo and key as tagged in the imported file (hints only). */
+  tagHints?: TagHints
   sources: RecordSource[]
   audio?: RecordAudio
   prep: Preparation
@@ -130,6 +157,10 @@ export interface SelectorRecord {
   analysisKey?: string
   /** Musical key copied from the cached analysis by `library.saveAnalysis`, for list views. */
   key?: Pick<KeyEstimate, 'tonic' | 'mode' | 'camelot'>
+  /** Tempo the analysis detected, copied by `library.saveAnalysis` so list views can show it before the record is prepared. */
+  detectedBpm?: number
+  /** Set while the automatic analysis of the current audio file has failed (see `library.setAnalysisFailure`). */
+  analysisError?: AnalysisFailure
   createdAt: string
   updatedAt: string
 }
@@ -585,6 +616,65 @@ export interface KeptDownloadInfo {
   /** ISO 8601: when the file was kept. Audio the record received later supersedes it. */
   keptAt: string
   message?: string
+}
+
+// ---------------------------------------------------------------------------
+// Import of the user's own files
+// ---------------------------------------------------------------------------
+
+/**
+ * Why a file was not imported.
+ * - `not-audio`    not one of AUDIO_EXTENSIONS
+ * - `empty`        a zero-byte file
+ * - `damaged`      has an audio extension but its content is not audio (a failed download, a renamed file)
+ * - `unsupported`  real audio in a codec the app cannot decode (Apple Lossless)
+ * - `duplicate`    the same file is already in the library; nothing was copied
+ * - `too-large`    larger than the app will copy
+ * - `too-many`     the batch limit was reached
+ * - `unreadable`   the file or folder could not be read (permissions, a broken link, a failed copy)
+ * - `cancelled`    not reached before the import was cancelled
+ */
+export type ImportSkipReason =
+  | 'not-audio'
+  | 'empty'
+  | 'damaged'
+  | 'unsupported'
+  | 'duplicate'
+  | 'too-large'
+  | 'too-many'
+  | 'unreadable'
+  | 'cancelled'
+
+export interface ImportSkip {
+  /** File (or folder) name, for display. */
+  name: string
+  reason: ImportSkipReason
+  /** One human sentence, when there is more to say than the reason. */
+  detail?: string
+  /** How many files this entry stands for, when it is not one (the rest of a cancelled or oversized batch). */
+  count?: number
+}
+
+export interface ImportProgress {
+  importId: string
+  stage: 'scanning' | 'copying' | 'done' | 'cancelled'
+  /** Audio files found so far while scanning. */
+  found: number
+  /** Files dealt with (imported or skipped) out of `total`. */
+  done: number
+  total: number
+  currentName?: string
+}
+
+export interface ImportResult {
+  importId: string
+  /** Local playlists that received records, in the order they were first used. */
+  playlistIds: PlaylistId[]
+  imported: RecordId[]
+  /** Records already in the library that the batch contained again (they were added to the target playlist, not copied). */
+  alreadyInLibrary: RecordId[]
+  skipped: ImportSkip[]
+  cancelled: boolean
 }
 
 export interface SyncProgress {

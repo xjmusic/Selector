@@ -240,3 +240,37 @@ describe('library handlers: choosing another library folder', () => {
     expect(existsSync(join(root, 'elsewhere', 'library.json'))).toBe(false)
   })
 })
+
+describe('library handlers: importing your own music', () => {
+  const options = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({ importId: 'import-1', ...extra })
+
+  it('resolves to null when the picker is cancelled, and imports what it returns', async () => {
+    expect(await handlers.importPaths(null, options({ pick: 'folder' }))).toBeNull()
+    mkdirSync(join(root, 'Crate'))
+    // RIFF/WAVE magic is all the importer asks of a WAV.
+    writeFileSync(join(root, 'Crate', 'Artist - Title.wav'), Buffer.concat([Buffer.from('RIFF\0\0\0\0WAVE'), Buffer.alloc(64, 1)]))
+    picker.path = join(root, 'Crate')
+    const result = await handlers.importPaths(null, options({ pick: 'folder' }))
+    expect(result?.imported).toHaveLength(1)
+    expect(library.snapshot().playlists.map((p) => p.name)).toEqual(['Crate'])
+    expect(library.snapshot().records[0]).toMatchObject({ title: 'Title', artists: ['Artist'] })
+    // Progress went out to the window under the id the renderer chose.
+    const progress = broadcasts.filter((event) => event.type === 'import-progress')
+    expect(progress.length).toBeGreaterThanOrEqual(2)
+    expect(progress.every((event) => event.type === 'import-progress' && event.progress.importId === 'import-1')).toBe(true)
+  })
+
+  it('validates the options before touching anything', async () => {
+    const synced = await library.upsertRemotePlaylist({ provider: 'spotify', remoteId: 'r', name: 'Synced' })
+    await expect(handlers.importPaths([], {})).rejects.toThrow(/importId/)
+    await expect(handlers.importPaths([], options({ importId: '../x' }))).rejects.toThrow(/importId/)
+    await expect(handlers.importPaths([], options({ playlistId: 'nope' }))).rejects.toThrow(/Playlist not found/)
+    await expect(handlers.importPaths([], options({ playlistId: synced.id }))).rejects.toThrow(/local playlist/)
+    await expect(handlers.importPaths(null, options({ pick: 'everything' }))).rejects.toThrow(/pick/)
+    await expect(handlers.importPaths(['relative.wav'], options())).rejects.toThrow(/absolute/)
+    await expect(handlers.importPaths('C:/music', options())).rejects.toThrow()
+    // Cancelling an import that is not running is not an error.
+    await handlers.cancelImport('import-1')
+    await expect(handlers.cancelImport('bad id')).rejects.toThrow(/importId/)
+  })
+})

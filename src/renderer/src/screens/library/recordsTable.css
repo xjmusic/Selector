@@ -1,0 +1,131 @@
+/*
+ * The records table. Its layout is fixed and the title column takes whatever
+ * the others leave; widths are by column class so a column can be added or
+ * hidden without renumbering anything.
+ */
+.records-table {
+  table-layout: fixed;
+  min-width: 700px;
+}
+
+.records-table .col-album {
+  width: 140px;
+}
+
+.records-table .col-status {
+  width: 140px;
+}
+
+.records-table .col-bpm {
+  width: 68px;
+}
+
+.records-table .col-key {
+  width: 58px;
+}
+
+.records-table .col-duration {
+  width: 62px;
+}
+
+.records-table .col-markers {
+  width: 158px;
+}
+
+.records-table .col-source {
+  width: 76px;
+}
+
+.records-table .col-actions {
+  width: 124px;
+}
+
+/*
+ * Every row is exactly 47px (46 + the bottom border): RecordsTable.tsx renders
+ * only the rows in view of a long list and computes the rest from this height.
+ * Cells truncate instead of wrapping so no content can make a row taller.
+ */
+.records-table td {
+  height: 46px;
+  padding-top: 0;
+  padding-bottom: 0;
+  overflow: hidden;
+}
+
+.records-table tbody tr[data-record-id] {
+  height: 47px;
+}
+
+.records-table tbody tr:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.records-table .records-spacer,
+.records-table .records-spacer:hover {
+  background: transparent;
+}
+
+.records-table .records-spacer td {
+  padding: 0;
+  border: 0;
+}
+
+.record-art {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin-right: var(--space-3);
+  border-radius: var(--radius-s);
+  object-fit: cover;
+  background: var(--surface-3);
+}
+
+.record-art-empty {
+  display: block;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+/* A value nobody has confirmed yet: detected by the analysis or read from the file's tag. */
+.cell-provisional {
+  color: var(--text-3);
+}
+
+.cell-hint {
+  color: var(--text-3);
+  font-size: 10px;
+  line-height: 1.2;
+}
+
+.record-failure {
+  font-size: var(--text-s);
+}
+
+@media (max-width: 1280px) {
+  .records-table th,
+  .records-table td {
+    padding-left: var(--space-3);
+    padding-right: var(--space-3);
+  }
+
+  /* Album, length and where a record came from are the least needed columns when space is short; the title needs the room. */
+  .records-table .col-album,
+  .records-table .col-duration,
+  .records-table .col-source {
+    display: none;
+  }
+
+  /* Wide enough for the longest pill, "Can't read file". */
+  .records-table .col-status {
+    width: 138px;
+  }
+
+  .records-table .col-markers {
+    width: 140px;
+  }
+
+  .records-table .col-actions {
+    width: 116px;
+  }
+}
