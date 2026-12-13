@@ -47,7 +47,7 @@ export function planQuickAccept(
   for (const record of records) {
     if (!record.audio || record.prep.confirmed) continue
     if (record.id === openRecordId) {
-      plan.refused.push({ record, reason: 'open in Prepare right now: confirm it there' })
+      plan.refused.push({ record, reason: 'open in Prepare now — confirm it there' })
       continue
     }
     const analysis = getAnalysis(record.id)

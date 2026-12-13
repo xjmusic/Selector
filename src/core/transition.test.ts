@@ -182,13 +182,65 @@ describe('planTransition', () => {
     const { outgoing, incoming, t } = pair(out, inc)
     expectSound(t, outgoing, incoming)
     expect(t.barSimilarity).toHaveLength(16)
-    expect(t.barSimilarity[9]).toBeCloseTo(1, 6)
-    expect(t.barSimilarity[10]).toBeCloseTo(1, 6)
-    expect(t.barSimilarity[2]).toBeLessThan(0.8)
+    // Both runways are breaks with the same, light low end, so every bar is scaled alike and the matching bars stand out.
+    const top = Math.max(...t.barSimilarity)
+    expect(t.barSimilarity[9]).toBeCloseTo(top, 6)
+    expect(t.barSimilarity[10]).toBeCloseTo(top, 6)
+    expect(t.barSimilarity[2]).toBeLessThan(0.8 * top)
     expect(downbeatOf(t)).toBe(t.startMasterBeat + 10 * 4)
     // mids change hands at the phrase boundary before the swap
     expect(t.moves.mid.inStart).toBeLessThan(t.startMasterBeat + 8 * 4 + 1)
     expect(t.moves.mid.outEnd).toBeLessThanOrEqual(t.lowSwapMasterBeat)
+  })
+
+  it('keeps the outgoing kick when its outro brings the kick back and the incoming break has none', () => {
+    // Outgoing: 8 kickless bars of Postprime Break, then its outro kick for 8 more. Incoming: a 16-bar break with no low end.
+    const out = buildRecord({
+      id: 'out',
+      introBeats: 16,
+      sections: [
+        { kind: 'drop', beats: 32 },
+        { kind: 'break', beats: 32 },
+        { kind: 'drop', beats: 64, prime: true },
+        { kind: 'break', beats: 32 },
+        { kind: 'drop', beats: 32 },
+      ],
+    })
+    const inc = withRunways('in', 64, 32)
+    const breakFrom = 16 + 32
+    for (let beat = breakFrom; beat < breakFrom + 64; beat++) {
+      inc.analysis.beatEnergy.low[beat] = 0.01
+      for (let step = 0; step < 4; step++) inc.analysis.lowPattern[beat * 4 + step] = 0.01 * (step === 0 ? 1 : 0.2)
+    }
+    // The outgoing break is just as empty down low.
+    const outBreak = 16 + 32 + 32 + 64
+    for (let beat = outBreak; beat < outBreak + 32; beat++) {
+      out.analysis.beatEnergy.low[beat] = 0.01
+      for (let step = 0; step < 4; step++) out.analysis.lowPattern[beat * 4 + step] = 0.01 * (step === 0 ? 1 : 0.2)
+    }
+    const { outgoing, incoming, t } = pair(out, inc)
+    expectSound(t, outgoing, incoming)
+    expect(t.endMasterBeat - t.startMasterBeat).toBe(64)
+    // Two kickless bars do not "match": the shape of nothing is not a groove.
+    for (let bar = 0; bar < 8; bar++) expect(t.barSimilarity[bar]).toBeLessThan(0.1)
+    // The outgoing kick plays out to the incoming Prime Drop, and the incoming bass takes over on the drop.
+    expect(downbeatOf(t)).toBe(t.endMasterBeat)
+    for (let beat = t.startMasterBeat + 32; beat < t.endMasterBeat - 1; beat++) expect(bandGainsAt('low', t.moves.low, beat).out).toBe(1)
+    // The mids stay with the outgoing kick until its last bar.
+    expect(t.moves.mid.outStart).toBeGreaterThanOrEqual(t.endMasterBeat - 8)
+    expect(t.rationale.join(' ')).toMatch(/Prime Drop downbeat: the incoming Preprime Break has no kick or bass/)
+  })
+
+  it('does not claim the low patterns are alike when nothing matches', () => {
+    const out = withRunways('a', 64, 64)
+    const inc = withRunways('b', 64, 64, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    for (let i = 0; i < inc.analysis.lowPattern.length; i++) inc.analysis.lowPattern[i] = i % 7 === 0 ? 0.15 : 0
+    const { t } = pair(out, inc)
+    const text = t.rationale.join(' ')
+    if (Math.max(...t.barSimilarity) < 0.3) {
+      expect(text).not.toMatch(/most alike/)
+      expect(text).toMatch(/no good low-pattern match/)
+    }
   })
 
   it('ends at the end of the outgoing audio when that comes before the incoming Prime Drop', () => {

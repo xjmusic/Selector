@@ -37,14 +37,19 @@ export function normalisedCorrelation(a: readonly number[], b: readonly number[]
 }
 
 export interface PatternWindow {
-  outgoing: Pick<RecordAnalysis, 'lowPattern'> | undefined
+  outgoing: (Pick<RecordAnalysis, 'lowPattern'> & Partial<Pick<RecordAnalysis, 'beatEnergy'>>) | undefined
   /** Outgoing record beat aligned to the start of the window. */
   outgoingBeat: number
-  incoming: Pick<RecordAnalysis, 'lowPattern'> | undefined
+  incoming: (Pick<RecordAnalysis, 'lowPattern'> & Partial<Pick<RecordAnalysis, 'beatEnergy'>>) | undefined
   /** Incoming record beat aligned to the start of the window. */
   incomingBeat: number
   windowBeats: number
   beatsPerBar: number
+  /**
+   * Scale each bar by how much low end both records really have there (`lowPresence`). Without it the correlation
+   * of two near-silent, kickless bars can read 1.00: the shape of nothing matches the shape of nothing.
+   */
+  weightByLowEnergy?: boolean
 }
 
 /** A bar needs at least this many steps present in both patterns to be compared at all. */
@@ -83,6 +88,47 @@ export function barSimilarity(window: PatternWindow): number[] {
       b.push(inc[ii])
     }
     result.push(a.length >= MIN_STEPS ? normalisedCorrelation(a, b) : 0)
+  }
+  if (window.weightByLowEnergy && window.outgoing?.beatEnergy && window.incoming?.beatEnergy) {
+    const outPresence = lowPresence(window.outgoing as Pick<RecordAnalysis, 'beatEnergy'>, window.outgoingBeat, barCount, beatsPerBar)
+    const inPresence = lowPresence(window.incoming as Pick<RecordAnalysis, 'beatEnergy'>, window.incomingBeat, barCount, beatsPerBar)
+    for (let bar = 0; bar < result.length; bar++) result[bar] *= Math.min(outPresence[bar], inPresence[bar])
+  }
+  return result
+}
+
+/** A bar at this share of the record's typical drum-section low level (see `lowReference`) counts as fully present. */
+export const LOW_PRESENT_SHARE = 0.6
+/** Percentile of a record's per-beat low energy taken as its typical "drums are in" level. */
+const LOW_REFERENCE_PERCENTILE = 0.75
+
+const referenceCache = new WeakMap<readonly number[], number>()
+
+/**
+ * The low level of a record's sections with kick and bass: a high percentile of its per-beat low energy, so one
+ * loud hit does not set the scale and a record that is mostly breakdown still has a sensible one.
+ */
+function lowReference(low: readonly number[]): number {
+  const cached = referenceCache.get(low)
+  if (cached !== undefined) return cached
+  const sorted = low.filter((v) => Number.isFinite(v)).sort((a, b) => a - b)
+  const value = sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * LOW_REFERENCE_PERCENTILE))] : 0
+  referenceCache.set(low, value)
+  return value
+}
+
+/**
+ * How present the low end (kick and bass) is in each of `bars` bars from `fromBeat`, 0..1, relative to the
+ * record's own drum sections: 1 where it is as full as usual, near 0 in a kickless breakdown or past the audio.
+ */
+export function lowPresence(analysis: Pick<RecordAnalysis, 'beatEnergy'>, fromBeat: number, bars: number, beatsPerBar: number): number[] {
+  const low = analysis.beatEnergy.low ?? []
+  const reference = lowReference(low) * LOW_PRESENT_SHARE
+  const result: number[] = []
+  for (let bar = 0; bar < bars; bar++) {
+    const from = fromBeat + bar * beatsPerBar
+    const level = meanBandEnergy(analysis, 'low', from, from + beatsPerBar)
+    result.push(reference > 1e-9 ? clamp01(level / reference) : 0)
   }
   return result
 }

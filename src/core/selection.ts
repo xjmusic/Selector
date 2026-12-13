@@ -362,9 +362,15 @@ export function selectNext(input: SelectionInput): SelectionDecision {
   const excludeCount = Math.min(recentFirst.length, Math.max(quota, playingIsEligible ? 1 : 0))
   const excludedRecent = recentFirst.slice(0, excludeCount)
   if (excludedRecent.length > 0) {
-    rationale.push(
-      `Excluded the ${plural(excludedRecent.length, 'most recently played record')} (${formatPercent(ratio)} of ${eligible.size} is ${quota}${quota === 0 ? ', plus the record now playing' : ''}): ${excludedRecent.map(title).join(', ')}.`,
-    )
+    // Worded for each case so the numbers never look like a miscount ("the 3 ... (50% of 11 is 5)").
+    const share = `${formatPercent(ratio)} of ${eligible.size}`
+    const what =
+      quota === 0
+        ? `the record now playing (${share} rounds down to none)`
+        : excludedRecent.length < quota
+          ? `${excludedRecent.length === 1 ? 'the record' : `the ${excludedRecent.length} records`} played so far (up to ${quota}: ${share})`
+          : `the ${plural(excludedRecent.length, 'most recently played record')} (${share})`
+    rationale.push(`Excluded ${what}: ${excludedRecent.map(title).join(', ')}.`)
   } else {
     rationale.push('Nothing has been played recently enough to exclude.')
   }

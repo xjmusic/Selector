@@ -215,7 +215,7 @@ describe('README 9d — scoring', () => {
     const text = decision.rationale.join(' ')
     expect(text).toContain('"Track twin"')
     expect(text).toMatch(/Margin over the runner-up/)
-    expect(text).toMatch(/Excluded the 1 most recently played record/)
+    expect(text).toMatch(/Excluded the record played so far \(up to 2: 50% of 5\)/)
   })
 
   it('scores neutrally when the outgoing analysis is unavailable', () => {

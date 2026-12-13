@@ -35,6 +35,7 @@ import type {
   TransitionId,
 } from '@shared/types'
 import type { DeckState, DeckStatus, DeckUserState, MixEngineEvent, PrepareOptions } from '../engine/MixEngine'
+import { FILTER_BYPASS, filterDescription } from '../perform/knobMath'
 import {
   HOLD_MARGIN_BEATS,
   JOIN_LEAD_BEATS,
@@ -945,8 +946,9 @@ export class SessionController {
   setFilter(target: DeckTarget, value: number): boolean {
     return this.control(target, (id) => this.engine.setFilter(id, value), 'filter', true, (title, user) => {
       const amount = user.filter
-      if (Math.abs(amount) < 0.03) return `Filter of ${title} off.`
-      return `Filter of ${title} set to ${amount < 0 ? 'low-pass' : 'high-pass'} ${percent(Math.abs(amount))}.`
+      if (Math.abs(amount) < FILTER_BYPASS) return `Filter of ${title} off.`
+      // The same cutoff the knob shows ("HP 80 Hz"), not a share of the travel that nothing on screen reads.
+      return `Filter of ${title} set to ${filterDescription(amount)}.`
     })
   }
 

@@ -246,7 +246,16 @@ export function DeckStrip({ playId, role, otherPlayId, slot, keys = false }: Dec
               data-testid={`perform-kill-${role}-${band}`}
               // The tutorial's "hit a kill" points at the kills of the record playing now.
               data-tutorial={role === 'current' ? 'perform-kill' : undefined}
-              onClick={() => void performDeckAction(playId, { kind: 'kill', band })}
+              // A kill cuts the instant it goes down, like a hardware or Serato kill: on press, not on release.
+              // Keyboard Enter/Space still arrive as a click with no pointer (detail 0).
+              onPointerDown={(event) => {
+                if (event.button !== 0) return
+                event.preventDefault()
+                void performDeckAction(playId, { kind: 'kill', band })
+              }}
+              onClick={(event) => {
+                if (event.detail === 0) void performDeckAction(playId, { kind: 'kill', band })
+              }}
             >
               KILL
             </button>

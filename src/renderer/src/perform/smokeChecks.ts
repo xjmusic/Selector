@@ -187,6 +187,15 @@ registerSmokeCheck(
       smokeAssert(controls().kill.high === true, 'the kill switch did not engage')
       kill.click()
       smokeAssert(controls().kill.high === false, 'the kill switch did not release')
+      // A mouse kill cuts on press, not on release (a held press was late by the length of the hold).
+      const killRect = kill.getBoundingClientRect()
+      pointer(kill, 'pointerdown', killRect.left + 4, killRect.top + 4)
+      smokeAssert(controls().kill.high === true, 'the kill switch did not engage the moment it was pressed')
+      pointer(kill, 'pointerup', killRect.left + 4, killRect.top + 4)
+      kill.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+      smokeAssert(controls().kill.high === true, 'releasing the mouse after a press toggled the kill a second time')
+      pointer(kill, 'pointerdown', killRect.left + 4, killRect.top + 4)
+      smokeAssert(controls().kill.high === false, 'a second press did not release the kill')
 
       const dip = query<HTMLButtonElement>('[data-testid="perform-dip-current"]')
       smokeAssert(dip, 'the pitch-dip pad of the current deck is missing')

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DRAG_TRAVEL_PX, ECHO_RANGE, EQ_RANGE, FILTER_RANGE, arcPath, eqLabel, filterLabel, formatDb, knobAngle, meterFraction, polar, valueFromDrag, valueFromKey, valueFromWheel } from './knobMath'
+import { DRAG_TRAVEL_PX, ECHO_RANGE, EQ_RANGE, FILTER_RANGE, arcPath, eqLabel, filterDescription, filterLabel, formatDb, knobAngle, meterFraction, polar, valueFromDrag, valueFromKey, valueFromWheel } from './knobMath'
 
 describe('knob drag', () => {
   it('covers the whole range over the drag travel and clamps beyond it', () => {
@@ -79,6 +79,13 @@ describe('labels', () => {
     expect(filterLabel(-0.5)).toMatch(/^LP \d+(\.\d)? kHz$/)
     expect(filterLabel(0.8)).toMatch(/^HP \d.\d kHz$/)
     expect(filterLabel(0.1)).toMatch(/^HP \d+ Hz$/)
+  })
+
+  it('words the filter for the log in the same units as the knob', () => {
+    expect(filterDescription(0)).toBe('off')
+    expect(filterDescription(-1)).toBe('low-pass 90 Hz')
+    expect(filterDescription(1)).toBe('high-pass 9.0 kHz')
+    for (const value of [-0.7, -0.2, 0.15, 0.6]) expect(filterDescription(value).replace(/^(low|high)-pass /, '')).toBe(filterLabel(value).slice(3))
   })
 
   it('maps levels onto a −48…0 dB meter', () => {

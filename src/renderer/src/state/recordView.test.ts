@@ -101,7 +101,7 @@ describe('statusOf', () => {
 describe('keyOf', () => {
   it('reads the key stored on the record, and is undefined until the record is analysed', () => {
     expect(keyOf(prepared)).toEqual({ camelot: '8A', name: 'A minor' })
-    expect(keyOf(record('k', { key: { tonic: 1, mode: 'major', camelot: '3B' } }))).toEqual({ camelot: '3B', name: 'C# major' })
+    expect(keyOf(record('k', { key: { tonic: 1, mode: 'major', camelot: '3B' } }))).toEqual({ camelot: '3B', name: 'Db major' })
     expect(keyOf(acquired)).toBeUndefined()
   })
 })

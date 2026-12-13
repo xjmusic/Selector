@@ -441,7 +441,7 @@ export function Preflight() {
                     {summary.unplayable.map(({ record, reason: playReason }) => {
                       // For a record not prepared yet, why it could not simply be accepted says what to look at first.
                       const why = quickPlan?.refused.find((r) => r.record.id === record.id)?.reason
-                      const reason = why ? `${playReason}: ${why}` : playReason
+                      const reason = why ? `${playReason} — ${why}` : playReason
                       return (
                       <li key={record.id}>
                         <span className="truncate" title={`${record.title} — ${record.artists.join(', ') || 'Unknown artist'}`}>

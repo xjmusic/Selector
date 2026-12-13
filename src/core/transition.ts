@@ -12,7 +12,7 @@ import type { Band, BandMove, Play, RecordAnalysis, Transition, TransitionId } f
 import { clamp, formatBars, formatBeats, formatScore } from './format'
 import { BARS_PER_PHRASE } from './grid'
 import { camelotOf, describeCamelotMove, harmonicCompatibility } from './harmony'
-import { barSimilarity } from './similarity'
+import { barSimilarity, lowPresence } from './similarity'
 import { audioEndMasterBeat, primeDropMasterBeat } from './timeline'
 
 /** Extra score for putting the low swap on a 4-bar phrase boundary, on the 0..1 similarity scale. */
@@ -106,21 +106,38 @@ function windowOf(input: TransitionInput): Window {
 }
 
 interface SwapChoice {
-  /** Bar boundary index counted from the window start. */
+  /** Bar boundary index counted from the window start; `barCount` means the window end (the incoming Prime Drop). */
   bar: number
   similarityAround: number
   onPhrase: boolean
   /** False when the window is too short to keep the swap out of its first and last bar. */
   interior: boolean
+  /** Bars' worth of low end the floor loses with the swap here, against the best spot (0 = none lost). */
+  lowLost: number
+  /** The swap sits where it does to keep the low end (kick and bass) going, not for the pattern match. */
+  forLowEnd: boolean
 }
 
 /**
- * Picks the bar line for the low swap: the boundary whose neighbouring bars
- * have the most alike low patterns, preferring phrase boundaries and keeping
- * clear of the first and last bar when there is room.
+ * Cost, on the similarity scale, of one bar in which the floor hears no low end because the swap came too early
+ * (the outgoing kick still to come is cut) or too late (the incoming bass is held back). Larger than the phrase
+ * bonus: a missing kick is worse than a swap off the 4-bar grid.
  */
-function chooseLowSwap(window: Window, similarity: readonly number[]): SwapChoice {
+export const LOW_LOSS_COST = 0.25
+/** Below this similarity the patterns do not really match anywhere, and the rationale does not claim they do. */
+export const POOR_MATCH_BELOW = 0.3
+
+/**
+ * Picks the bar line for the low swap. Before the swap the floor hears the outgoing record's low end, after it
+ * the incoming one's, so the first concern is where both records actually have kick and bass (`presence`): the
+ * swap must not cut an outgoing kick that is still to come, nor wait while the incoming bass is already there.
+ * Among spots that keep the low end equally well, it prefers the most alike low patterns, phrase boundaries, and
+ * keeping clear of the first and last bar. When the incoming break has no low end at all, that puts the swap on
+ * the incoming Prime Drop downbeat (the window end).
+ */
+function chooseLowSwap(window: Window, similarity: readonly number[], presence?: { out: readonly number[]; in: readonly number[] }): SwapChoice {
   const length = window.end - window.start
+  const barCount = similarity.length
   const lastInterior = Math.floor((length - window.beatsPerBar) / window.beatsPerBar)
   const around = (bar: number): number => {
     const before = bar > 0 ? similarity[bar - 1] : undefined
@@ -128,38 +145,73 @@ function chooseLowSwap(window: Window, similarity: readonly number[]): SwapChoic
     if (before !== undefined && after !== undefined) return (before + after) / 2
     return before ?? after ?? 0
   }
+  // Low end the floor hears with the swap at bar line `bar`: outgoing bars before it, incoming bars from it on.
+  const heard = (bar: number): number => {
+    if (!presence) return 0
+    let sum = 0
+    for (let i = 0; i < barCount; i++) sum += i < bar ? (presence.out[i] ?? 0) : (presence.in[i] ?? 0)
+    return sum
+  }
   if (lastInterior < 1) {
     // Under two bars there is no interior bar line. Swapping at the very start gives the incoming
     // lows the whole window to settle before its Prime Drop.
-    return { bar: 0, similarityAround: around(0), onPhrase: false, interior: false }
+    return { bar: 0, similarityAround: around(0), onPhrase: false, interior: false, lowLost: 0, forLowEnd: false }
   }
+  const candidates: number[] = []
+  for (let bar = 1; bar <= lastInterior; bar++) candidates.push(bar)
+  // The window end is a candidate only when the analysis can say the incoming break has no low end to swap to:
+  // without it the swap stays clear of the Prime Drop as before.
+  const endsOnBarLine = Math.abs(barCount * window.beatsPerBar - length) < 1e-6
+  // It is the edge of the window, so it is taken only when it keeps clearly more low end than any interior bar line.
+  if (presence && endsOnBarLine && barCount > lastInterior && heard(barCount) >= Math.max(...candidates.map(heard)) + 0.5) candidates.push(barCount)
+  const best = Math.max(...candidates.map(heard))
   const centre = (lastInterior + 1) / 2
-  let best: SwapChoice | undefined
+  let chosen: SwapChoice | undefined
   let bestScore = -Infinity
-  for (let bar = 1; bar <= lastInterior; bar++) {
-    const onPhrase = bar % BARS_PER_PHRASE === 0
+  let bestForPattern = -Infinity
+  let patternBar = candidates[0]
+  for (const bar of candidates) {
+    const onPhrase = bar % BARS_PER_PHRASE === 0 && bar < barCount
     const similarityAround = around(bar)
-    const score =
-      similarityAround + (onPhrase ? PHRASE_BONUS : 0) - (CENTRE_PULL * Math.abs(bar - centre)) / Math.max(1, centre)
+    const lowLost = best - heard(bar)
+    const patternScore = similarityAround + (onPhrase ? PHRASE_BONUS : 0) - (CENTRE_PULL * Math.abs(Math.min(bar, lastInterior) - centre)) / Math.max(1, centre)
+    if (patternScore > bestForPattern + 1e-12) {
+      bestForPattern = patternScore
+      patternBar = bar
+    }
+    const score = patternScore - LOW_LOSS_COST * lowLost
     if (score > bestScore + 1e-12) {
       bestScore = score
-      best = { bar, similarityAround, onPhrase, interior: true }
+      chosen = { bar, similarityAround, onPhrase, interior: true, lowLost, forLowEnd: false }
     }
   }
-  return best as SwapChoice
+  const result = chosen as SwapChoice
+  // Worth saying only when the low end moved the swap: the pattern alone would have put it somewhere that loses a kick.
+  result.forLowEnd = Boolean(presence) && patternBar !== result.bar && best - heard(patternBar) >= 0.5
+  return result
 }
 
 const formatHandover = (beats: number): string => (beats === 0.125 ? 'an eighth of a beat' : `${beats} of a beat`)
 
-function describeSwap(choice: SwapChoice, similarity: readonly number[], measured: boolean): string {
-  const position = choice.bar === 0 ? 'the very start of the transition' : `bar line ${choice.bar} of ${similarity.length}`
+function describeSwap(choice: SwapChoice, similarity: readonly number[], measured: boolean, cutShort: boolean): string {
+  const atEnd = choice.bar === similarity.length && choice.bar > 0
+  const position =
+    choice.bar === 0 ? 'the very start of the transition' : atEnd ? (cutShort ? 'the end of the outgoing audio' : 'the incoming Prime Drop downbeat') : `bar line ${choice.bar} of ${similarity.length}`
   if (!choice.interior) {
     return `Low swap at ${position}: the window is too short to keep the swap clear of its first and last bar.`
   }
-  const phrase = choice.onPhrase ? ', a 4-bar phrase boundary' : ''
-  return measured
-    ? `Low swap at ${position}${phrase}: the low patterns around it are the most alike (similarity ${formatScore(choice.similarityAround)}).`
-    : `Low swap at ${position}${phrase}: no low-pattern analysis to compare, so it sits on a phrase boundary near the middle.`
+  const phrase = choice.onPhrase && !atEnd ? ', a 4-bar phrase boundary' : ''
+  if (!measured) return `Low swap at ${position}${phrase}: no low-pattern analysis to compare, so it sits on a phrase boundary near the middle.`
+  if (atEnd) {
+    return `Low swap at ${position}: the incoming Preprime Break has no kick or bass to hand over to earlier, so the outgoing record keeps its low end until ${cutShort ? 'its audio ends' : 'the drop'}.`
+  }
+  if (choice.forLowEnd) {
+    return `Low swap at ${position}${phrase}: placed so the low end never drops out (the outgoing kick and bass play up to here, the incoming ones from here on); low-pattern similarity there ${formatScore(choice.similarityAround)}.`
+  }
+  if (choice.similarityAround < POOR_MATCH_BELOW) {
+    return `Low swap at ${position}${phrase}: no good low-pattern match anywhere in the window (similarity ${formatScore(choice.similarityAround)}), so it is the shortest possible swap, on the bar line.`
+  }
+  return `Low swap at ${position}${phrase}: the low patterns around it are the most alike (similarity ${formatScore(choice.similarityAround)}).`
 }
 
 /**
@@ -179,6 +231,7 @@ export function planTransition(input: TransitionInput): Transition {
     incomingBeat: input.incoming.prime.preprimeBreakBeat,
     windowBeats: length,
     beatsPerBar,
+    weightByLowEnergy: true,
   })
   const base = { id: input.id, fromPlayId: input.outgoing.id, toPlayId: input.incoming.id, startMasterBeat: start, endMasterBeat: end, beatsPerBar }
 
@@ -203,13 +256,20 @@ export function planTransition(input: TransitionInput): Transition {
   // of the bar, its bass closes in that kick's tail, and the incoming bass is fully open on the downbeat,
   // so the incoming record owns the kick on the 1 and no beat is left without one.
   const measured = Boolean(input.outgoingAnalysis && input.incomingAnalysis)
-  const choice = chooseLowSwap(window, similarity)
+  const presence =
+    input.outgoingAnalysis && input.incomingAnalysis
+      ? {
+          out: lowPresence(input.outgoingAnalysis, input.outgoing.prime.postprimeBreakBeat, similarity.length, beatsPerBar),
+          in: lowPresence(input.incomingAnalysis, input.incoming.prime.preprimeBreakBeat, similarity.length, beatsPerBar),
+        }
+      : undefined
+  const choice = chooseLowSwap(window, similarity, presence)
   const downbeat = start + choice.bar * beatsPerBar
   // On the very first beat of the window there is no "just ahead": the incoming audio starts there, so it is a cut.
   const handover = choice.bar > 0 ? LOW_HANDOVER_BEATS : 0
   const swap = downbeat - handover
   const low: BandMove = { outStart: swap - handover, outEnd: swap, inStart: swap, inEnd: downbeat }
-  rationale.push(describeSwap(choice, similarity, measured))
+  rationale.push(describeSwap(choice, similarity, measured, cutShort))
   rationale.push(
     handover > 0
       ? `Low: the outgoing bass closes over ${formatHandover(handover)} in the tail of its last kick and the incoming bass opens over the same span right after it, fully up on the downbeat, so the two basses are never heard together and no kick is missing.`
@@ -218,14 +278,17 @@ export function planTransition(input: TransitionInput): Transition {
 
   // Mid: a crossfade about a bar long, centred on the last phrase boundary before the low swap, or on the swap itself.
   const phraseBefore = Math.floor((choice.bar - 1) / BARS_PER_PHRASE) * BARS_PER_PHRASE
-  const pivotBar = choice.interior && phraseBefore >= 1 ? phraseBefore : choice.bar
+  // A swap placed to keep the low end going sits late, often under an outgoing kick that is still playing: the mids
+  // then follow it within the last bar, so that kick is not left without its body for a phrase.
+  const swapAtEnd = choice.bar === similarity.length
+  const pivotBar = (swapAtEnd || choice.forLowEnd) && choice.bar >= 2 ? choice.bar - 1 : choice.interior && phraseBefore >= 1 ? phraseBefore : choice.bar
   const pivot = start + pivotBar * beatsPerBar
   const half = Math.max(1, Math.floor(beatsPerBar / 2))
   const midFrom = clamp(pivot - half, start, end)
   const midTo = clamp(Math.max(pivot + half, midFrom + Math.min(2 * half, length)), start, end)
   const mid: BandMove = { outStart: midFrom, outEnd: midTo, inStart: midFrom, inEnd: midTo }
   rationale.push(
-    `Mid: equal-power crossfade over ${formatBeats(midTo - midFrom)} around ${pivotBar === choice.bar ? 'the low swap' : `bar line ${pivotBar}, the phrase boundary before the low swap`}, keeping the overlap brief.`,
+    `Mid: equal-power crossfade over ${formatBeats(midTo - midFrom)} around ${pivotBar === choice.bar ? 'the low swap' : pivotBar === choice.bar - 1 && pivotBar !== phraseBefore ? `bar line ${pivotBar}, the bar before the low swap` : `bar line ${pivotBar}, the phrase boundary before the low swap`}, keeping the overlap brief.`,
   )
 
   // High: the forgiving band. Incoming highs arrive first and slowly; outgoing highs are the last thing to leave.
