@@ -82,3 +82,40 @@ describe('placeCallout keeps clear of the other targets', () => {
     expect(placeCallout(anchor, size, viewport, 'bottom', [everywhere])?.side).toBe('bottom')
   })
 })
+
+describe('placeCallout keeps controls clear', () => {
+  it('puts the tip where it covers no control when there is such a place (deck strip kills under the preferred side)', () => {
+    // A deck's kill row is the anchor; directly above it are that deck's knobs, below it its pads, and the other deck's kills to the right.
+    const anchor = { x: 120, y: 420, w: 220, h: 26 }
+    const controls: Box[] = [
+      { x: 120, y: 340, w: 220, h: 70 }, // knobs above
+      { x: 120, y: 470, w: 220, h: 30 }, // pads below
+      { x: 700, y: 420, w: 220, h: 26 }, // the other deck's kills
+    ]
+    const placement = placeCallout(anchor, size, viewport, 'top', controls)
+    assertSafe(anchor, placement)
+    const box = boxOf(placement as { x: number; y: number })
+    for (const control of controls) expect(intersects(box, control)).toBe(false)
+  })
+
+  it('in Prepare at 1078×618, keeps the prime-step tip off the waveform marker lane', () => {
+    const small = { w: 1078, h: 618 }
+    // The step strip's action button is the anchor; the marker lane with its DROP? flags runs right below it.
+    const anchor = { x: 760, y: 128, w: 190, h: 28 }
+    const markerLane = { x: 0, y: 170, w: 1078, h: 26 }
+    const overview = { x: 0, y: 200, w: 1078, h: 46 }
+    const placement = placeCallout(anchor, size, small, 'bottom', [markerLane, overview])
+    expect(placement).not.toBeNull()
+    const box = boxOf(placement as { x: number; y: number })
+    expect(intersects(box, markerLane)).toBe(false)
+    expect(intersects(box, overview)).toBe(false)
+  })
+
+  it('when every place covers something, takes the one that covers least', () => {
+    const anchor = { x: 500, y: 300, w: 100, h: 30 }
+    const big: Box = { x: 0, y: 330, w: 1100, h: 370 }
+    const small: Box = { x: 520, y: 200, w: 40, h: 40 }
+    const placement = placeCallout(anchor, size, viewport, 'bottom', [big, small])
+    expect(placement?.side).not.toBe('bottom')
+  })
+})

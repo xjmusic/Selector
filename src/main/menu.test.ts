@@ -109,15 +109,15 @@ describe('installAppMenu', () => {
     const byLabel = (label: string): MenuItemConstructorOptions | undefined => items.find((item) => item.label === label)
     const tips = byLabel('Show Tutorial Tips')
     expect(byLabel('Show Welcome')).toBeDefined()
-    expect(byLabel('Restart Tutorial')).toBeDefined()
+    expect(byLabel('Resume Tutorial')).toBeDefined()
     expect(tips).toMatchObject({ type: 'checkbox', id: 'tutorial-tips', checked: false })
     // Electron flips the tick before calling the handler; the handler passes the new state on.
     ;(byLabel('Show Welcome')?.click as unknown as () => void)()
     ;(tips?.click as unknown as (item: { checked: boolean }) => void)({ checked: true })
-    ;(byLabel('Restart Tutorial')?.click as unknown as () => void)()
+    ;(byLabel('Resume Tutorial')?.click as unknown as () => void)()
     expect(chosen).toEqual(['welcome', 'tips:true', 'restart'])
     // The tutorial items come before the link to the project.
-    expect(items.findIndex((item) => item.label === 'Restart Tutorial')).toBeLessThan(items.findIndex((item) => String(item.label).endsWith('on GitHub')))
+    expect(items.findIndex((item) => item.label === 'Resume Tutorial')).toBeLessThan(items.findIndex((item) => String(item.label).endsWith('on GitHub')))
   })
 
   it('ticks Show Tutorial Tips by default', () => {

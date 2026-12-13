@@ -84,7 +84,7 @@ export const COPY = {
     text: 'Then keep your hands off for the first minute: it mixes by itself.',
     preparingLead: 'Getting the first records ready…',
     preparingText: (bpm: number): string => `at ${Math.round(bpm * 10) / 10} BPM, time-stretched with the pitch untouched.`,
-    offLead: 'Three records are ready.',
+    offLead: (ready: number): string => `${ready >= 3 ? `${ready} records are` : 'Three records are'} ready.`,
     offText: 'Next: start your first session.',
     demoPlayingLead: 'This is the demo crate playing.',
     demoPlayingText: (playlist: string): string => `To finish the tutorial, stop it, choose “${playlist}” and press Start.`,
@@ -125,7 +125,8 @@ export const COPY = {
     prepare: 'Go to Prepare',
     perform: 'Go to Perform',
     done: 'Done',
-    restart: 'Restart tutorial',
+    // The tutorial follows what has really been done, so it resumes there rather than starting over at "Import".
+    restart: 'Resume tutorial',
   },
   hide: {
     title: 'Hide all tutorial tips?',
@@ -134,6 +135,6 @@ export const COPY = {
     confirm: 'Hide tips',
     toast: 'Tutorial tips hidden. Help → Show Tutorial Tips brings them back.',
   },
-  restarted: 'Tutorial restarted.',
+  restarted: 'Tutorial resumed: steps you have already done are ticked off.',
   completed: "You've had the full XJ Selector experience.",
 } as const

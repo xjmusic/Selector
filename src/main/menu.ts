@@ -20,7 +20,7 @@ export interface AppMenuActions {
   showWelcome(): void
   /** Help → Show Tutorial Tips (a checkbox): `visible` is its new state. */
   setTipsVisible(visible: boolean): void
-  /** Help → Restart Tutorial. */
+  /** Help → Resume Tutorial (the tutorial follows what has been done, so it picks up there). */
   restartTutorial(): void
 }
 
@@ -116,7 +116,7 @@ export function installAppMenu(actions: AppMenuActions, state: AppMenuState = { 
           // Electron has already flipped the tick when this runs.
           click: (item) => actions.setTipsVisible(item.checked),
         },
-        { label: 'Restart Tutorial', click: () => actions.restartTutorial() },
+        { label: 'Resume Tutorial', click: () => actions.restartTutorial() },
         { type: 'separator' },
         { label: `${PRODUCT_NAME} on GitHub`, click: () => void shell.openExternal(HOMEPAGE) },
         // On macOS "About" lives in the application menu above.

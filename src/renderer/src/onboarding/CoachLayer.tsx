@@ -5,8 +5,34 @@ import type { Coach, VirtualAnchorId } from './model'
 import { placeCallout, type Box, type Placement } from './placement'
 import { collapseCallout, useOnboarding } from './store'
 
-/** Targets larger than this (px²) are panels rather than controls, and are not kept clear of. */
+/** Tutorial targets larger than this (px²) are panels rather than controls, and are not kept clear of. */
 const KEEP_CLEAR_MAX_AREA = 160 * 60
+/**
+ * Everything a human may click or drag: a tip should not sit on any of it when there is room elsewhere (it lets
+ * clicks through anyway, but a control under a tip is hard to see). Canvases are the waveforms and the timeline,
+ * where markers, flags and fade handles are clicked.
+ */
+const CONTROLS = 'button, input, select, textarea, a[href], [role="slider"], [role="button"], [role="tab"], canvas, [data-tutorial]'
+/** Larger than this share of the window, an element is a surface (the whole timeline), not a control to avoid. */
+const CONTROL_MAX_SHARE = 0.35
+
+/** The controls on screen, except the anchor itself and the tutorial's own layer and bar. */
+function controlBoxes(anchor: Box): Box[] {
+  const limit = window.innerWidth * window.innerHeight * CONTROL_MAX_SHARE
+  const boxes: Box[] = []
+  for (const element of document.querySelectorAll<HTMLElement>(CONTROLS)) {
+    if (element.closest('#tutorial-layer, [data-testid="guide-bar"]')) continue
+    const rect = element.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0 || rect.bottom < 0 || rect.right < 0 || rect.top > window.innerHeight || rect.left > window.innerWidth) continue
+    const area = rect.width * rect.height
+    if (element.hasAttribute('data-tutorial') && !element.matches('button, input, select, canvas') && area > KEEP_CLEAR_MAX_AREA) continue
+    if (area > limit) continue
+    // The anchor and what is inside it are what the ring points at; the placement keeps clear of those already.
+    if (rect.left >= anchor.x - 1 && rect.top >= anchor.y - 1 && rect.right <= anchor.x + anchor.w + 1 && rect.bottom <= anchor.y + anchor.h + 1) continue
+    boxes.push({ x: rect.left, y: rect.top, w: rect.width, h: rect.height })
+  }
+  return boxes
+}
 
 /** The ring sits this far outside its target, so the target's own outline stays visible. */
 const RING_GAP = 4
@@ -165,13 +191,8 @@ function Callout({ anchor, text, side, onCollapse }: { anchor: Box; text: string
     const size = { w: element.offsetWidth, h: element.offsetHeight }
     // Hidden (a dialog is open): nothing to measure; tried again when the anchor next moves.
     if (size.w === 0 || size.h === 0) return
-    // The other tutorial targets in view that are controls (a button, a toggle; not whole panels, which a tip
-    // cannot avoid anyway): the tip should not sit on the control the next step points at.
-    const keepClear = [...document.querySelectorAll<HTMLElement>('[data-tutorial]')]
-      .map((target) => target.getBoundingClientRect())
-      .filter((box) => box.width > 0 && box.height > 0 && box.width * box.height <= KEEP_CLEAR_MAX_AREA && !(Math.abs(box.x - anchor.x) < 1 && Math.abs(box.y - anchor.y) < 1))
-      .map((box) => ({ x: box.x, y: box.y, w: box.width, h: box.height }))
-    setPlacement(placeCallout(anchor, size, { w: window.innerWidth, h: window.innerHeight }, side, keepClear))
+    // Every control in view (see CONTROLS): the tip goes where it covers the least of them.
+    setPlacement(placeCallout(anchor, size, { w: window.innerWidth, h: window.innerHeight }, side, controlBoxes(anchor)))
     setMeasuredFor(signature)
     // `signature` covers anchor, text and side.
     // eslint-disable-next-line react-hooks/exhaustive-deps
