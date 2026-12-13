@@ -137,14 +137,19 @@ registerSmokeCheck(
         return cells.includes('120') && cells.includes('0:16')
       })
 
-      // Double-click (or Enter) on a row opens it in Prepare.
+      // Double-click (or Enter) on a row opens it in Prepare. Tried on the record that is already analysed: Prepare
+      // would start analysing the other one, and this check deletes its records before that could finish.
       row(first.id)?.querySelector('.record-title')?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
       smokeAssert(useNav.getState().screen === 'prepare' && useNav.getState().recordId === first.id, 'double-clicking a row did not open the record in Prepare')
-      useNav.getState().go('library')
-      const focusable = await smokeWaitFor('the row again', () => row(tagged.id))
+      useNav.getState().go('library', { recordId: undefined })
+      const focusable = await smokeWaitFor('the row again', () => row(first.id))
       focusable.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-      smokeAssert(useNav.getState().screen === 'prepare' && useNav.getState().recordId === tagged.id, 'Enter on a row did not open the record in Prepare')
-      useNav.getState().go('library')
+      smokeAssert(useNav.getState().screen === 'prepare' && useNav.getState().recordId === first.id, 'Enter on a row did not open the record in Prepare')
+      useNav.getState().go('library', { recordId: undefined })
+      await smokeWaitFor('the Library again', () => row(first.id))
+      // A click on a control inside the row is the control's own business.
+      row(tagged.id)?.querySelector('[data-testid="record-select"]')?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
+      smokeAssert(useNav.getState().screen === 'library', 'double-clicking a checkbox opened Prepare')
 
       // The same folder again: nothing is copied twice, and it says so.
       const again = await runImport({ paths: [crate] })
