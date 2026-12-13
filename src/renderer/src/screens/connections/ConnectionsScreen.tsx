@@ -35,8 +35,8 @@ export function ConnectionsScreen() {
     <div className="screen">
       <header className="screen-header">
         <div className="grow">
-          <h1>Connections</h1>
-          <p className="muted">Playlists come from Spotify and YouTube. The music itself is bought on Beatport.</p>
+          <h1>Connect services</h1>
+          <p className="muted">Optional: sync Spotify or YouTube playlists and find tracks on Beatport.</p>
         </div>
       </header>
       <div className="screen-scroll col gap-6">
@@ -65,7 +65,7 @@ export function ConnectionsScreen() {
         <section className="col gap-4" aria-label="Playlists to sync">
           <div>
             <h2>Playlists to sync</h2>
-            <p className="muted">Every track of a synced playlist becomes a record in your library, starting out as Wanted.</p>
+            <p className="muted">Every track of a synced playlist becomes a record in your library, without audio until you buy or attach it.</p>
           </div>
           {connectedSync.length === 0 ? (
             <div className="panel">

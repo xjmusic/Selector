@@ -530,6 +530,13 @@
 }
 
 .menu-item:hover:not(:disabled),
+.menu-hint {
+  margin-left: auto;
+  padding-left: var(--space-6);
+  color: var(--text-3);
+  font-size: var(--text-s);
+}
+
 .menu-item:focus-visible {
   background: var(--surface-4);
 }

@@ -1,0 +1,90 @@
+/* Progress and outcome of an import, and the background analysis line. Same band as the demo job's. */
+.import-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: 40px;
+  padding: var(--space-3) var(--space-6);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.import-banner-text {
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+.import-banner > .import-banner-text:not(.grow) {
+  flex: none;
+}
+
+.import-banner-name {
+  flex: 0 1 240px;
+  min-width: 0;
+  font-size: var(--text-s);
+}
+
+.import-banner-note {
+  flex: none;
+  font-size: var(--text-s);
+}
+
+.import-banner .btn,
+.import-banner .pill,
+.import-banner .spinner {
+  flex: none;
+}
+
+.import-result {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.import-result.is-warn > .import-banner {
+  background: var(--warn-dim);
+}
+
+.import-skips {
+  list-style: none;
+  margin: 0;
+  padding: var(--space-2) 0;
+  max-height: 220px;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-1);
+  font-size: var(--text-s);
+}
+
+.import-skip {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) 170px minmax(0, 3fr);
+  gap: var(--space-4);
+  align-items: baseline;
+  padding: var(--space-2) var(--space-6);
+}
+
+.import-skip-name {
+  font-family: var(--font-mono);
+  color: var(--text-1);
+}
+
+.import-skip-reason {
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+@media (max-width: 1280px) {
+  .import-banner,
+  .import-skip {
+    padding-left: var(--space-5);
+    padding-right: var(--space-5);
+  }
+
+  /* The count says it; the standing explanation is the first thing to go. */
+  .import-banner-note {
+    display: none;
+  }
+}

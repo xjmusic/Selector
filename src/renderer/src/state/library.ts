@@ -142,7 +142,7 @@ function announce(event: AppEvent, state: LibraryData): void {
   if (event.type === 'acquire-status') {
     const { stage, message, recordId } = event.status
     const title = state.library.records.find((r) => r.id === recordId)?.title ?? 'record'
-    if (stage === 'imported') toast.success(`Acquired "${title}"`)
+    if (stage === 'imported') toast.success(`Downloaded "${title}"`)
     else if (stage === 'error') toast.error(`Beatport: ${message ?? `could not acquire "${title}"`}`)
   } else if (event.type === 'sync-progress') {
     const { stage, message, newRecords, provider } = event.progress

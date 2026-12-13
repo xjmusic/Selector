@@ -188,42 +188,6 @@
   flex: 1;
 }
 
-.records-table {
-  table-layout: fixed;
-  min-width: 700px;
-}
-
-/* Column 1 (title + artists) takes whatever the fixed columns leave. */
-.records-table th:nth-child(2) {
-  width: 168px;
-}
-
-.records-table th:nth-child(3) {
-  width: 68px;
-}
-
-.records-table th:nth-child(4) {
-  width: 52px;
-}
-
-.records-table th:nth-child(5) {
-  width: 158px;
-}
-
-.records-table th:nth-child(6) {
-  width: 84px;
-}
-
-.records-table th:nth-child(7) {
-  width: 184px;
-}
-
-.records-table td {
-  height: 46px;
-  padding-top: var(--space-2);
-  padding-bottom: var(--space-2);
-}
-
 .record-title {
   font-weight: 550;
 }
@@ -234,10 +198,6 @@
 
 .cell-actions > .row {
   justify-content: flex-end;
-}
-
-.cell-actions .label-short {
-  display: none;
 }
 
 .acquire {
@@ -293,38 +253,98 @@
   color: var(--text-1);
 }
 
-/* ---- Workflow guide (empty library) ----------------------------------- */
+/* ---- Empty library: the place to put your music ---------------------- */
 
 .guide {
   flex: 1;
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  gap: var(--space-6);
-  padding: var(--space-7) var(--space-6);
+  align-items: center;
+  padding: var(--space-6);
+  overflow-y: auto;
 }
 
-.guide-intro {
+.guide-inner {
+  width: 100%;
+  max-width: 760px;
+  /* Centred while there is room, scrolling from the top when there is not. */
+  margin: auto 0;
   display: flex;
   flex-direction: column;
+  gap: var(--space-4);
+}
+
+.import-zone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   gap: var(--space-3);
+  min-height: 200px;
+  padding: var(--space-6);
+  border: 2px dashed var(--border-strong);
+  border-radius: var(--radius-l);
+  background: var(--surface-1);
+  color: var(--text-3);
+  text-align: center;
+}
+
+.import-zone-title {
+  color: var(--text-1);
+  font-size: var(--text-l);
+  font-weight: 700;
+}
+
+.import-zone .row {
+  margin-top: var(--space-3);
+}
+
+/* While something is being dragged over the window the zone is where it will land. */
+:root[data-file-drag] .import-zone {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+  color: var(--accent-text);
+}
+
+.guide-rights,
+.guide-services {
+  color: var(--text-3);
+  font-size: var(--text-s);
+}
+
+.guide-link {
+  all: unset;
+  cursor: pointer;
+  color: var(--accent-text);
+  border-radius: var(--radius-s);
+}
+
+.guide-link:hover {
+  text-decoration: underline;
+}
+
+.guide-link:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .guide-steps {
   list-style: none;
-  margin: 0;
+  margin: var(--space-3) 0 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-4);
 }
 
 .guide-step {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-3);
-  padding: var(--space-5);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  align-content: start;
+  column-gap: var(--space-3);
+  row-gap: var(--space-2);
+  padding: var(--space-4);
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-top: 2px solid var(--border-strong);
@@ -332,18 +352,19 @@
 }
 
 .guide-step p {
-  flex: 1;
+  grid-column: 1 / -1;
   font-size: var(--text-s);
 }
 
 .guide-index {
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   background: var(--surface-4);
   color: var(--text-2);
+  font-size: var(--text-s);
   font-weight: 700;
 }
 
@@ -486,10 +507,6 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .guide-steps {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
   .screen-header,
   .library-filters {
     padding-left: var(--space-5);
@@ -498,37 +515,6 @@
 
   .search {
     width: 220px;
-  }
-
-  .records-table th,
-  .records-table td {
-    padding-left: var(--space-3);
-    padding-right: var(--space-3);
-  }
-
-  /* Where a record came from is the least needed column when space is short. */
-  .records-table th:nth-child(6),
-  .records-table td:nth-child(6) {
-    display: none;
-  }
-
-  /* The table's layout is fixed and the title column gets only what the others leave, so the columns
-     that hold spare room give it up here: Status needs its pill (or a truncating progress line), and
-     Actions a short button and the menu. That is about 100px more for telling titles apart. */
-  .records-table th:nth-child(2) {
-    width: 128px;
-  }
-
-  .records-table th:nth-child(7) {
-    width: 124px;
-  }
-
-  .cell-actions .label-full {
-    display: none;
-  }
-
-  .cell-actions .label-short {
-    display: inline;
   }
 }
 

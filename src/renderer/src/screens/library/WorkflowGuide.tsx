@@ -1,96 +1,87 @@
 import { useLibrary, countStatuses } from '@renderer/state/library'
 import { useNav } from '@renderer/state/nav'
+import { useImportJob } from '@renderer/state/importJob'
 import { addDemoRecords, useDemoJob } from '@renderer/audio/demoJob'
+import { Icon } from '@renderer/components/Icon'
 
 interface Props {
-  onNewPlaylist(): void
-  onImport(): void
+  onImportFiles(): void
+  onImportFolder(): void
 }
 
 /**
- * The empty state of the library: the five steps from nothing to a playing
- * session, each ticked off from real library state so it doubles as a checklist.
+ * The empty library. A DJ arrives with a folder of music, so the whole screen
+ * is the place to put it; the demo crate is for someone without files to hand,
+ * and the streaming services are one optional line at the bottom.
  */
-export function WorkflowGuide({ onNewPlaylist, onImport }: Props) {
+export function WorkflowGuide({ onImportFiles, onImportFolder }: Props) {
   const go = useNav((s) => s.go)
-  const connections = useLibrary((s) => s.connections)
   const library = useLibrary((s) => s.library)
   const counts = countStatuses(library.records)
   const demoRunning = useDemoJob((s) => s.running)
+  const importing = useImportJob((s) => s.importId !== null)
 
-  const connected = !!connections && (connections.spotify.connected || connections.youtube.connected)
   const steps = [
-    {
-      title: 'Connect',
-      text: 'Link Spotify and/or YouTube to see your playlists, and Beatport to buy the music.',
-      done: connected,
-      action: (
-        <button type="button" className="btn btn-sm" onClick={() => go('connections')}>
-          Open Connections
-        </button>
-      ),
-    },
-    {
-      title: 'Choose playlists',
-      text: 'Pick the playlists to sync. Every track becomes a wanted record. Or make a local playlist of files you already own.',
-      done: library.playlists.length > 0,
-      action: (
-        <button type="button" className="btn btn-sm" onClick={onNewPlaylist}>
-          New local playlist
-        </button>
-      ),
-    },
-    {
-      title: 'Acquire',
-      text: 'For each wanted record, find it on Beatport and confirm the purchase, or attach an audio file yourself.',
-      done: counts.acquired + counts.prepared > 0,
-      action: (
-        <button type="button" className="btn btn-sm" onClick={onImport}>
-          Import audio files…
-        </button>
-      ),
-    },
-    {
-      title: 'Prepare',
-      text: 'Fit the beat grid, set the meter, label Drops and Breaks and choose the Prime Drop. Only you can do this part.',
-      done: counts.prepared > 0,
-      action: null,
-    },
-    {
-      title: 'Perform',
-      text: 'Pick a playlist and a tempo. XJ Selector mixes prepared records by itself, and every decision is yours to bend.',
-      done: false,
-      action: null,
-    },
+    { title: 'Import', text: 'Folders and files, analysed automatically.', done: counts.acquired + counts.prepared > 0 },
+    { title: 'Prepare', text: "Tag each record's Prime Drop. About a minute a record.", done: counts.prepared > 0 },
+    { title: 'Perform', text: 'Press Start. It mixes; you play on top.', done: false },
   ]
 
   return (
     <div className="guide">
-      <div className="guide-intro">
-        <h1>Your library is empty</h1>
-        <p className="muted">Five steps from nothing to a record party. You can also drop audio files anywhere on this window.</p>
+      <div className="guide-inner">
+        <h1>Import your music</h1>
+        <div className="import-zone" data-tutorial="library-dropzone" data-testid="library-dropzone">
+          <Icon name="import" size={32} />
+          <p className="import-zone-title">Drop a folder or files here</p>
+          <p className="muted">MP3 · WAV · AIFF · FLAC · M4A · OGG. Copied into your library; your originals are not touched.</p>
+          <div className="row gap-3">
+            <button type="button" className="btn btn-primary" disabled={importing} onClick={onImportFiles} data-testid="library-choose-files">
+              Choose files…
+            </button>
+            <button type="button" className="btn" disabled={importing} onClick={onImportFolder} data-testid="library-choose-folder">
+              <Icon name="folder" /> Choose a folder…
+            </button>
+          </div>
+        </div>
+        <p className="guide-rights">Your files, your responsibility: import only audio you have the right to use.</p>
+
         <p className="guide-demo">
-          <button type="button" className="btn btn-primary" disabled={demoRunning} onClick={() => void addDemoRecords()} data-testid="library-add-demo">
-            {demoRunning && <span className="spinner" />} Add demo records
+          <button
+            type="button"
+            className="btn"
+            disabled={demoRunning}
+            onClick={() => void addDemoRecords()}
+            data-testid="library-add-demo"
+            data-tutorial="library-demo"
+          >
+            {demoRunning && <span className="spinner" />} Try the demo crate
           </button>
-          <span className="muted">Or hear it right away: six synthesized records, fully prepared, in a "Demo Crate" playlist.</span>
+          <span className="muted">No files handy? Six synthesized records, already prepared. Hear a mix in under a minute.</span>
+        </p>
+
+        <ol className="guide-steps">
+          {steps.map((step, index) => (
+            <li key={step.title} className={`guide-step${step.done ? ' is-done' : ''}`}>
+              <span className="guide-index num" aria-hidden="true">
+                {step.done ? '✓' : index + 1}
+              </span>
+              <h2>
+                {step.title}
+                {step.done && <span className="visually-hidden"> (done)</span>}
+              </h2>
+              <p className="muted">{step.text}</p>
+            </li>
+          ))}
+        </ol>
+
+        <p className="guide-services">
+          Buying as you go? You can also sync a Spotify or YouTube playlist and find each track on Beatport.{' '}
+          <button type="button" className="guide-link" onClick={() => go('connections')}>
+            Connect services
+          </button>
         </p>
       </div>
-      <ol className="guide-steps">
-        {steps.map((step, index) => (
-          <li key={step.title} className={`guide-step${step.done ? ' is-done' : ''}`}>
-            <span className="guide-index num" aria-hidden="true">
-              {step.done ? '✓' : index + 1}
-            </span>
-            <h2>
-              {step.title}
-              {step.done && <span className="visually-hidden"> (done)</span>}
-            </h2>
-            <p className="muted">{step.text}</p>
-            {step.action}
-          </li>
-        ))}
-      </ol>
     </div>
   )
 }
