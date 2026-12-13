@@ -28,6 +28,8 @@ export interface AnalyzeOptions {
   sampleRate: number
   /** The human-confirmed grid. When absent, beat features use the detected grid. */
   grid?: BeatGrid
+  /** The tempo in the file's tags, if any: settles half, double and 2:3 readings of the pulse (`detectGrid`). */
+  hintBpm?: number
   onProgress?: (fraction: number, stage: AnalysisStage) => void
 }
 
@@ -47,7 +49,7 @@ export function analyzeRecord(options: AnalyzeOptions): AnalyzeResult {
   const mono = toMono(channels)
 
   onProgress?.(0.2, 'grid')
-  const suggestedGrid = detectGrid(mono, sampleRate)
+  const suggestedGrid = detectGrid(mono, sampleRate, options.hintBpm !== undefined ? { hintBpm: options.hintBpm } : {})
 
   onProgress?.(0.4, 'key')
   const key = estimateKey(mono, sampleRate)

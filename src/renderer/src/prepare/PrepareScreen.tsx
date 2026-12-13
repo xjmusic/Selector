@@ -7,7 +7,7 @@ import { analyzeRecordNow, ensureAnalyzed, getAnalysisCached, getWaveformCached,
 import type { DemoProgress } from '../audio/demo'
 import { StatusPill } from '../components/badges'
 import { ConfirmDialog } from '../components/Modal'
-import { statusOf, useLibrary } from '../state/library'
+import { statusOf, tagBpmHintOf, useLibrary } from '../state/library'
 import { useNav } from '../state/nav'
 import { errorMessage, toast } from '../state/toasts'
 import { createCommands, type Commands, type Facts } from './actions'
@@ -562,7 +562,7 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
           </div>
           <Transport bench={bench} facts={facts} commands={commands} snapToBar={snapToBar} canPlay={audio.status === 'ready'} />
           <div className={`prep-panels ${wide ? 'is-wide' : ''}`}>
-            <GridPanel prep={prep} analysis={analysis} commands={commands} tapSignal={tapSignal} />
+            <GridPanel prep={prep} analysis={analysis} commands={commands} tapSignal={tapSignal} recordId={record.id} tagBpm={tagBpmHintOf({ ...record, prep })} />
             {!wide && (
               <div className="prep-tabbed">
                 <div className="tabs prep-tabs" role="tablist">

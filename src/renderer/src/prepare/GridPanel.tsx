@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { MAX_BPM, MIN_BPM } from '@core/grid'
 import { STEADY_GRID_CONFIDENCE } from '@shared/grid'
-import type { BeatGrid, Preparation, RecordAnalysis } from '@shared/types'
+import type { BeatGrid, Preparation, RecordAnalysis, RecordId } from '@shared/types'
+import { phaseFor } from '../audio/analysisService'
+import { toast } from '../state/toasts'
 import type { Commands } from './actions'
 import { nudgeBpm, roundBpm, sameGrid, shiftGrid } from './gridMath'
-import { DEFAULT_METER, scaleTempo, setGrid, setMeter } from './prepEdit'
-import { editPrep } from './session'
+import { DEFAULT_METER, RETIME_ABOVE, nearestPhase, scaleTempo, setGrid, setMeter, setTempo } from './prepEdit'
+import { editPrep, usePrepare } from './session'
 import { EMPTY_TAPS, TAP_MIN_COUNT, tap, tapBpm, type TapState } from './tapTempo'
 
 interface GridPanelProps {
@@ -15,6 +17,9 @@ interface GridPanelProps {
   commands: Commands
   /** Incremented by the screen's keyboard handler when T is pressed. */
   tapSignal: number
+  recordId: RecordId
+  /** The tempo in the file's tags when it disagrees with the grid (`tagBpmHintOf`): offered as a one-click correction. */
+  tagBpm?: number
 }
 
 /** Holding a nudge button or key makes one undo step, not twenty. */
@@ -28,7 +33,7 @@ function detectedGridOf(analysis: RecordAnalysis | null): BeatGrid | null {
   return suggestion ? { bpm: roundBpm(suggestion.bpm), firstBeatSec: suggestion.firstBeatSec } : null
 }
 
-export function GridPanel({ prep, analysis, commands, tapSignal }: GridPanelProps) {
+export function GridPanel({ prep, analysis, commands, tapSignal, recordId, tagBpm }: GridPanelProps) {
   const grid = prep.grid
   const meter = prep.meter ?? DEFAULT_METER
   const [bpmText, setBpmText] = useState(grid ? grid.bpm.toFixed(2) : '')
@@ -44,6 +49,25 @@ export function GridPanel({ prep, analysis, commands, tapSignal }: GridPanelProp
     editPrep((current) => setGrid(current, { bpm, firstBeatSec: current.grid?.firstBeatSec ?? 0 }), { key, windowMs })
   }
 
+  /**
+   * A corrected tempo (more than RETIME_ABOVE away): the labels stay on their audio, and the beats are found
+   * again at the new tempo so the click lands on the kick, not on wherever the old phase happened to be.
+   */
+  const correctTempo = (bpm: number, key: string): void => {
+    editPrep((current) => setTempo(current, { bpm, firstBeatSec: current.grid?.firstBeatSec ?? 0 }), { key, windowMs: 0 })
+    phaseFor(recordId, bpm).then(
+      (found) => {
+        const now = usePrepare.getState()
+        const present = now.history.present.grid
+        // The human may have moved on (another record, another tempo) while the beats were being found.
+        if (now.recordId !== recordId || !present || present.bpm !== bpm || !(found.confidence > 0)) return
+        const firstBeatSec = nearestPhase(found.firstBeatSec, present.firstBeatSec, bpm)
+        editPrep((current) => setGrid(current, { bpm, firstBeatSec }), { key, windowMs: 10_000 })
+      },
+      (error: unknown) => toast.error(`The beats could not be found at ${bpm} BPM: ${error instanceof Error ? error.message : String(error)}. Nudge the grid onto the kick by hand.`),
+    )
+  }
+
   const commitBpmText = (): void => {
     const value = Number(bpmText.replace(',', '.'))
     if (!Number.isFinite(value) || value < MIN_BPM || value > MAX_BPM) {
@@ -51,7 +75,9 @@ export function GridPanel({ prep, analysis, commands, tapSignal }: GridPanelProp
       return
     }
     // Typing more decimals than the field shows is allowed: 124.005 is a legitimate tempo for a long record.
-    applyBpm(Math.round(value * 1e4) / 1e4, 'bpm-typed', 0)
+    const bpm = Math.round(value * 1e4) / 1e4
+    if (grid && Math.abs(bpm / grid.bpm - 1) > RETIME_ABOVE) correctTempo(bpm, 'bpm-typed')
+    else applyBpm(bpm, 'bpm-typed', 0)
   }
 
   const onTap = (): void => {
@@ -195,6 +221,24 @@ export function GridPanel({ prep, analysis, commands, tapSignal }: GridPanelProp
             <span className="faint">available once the record is analysed</span>
           )}
         </div>
+
+        {tagBpm !== undefined && tagBpm >= MIN_BPM && tagBpm <= MAX_BPM && (
+          <div className="prep-tool-row prep-detected" data-testid="prepare-tag-bpm">
+            <span className="prep-tool-label">File tag</span>
+            <span className="num prep-tool-value">
+              {Number.isInteger(tagBpm) ? tagBpm : tagBpm.toFixed(2)} <span className="prep-warn">· differs</span>
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => correctTempo(roundBpm(tagBpm), 'bpm-tag')}
+              title="Use the tempo written in the file's tags: the labels keep their place in the audio and the beats are found again at that tempo"
+              data-testid="prepare-use-tag-bpm"
+            >
+              Use tag BPM ({Number.isInteger(tagBpm) ? tagBpm : tagBpm.toFixed(2)})
+            </button>
+          </div>
+        )}
 
         <div className="prep-tool-divider" />
 

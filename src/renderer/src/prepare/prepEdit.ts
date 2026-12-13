@@ -180,6 +180,60 @@ export function setFirstBeatAt(prep: Preparation, sec: number): Preparation | nu
 }
 
 /**
+ * A tempo change bigger than this share is a correction (the detector read
+ * 116 where the record is 174), and labels are moved to stay on their audio.
+ * Smaller ones are fine-tuning a drifting grid, and labels keep their beat
+ * numbers so they follow the grid onto the kick.
+ */
+export const RETIME_ABOVE = 0.01
+
+/**
+ * Sets the grid. For a correction of the tempo (see RETIME_ABOVE) every label
+ * keeps its place in the audio: it moves to the beat now nearest to where it
+ * was heard, a label that sat on a bar line to the nearest bar line, and the
+ * downbeat with them. Otherwise it is `setGrid`. A Prime Drop that collides
+ * with an earlier label is let go, as when halving the tempo.
+ */
+export function setTempo(prep: Preparation, grid: BeatGrid): Preparation {
+  const old = prep.grid
+  if (!old || !(old.bpm > 0) || !(grid.bpm > 0) || Math.abs(grid.bpm / old.bpm - 1) <= RETIME_ABOVE) return setGrid(prep, grid)
+  const next: BeatGrid = { bpm: grid.bpm, firstBeatSec: roundSec(grid.firstBeatSec) }
+  const meter = prep.meter ?? DEFAULT_METER
+  const bar = meter.beatsPerBar
+  const beatAt = (beat: number): number => ((old.firstBeatSec + (beat * 60) / old.bpm - next.firstBeatSec) * next.bpm) / 60
+  const downbeat = beatAt(meter.downbeatOffset)
+  const offset = mod(Math.round(downbeat), bar)
+  const taken = new Set<number>()
+  const markers: Marker[] = []
+  let primeLost = false
+  for (const marker of [...prep.markers].sort(byBeat)) {
+    const exact = beatAt(marker.beat)
+    const onBar = mod(marker.beat - meter.downbeatOffset, bar) === 0
+    const beat = onBar ? Math.round((exact - offset) / bar) * bar + offset : Math.round(exact)
+    if (beat < 0 || taken.has(beat)) {
+      if (marker.id === prep.primeDropMarkerId) primeLost = true
+      continue
+    }
+    taken.add(beat)
+    markers.push({ ...marker, beat })
+  }
+  let result = structural(prep, { grid: next, markers })
+  if (prep.meter || offset !== meter.downbeatOffset) result.meter = { ...meter, downbeatOffset: offset }
+  if (primeLost) result = withoutPrime(result)
+  return renumberFromFirstAudibleBeat(result)
+}
+
+/**
+ * The first beat for a new phase found at `bpm`, moved by whole beats to the one nearest `current`, so that
+ * a re-found phase nudges the grid onto the attacks instead of jumping it by a beat.
+ */
+export function nearestPhase(found: number, current: number, bpm: number): number {
+  const period = 60 / bpm
+  const shift = mod(found - current + period / 2, period) - period / 2
+  return current + shift
+}
+
+/**
  * Doubles or halves the tempo (the detector's classic mistake). The audio
  * under each label does not move, so beat numbers are scaled with the tempo;
  * when halving, a label on an odd beat lands on the nearest surviving beat.

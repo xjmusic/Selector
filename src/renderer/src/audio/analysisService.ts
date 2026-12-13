@@ -13,7 +13,7 @@
 import { create } from 'zustand'
 import { gridKey } from '@shared/grid'
 import { ANALYSIS_VERSION } from '@shared/types'
-import type { BeatGrid, RecordAnalysis, RecordId, SelectorRecord, WaveformData } from '@shared/types'
+import type { BeatGrid, GridSuggestion, RecordAnalysis, RecordId, SelectorRecord, WaveformData } from '@shared/types'
 import type { AnalysisStage } from '@dsp/analyze'
 import { useLibrary } from '../state/library'
 import { TaggedLru, analysisAttemptKey, analysisNeedOf } from './analysisCache'
@@ -326,13 +326,27 @@ export function analyzeRecordNow(recordId: RecordId, options: { grid?: BeatGrid 
     const audio = await decodedAudioOf(record)
     setJob(recordId, { phase: 'analysing', progress: 0.1 })
     const { analysis, waveform } = await getDspClient().analyze(
-      { recordId, channels: audio.channels, sampleRate: audio.sampleRate, ...(requested ? { grid: requested } : {}) },
+      { recordId, channels: audio.channels, sampleRate: audio.sampleRate, ...(requested ? { grid: requested } : {}), ...hintOf(record) },
       { onProgress: (fraction, stage) => setJob(recordId, { phase: 'analysing', progress: 0.1 + 0.8 * fraction, ...(stage ? { stage } : {}) }) },
     )
     setJob(recordId, { phase: 'saving', progress: 0.92 })
     await store(record, analysis, waveform, audio)
     return analysis
   })
+}
+
+/** The tag tempo the detector may use to choose between related readings of the pulse. */
+const hintOf = (record: SelectorRecord): { hintBpm?: number } => (record.tagHints?.bpm !== undefined ? { hintBpm: record.tagHints.bpm } : {})
+
+/**
+ * Where the beats fall for a tempo the human chose (typed, or taken from the tags): the grid at that BPM whose
+ * first beat sits on the record's attacks. Not saved: the caller puts it on the record as an edit.
+ */
+export async function phaseFor(recordId: RecordId, bpm: number): Promise<GridSuggestion> {
+  const record = recordOf(recordId)
+  if (!record) throw new Error('The record is no longer in the library.')
+  const audio = await decodedAudioOf(record)
+  return getDspClient().phase({ channels: audio.channels, sampleRate: audio.sampleRate, bpm })
 }
 
 /**
@@ -349,7 +363,7 @@ export function refreshForGrid(recordId: RecordId, grid: BeatGrid): Promise<Reco
       const audio = await decodedAudioOf(record)
       setJob(recordId, { phase: 'analysing', progress: 0.1 })
       const full = await getDspClient().analyze(
-        { recordId, channels: audio.channels, sampleRate: audio.sampleRate, grid },
+        { recordId, channels: audio.channels, sampleRate: audio.sampleRate, grid, ...hintOf(record) },
         { onProgress: (fraction, stage) => setJob(recordId, { phase: 'analysing', progress: 0.1 + 0.8 * fraction, ...(stage ? { stage } : {}) }) },
       )
       setJob(recordId, { phase: 'saving', progress: 0.92 })

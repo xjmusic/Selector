@@ -15,6 +15,8 @@ import {
   setMarkerLabel,
   setMeter,
   setPrimeDrop,
+  setTempo,
+  nearestPhase,
   toggleMarkerKind,
 } from './prepEdit'
 
@@ -193,5 +195,34 @@ describe('samePrep', () => {
     expect(samePrep(base, moveMarker(base, 'b2', 116))).toBe(false)
     expect(samePrep(base, setMarkerLabel(base, 'b2', 'outro'))).toBe(false)
     expect(samePrep(base, { ...base, grid: undefined })).toBe(false)
+  })
+})
+
+describe('setTempo: correcting the BPM keeps the labels on their audio', () => {
+  const secOf = (prep: Preparation, beat: number): number => beatToSec(prep.grid!, beat)
+
+  it('moves every label to the bar line nearest where it was heard when the tempo is corrected', () => {
+    // 116 → 174: the detector's 2:3 reading corrected by hand.
+    const detected: Preparation = { ...base, grid: { bpm: 116, firstBeatSec: 0.1 }, confirmed: false }
+    const fixed = setTempo(detected, { bpm: 174, firstBeatSec: 0.1 })
+    expect(fixed.grid).toEqual({ bpm: 174, firstBeatSec: 0.1 })
+    for (const marker of detected.markers) {
+      const after = fixed.markers.find((m) => m.id === marker.id)!
+      // On a bar line still, and within half a bar of where it was heard.
+      expect(after.beat % 4).toBe(0)
+      expect(Math.abs(secOf(fixed, after.beat) - secOf(detected, marker.beat))).toBeLessThanOrEqual((2 * 60) / 174 + 1e-9)
+    }
+    expect(fixed.primeDropMarkerId).toBe('d1')
+    expect(fixed.confirmed).toBe(false)
+  })
+
+  it('leaves beat numbers alone for a fine-tune, so labels follow the grid', () => {
+    const tuned = setTempo(base, { bpm: 120.5, firstBeatSec: 0.1 })
+    expect(tuned.markers.map((m) => m.beat)).toEqual(base.markers.map((m) => m.beat))
+  })
+
+  it('takes the phase nearest the current one, never a beat away', () => {
+    expect(nearestPhase(0.01, 0.48, 120)).toBeCloseTo(0.51, 9)
+    expect(nearestPhase(0.3, 0.29, 120)).toBeCloseTo(0.3, 9)
   })
 })
