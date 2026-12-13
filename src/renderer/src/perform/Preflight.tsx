@@ -276,7 +276,7 @@ export function Preflight() {
           {!anyPlayable && (
             <div className="pf-pre-demo">
               <p className="pf-note">
-                Nothing here can be played yet: a record needs to be prepared (grid checked, Prime Drop marked, confirmed). To hear XJ Selector right away, try the demo crate: six synthesized records, already prepared.
+                Nothing here can be played yet: a record needs to be prepared (grid checked, Prime Drop marked, confirmed), or its suggestions accepted. To hear XJ Selector right away, try the demo crate: six synthesized records, already prepared.
               </p>
             </div>
           )}
@@ -318,46 +318,6 @@ export function Preflight() {
                   <span>{summary.total === 1 ? 'record' : 'records'} in the playlist</span>
                 </div>
               </div>
-              {playable === 1 && <p className="pf-note pf-note-warn">Only one record is playable: it would be mixed into itself. Prepare more records for a real set.</p>}
-              {playable === 2 && <p className="pf-note pf-note-warn">Two records will alternate. Prepare a third and XJ Selector starts choosing.</p>}
-              <div className="pf-pre-setup">
-                <TempoField disabled={starting} bpms={tempos} />
-                <OutputPicker compact />
-              </div>
-              <div className="pf-pre-actions">
-                <button type="button" className="btn btn-primary pf-start" onClick={() => void start()} disabled={playable === 0 || starting} data-testid="perform-start" data-tutorial="perform-start">
-                  {starting ? 'Starting…' : 'Start'}
-                </button>
-                {playable === 0 && <span className="pf-note">Nothing in this playlist can be played yet.</span>}
-                {playable > 0 && primedHere && (
-                  <div className="pf-pre-loading" role="status" data-testid="perform-primed" data-settled={primedHere.settled ? 'true' : 'false'}>
-                    <span className={primedHere.settled && primedHere.ready === primedHere.total ? 'pf-pre-loading-ready' : 'faint'}>{primeWords(primedHere)}</span>
-                    {!primedHere.settled && (
-                      <div className="progress">
-                        <span style={{ width: `${Math.round(primedHere.progress * 100)}%` }} />
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-              <details className="pf-pre-advanced" data-testid="perform-advanced">
-                <summary>How the next record is chosen</summary>
-                <ul>
-                  <li>
-                    <strong>No repeats for a while.</strong> The most recently played <span className="num">{Math.round(settings.recentExclusionRatio * 100)}%</span> of the playlist is never picked next.
-                  </li>
-                  <li>
-                    <strong>Lock-in.</strong> You can swap the next record until <span className="num">{barsOfBeats(settings.lockLeadBeats)}</span> {settings.lockLeadBeats === 4 ? 'bar' : 'bars'} (<span className="num">{settings.lockLeadBeats}</span> beats)
-                    before its mix starts; after that only the fades can be changed.
-                  </li>
-                  <li>
-                    <strong>Prepared but not ready?</strong> <span className="num">{summary.prepared}</span> of <span className="num">{summary.total}</span> are confirmed; a confirmed record also needs
-                    its analysis, which runs by itself after a change.
-                  </li>
-                </ul>
-                <p className="faint">Both numbers can be changed in Settings.</p>
-              </details>
-
               {quickPlan && (quickPlan.ready.length > 0 || quickProgress) && (
                 <div className="pf-quick" data-testid="perform-quick">
                   <p>
@@ -404,6 +364,46 @@ export function Preflight() {
                   onClose={() => setQuickAsk(false)}
                 />
               )}
+
+              {playable === 1 && <p className="pf-note pf-note-warn">Only one record is playable: it would be mixed into itself. Prepare more records for a real set.</p>}
+              {playable === 2 && <p className="pf-note pf-note-warn">Two records will alternate. Prepare a third and XJ Selector starts choosing.</p>}
+              <div className="pf-pre-setup">
+                <TempoField disabled={starting} bpms={tempos} />
+                <OutputPicker compact />
+              </div>
+              <div className="pf-pre-actions">
+                <button type="button" className="btn btn-primary pf-start" onClick={() => void start()} disabled={playable === 0 || starting} data-testid="perform-start" data-tutorial="perform-start">
+                  {starting ? 'Starting…' : 'Start'}
+                </button>
+                {playable === 0 && <span className="pf-note">Nothing in this playlist can be played yet.</span>}
+                {playable > 0 && primedHere && (
+                  <div className="pf-pre-loading" role="status" data-testid="perform-primed" data-settled={primedHere.settled ? 'true' : 'false'}>
+                    <span className={primedHere.settled && primedHere.ready === primedHere.total ? 'pf-pre-loading-ready' : 'faint'}>{primeWords(primedHere)}</span>
+                    {!primedHere.settled && (
+                      <div className="progress">
+                        <span style={{ width: `${Math.round(primedHere.progress * 100)}%` }} />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+              <details className="pf-pre-advanced" data-testid="perform-advanced">
+                <summary>How the next record is chosen</summary>
+                <ul>
+                  <li>
+                    <strong>No repeats for a while.</strong> The most recently played <span className="num">{Math.round(settings.recentExclusionRatio * 100)}%</span> of the playlist is never picked next.
+                  </li>
+                  <li>
+                    <strong>Lock-in.</strong> You can swap the next record until <span className="num">{barsOfBeats(settings.lockLeadBeats)}</span> {settings.lockLeadBeats === 4 ? 'bar' : 'bars'} (<span className="num">{settings.lockLeadBeats}</span> beats)
+                    before its mix starts; after that only the fades can be changed.
+                  </li>
+                  <li>
+                    <strong>Prepared but not ready?</strong> <span className="num">{summary.prepared}</span> of <span className="num">{summary.total}</span> are confirmed; a confirmed record also needs
+                    its analysis, which runs by itself after a change.
+                  </li>
+                </ul>
+                <p className="faint">Both numbers can be changed in Settings.</p>
+              </details>
 
               {status === 'stopped' && lastSession.log.length > 0 && (
                 <details className="pf-pre-last" open data-testid="perform-last-session">

@@ -162,7 +162,12 @@ function Callout({ anchor, text, side, onCollapse }: { anchor: Box; text: string
     const size = { w: element.offsetWidth, h: element.offsetHeight }
     // Hidden (a dialog is open): nothing to measure; tried again when the anchor next moves.
     if (size.w === 0 || size.h === 0) return
-    setPlacement(placeCallout(anchor, size, { w: window.innerWidth, h: window.innerHeight }, side))
+    // The other tutorial targets in view: the tip should not sit on the control the next step points at.
+    const keepClear = [...document.querySelectorAll<HTMLElement>('[data-tutorial]')]
+      .map((target) => target.getBoundingClientRect())
+      .filter((box) => box.width > 0 && box.height > 0 && !(Math.abs(box.x - anchor.x) < 1 && Math.abs(box.y - anchor.y) < 1))
+      .map((box) => ({ x: box.x, y: box.y, w: box.width, h: box.height }))
+    setPlacement(placeCallout(anchor, size, { w: window.innerWidth, h: window.innerHeight }, side, keepClear))
     setMeasuredFor(signature)
     // `signature` covers anchor, text and side.
     // eslint-disable-next-line react-hooks/exhaustive-deps

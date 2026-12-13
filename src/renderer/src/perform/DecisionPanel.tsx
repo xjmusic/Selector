@@ -3,6 +3,7 @@ import { SELECTION_WEIGHTS } from '@core/selection'
 import { playabilityOf, recordStatus } from '@core/structure'
 import type { CandidateScore, PlaylistId, RecordId, SelectionMode, SelectorRecord } from '@shared/types'
 import { getAnalysisCached, useAnalysis } from '../audio/analysisService'
+import { SHORT_CHOICE_SEC, choiceWindowSec } from '../session/plan'
 import { sessionActions, useSession } from '../session/store'
 import { matchesText, useLibrary } from '../state/library'
 import { isTypeAheadKey } from '../components/keyTarget'
@@ -62,6 +63,10 @@ export function DecisionPanel() {
   const byId = useMemo(() => new Map(library.records.map((r) => [r.id, r])), [library.records])
   const locked = Boolean(lock?.locked)
   const canChange = Boolean(upcoming) && !locked
+  const targetBpm = useSession((s) => s.targetBpm)
+  const intoCurrent = current ? transitions.find((t) => t.toPlayId === current.id) : undefined
+  const choiceWindow = lock ? choiceWindowSec(lock.lockMasterBeat, intoCurrent?.endMasterBeat, targetBpm) : null
+  const shortChoice = choiceWindow !== null && choiceWindow < SHORT_CHOICE_SEC
   const lockReason = !upcoming
     ? 'No next record is planned yet.'
     : locked
@@ -129,6 +134,15 @@ export function DecisionPanel() {
         <span className="pf-eyebrow">{upcoming ? 'Next record' : 'Selection'}</span>
         {selection && <span className="pill pill-accent">{MODE_LABEL[selection.mode]}</span>}
         <span className="grow" />
+        {upcoming && lock && shortChoice && (
+          <span
+            className="pill pill-warn"
+            data-testid="perform-short-record"
+            title={`Short record: from the moment it plays alone, the next record locks in after only ${Math.round(choiceWindow ?? 0)} s. Choose quickly, or prepare it with a longer stretch between its Prime Drop and Postprime Break.`}
+          >
+            short record
+          </span>
+        )}
         {upcoming && lock && (
           <span className={`pill num ${locked ? 'pill-warn' : ''}`} data-testid="perform-lock-chip" data-tutorial="perform-lock" title="README 10: the choice of record can change until there is no longer enough time before it starts">
             {locked ? `LOCKED · starts in ${lock.beatsUntilStart}` : `locks in ${lock.beatsUntilLock} beats · ${lock.secondsUntilLock}s`}

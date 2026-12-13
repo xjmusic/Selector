@@ -66,3 +66,19 @@ describe('placeCallout', () => {
     expect(placeCallout({ x: 20, y: 20, w: 1060, h: 660 }, size, viewport, 'bottom')).toBeNull()
   })
 })
+
+describe('placeCallout keeps clear of the other targets', () => {
+  it('takes a side that covers none of them when there is one', () => {
+    const anchor: Box = { x: 500, y: 300, w: 80, h: 30 }
+    const size = { w: 200, h: 60 }
+    const viewport = { w: 1100, h: 700 }
+    const below = placeCallout(anchor, size, viewport, 'bottom')
+    expect(below?.side).toBe('bottom')
+    // A button right under the anchor: the tip goes above instead.
+    const next: Box = { x: 480, y: 345, w: 120, h: 40 }
+    expect(placeCallout(anchor, size, viewport, 'bottom', [next])?.side).toBe('top')
+    // Covered on every side: the preferred one still, rather than no words at all.
+    const everywhere: Box = { x: 0, y: 0, w: 1100, h: 700 }
+    expect(placeCallout(anchor, size, viewport, 'bottom', [everywhere])?.side).toBe('bottom')
+  })
+})

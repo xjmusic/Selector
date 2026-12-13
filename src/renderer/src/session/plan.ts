@@ -65,6 +65,22 @@ export function lockInfoOf(
   }
 }
 
+/**
+ * Below this many seconds between a record taking the floor alone and its next record locking in, the
+ * human barely has time to look at the choice, let alone change it: the panel says so.
+ */
+export const SHORT_CHOICE_SEC = 30
+
+/**
+ * Seconds the human has to change the next record, counted from the end of the transition into the record
+ * playing now (when it plays alone) to the lock. Short records, or ones whose Prime Drop sits close to
+ * the end, leave little; null when there is no earlier transition to count from.
+ */
+export function choiceWindowSec(lockMasterBeat: number, soloFromMasterBeat: number | undefined, targetBpm: number): number | null {
+  if (soloFromMasterBeat === undefined || !(targetBpm > 0)) return null
+  return Math.max(0, ((lockMasterBeat - soloFromMasterBeat) * 60) / targetBpm)
+}
+
 /** The same lock, rounded to whole beats and seconds: changes about once a beat, so it is cheap to render from. */
 export function coarseLock(lock: LockInfo | null): LockInfo | null {
   if (!lock) return null

@@ -146,7 +146,7 @@ export function DeckStrip({ playId, role, otherPlayId, slot, keys = false }: Dec
         </div>
         {record?.prep.confirmed && record.prep.quick && (
           <span className="pill pill-warn" title="Prepared from the suggested Drops and Breaks without being opened. Check it by ear in Prepare when there is a moment." data-testid="perform-deck-quick">
-            not checked by ear
+            not heard
           </span>
         )}
         <span className="pf-fx num" ref={fxRef} />

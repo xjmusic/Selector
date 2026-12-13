@@ -65,12 +65,27 @@ function fits(placement: Placement, size: { w: number; h: number }, anchor: Box,
   return inside && !intersects(box, inflate(anchor, ANCHOR_CLEARANCE))
 }
 
-/** The preferred side, then the opposite one, then the two perpendicular ones; null if none fits. */
-export function placeCallout(anchor: Box, size: { w: number; h: number }, viewport: { w: number; h: number }, preferred: Side): Placement | null {
+/**
+ * The preferred side, then the opposite one, then the two perpendicular ones; null if none fits.
+ * `keepClear` are other controls the human is likely to reach for next (the other tutorial targets on
+ * screen): a side that covers none of them wins over one that covers some, so a tip never sits on the
+ * button the next step asks for when there is room elsewhere.
+ */
+export function placeCallout(
+  anchor: Box,
+  size: { w: number; h: number },
+  viewport: { w: number; h: number },
+  preferred: Side,
+  keepClear: readonly Box[] = [],
+): Placement | null {
   const order: Side[] = [preferred, OPPOSITE[preferred], ...PERPENDICULAR[preferred]]
+  let fallback: Placement | null = null
   for (const side of order) {
     const placement = candidate(side, anchor, size, viewport)
-    if (fits(placement, size, anchor, viewport)) return placement
+    if (!fits(placement, size, anchor, viewport)) continue
+    const box = { x: placement.x, y: placement.y, w: size.w, h: size.h }
+    if (!keepClear.some((other) => intersects(box, other))) return placement
+    fallback ??= placement
   }
-  return null
+  return fallback
 }

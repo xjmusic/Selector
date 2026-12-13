@@ -122,7 +122,8 @@ export interface TimelineLive {
 const BAND_LABEL: Record<Band, string> = { low: 'LOW', mid: 'MID', high: 'HIGH' }
 const AUTO_ORDER: readonly Band[] = ['high', 'mid', 'low']
 const GUTTER_W = 40
-const LOW_MATCH_LABEL = 'LOW MATCH'
+/** Under the LOW lane and in its colour, "MATCH" reads as the low match; the pointer gets the long version. */
+const LOW_MATCH_LABEL = 'MATCH'
 /** What the strip under the transition shows, for the pointer that hovers its label. */
 export const LOW_MATCH_TITLE =
   'Low match: how alike the two records’ bass patterns are, bar by bar (1.00 = the same kick and bass rhythm). The lows are swapped where it is highest.'
@@ -622,8 +623,8 @@ function drawGutter(ctx: Ctx, palette: Palette, layout: TimelineLayout): void {
     size -= 0.5
     ctx.font = `700 ${size}px ${palette.fontUi}`
   }
-  ctx.fillStyle = palette.text3
-  ctx.fillText(LOW_MATCH_LABEL, 2, strip.y + strip.h / 2 + 0.5)
+  ctx.fillStyle = palette.band.low
+  ctx.fillText(LOW_MATCH_LABEL, 3, strip.y + strip.h / 2 + 0.5)
   ctx.font = `700 9px ${palette.fontUi}`
   ctx.fillStyle = palette.text3
   layout.lanes.forEach((lane, index) => {

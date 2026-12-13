@@ -109,11 +109,17 @@
     padding-right: var(--space-3);
   }
 
-  /* Album, length and where a record came from are the least needed columns when space is short; the title needs the room. */
+  /*
+   * Album and where a record came from are the least needed columns when space is short; the title needs the room.
+   * Length stays: an extended mix against a radio edit is something a DJ looks for at a glance.
+   */
   .records-table .col-album,
-  .records-table .col-duration,
   .records-table .col-source {
     display: none;
+  }
+
+  .records-table .col-duration {
+    width: 56px;
   }
 
   /* Wide enough for the longest pill, "Can't read file". */
@@ -122,10 +128,10 @@
   }
 
   .records-table .col-markers {
-    width: 140px;
+    width: 128px;
   }
 
   .records-table .col-actions {
-    width: 116px;
+    width: 108px;
   }
 }
