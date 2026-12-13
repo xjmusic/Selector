@@ -15,6 +15,10 @@ const isSmoke = process.env.SELECTOR_SMOKE === '1'
 // Only meaningful together with SELECTOR_SMOKE: the smoke run then never opens an audio output (see AppInfo.smokeNoAudio).
 const isSmokeNoAudio = isSmoke && process.env.SELECTOR_SMOKE_NO_AUDIO === '1'
 const userDataOverride = process.env.SELECTOR_USER_DATA
+// The app runs as usual (background analysis and all) but never shows its window: for scripts that drive the real
+// thing over the DevTools protocol (scripts/verify-formats.mjs). Honoured only together with SELECTOR_USER_DATA,
+// so it can never hide the window of someone's own library.
+const isHidden = process.env.SELECTOR_HIDDEN === '1' && !!userDataOverride
 
 // The product name decides the userData folder (%APPDATA%/XJ Selector, ~/Library/Application
 // Support/XJ Selector, ~/.config/XJ Selector). Electron already takes it from productName in
@@ -39,7 +43,7 @@ let started = false
 let providerWindows: ProviderWindows | null = null
 
 function openMainWindow(): BrowserWindow {
-  const win = createMainWindow({ show: !isSmoke })
+  const win = createMainWindow({ show: !isSmoke && !isHidden })
   mainWindow = win
   trustWindow(win)
   smoke?.watch(win)
