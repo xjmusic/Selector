@@ -127,8 +127,9 @@
     width: 138px;
   }
 
+  /* Wide enough for "2 D", "3 B" and "Prime" side by side with this padding: a clipped Prime pill reads as missing. */
   .records-table .col-markers {
-    width: 128px;
+    width: 160px;
   }
 
   .records-table .col-actions {

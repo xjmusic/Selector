@@ -220,7 +220,7 @@ export function Preflight() {
       const left = result.refused.length
       if (result.accepted.length > 0) {
         toast.success(
-          `${result.accepted.length} ${result.accepted.length === 1 ? 'record is' : 'records are'} ready to play, marked "not checked by ear".${left > 0 ? ` ${left} left for you to prepare: the reasons are listed.` : ''}`,
+          `${result.accepted.length} ${result.accepted.length === 1 ? 'record is' : 'records are'} ready to play, marked "not heard".${left > 0 ? ` ${left} left for you to prepare: the reasons are listed.` : ''}`,
         )
       } else if (left > 0) toast.error(`No record could be prepared from its suggestions: ${result.refused[0].reason}.`)
     } catch (error) {
@@ -354,7 +354,7 @@ export function Preflight() {
                     <>
                       <p>
                         Each gets its detected beat grid, the suggested Drops and Breaks, and the most likely Drop as its Prime Drop, exactly as Prepare would suggest them. They play like any
-                        prepared record and are marked <strong>not checked by ear</strong> until you open one in Prepare and confirm it.
+                        prepared record and are marked <strong>not heard</strong> until you open one in Prepare and confirm it.
                       </p>
                       <p className="faint">Records whose tempo wavers, whose tag disagrees with the detected tempo, or whose drop is unclear are left for you.</p>
                     </>

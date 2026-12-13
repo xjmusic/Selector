@@ -3,7 +3,7 @@
  * record in Prepare and pressing Confirm on what was suggested. A DJ who has
  * just imported forty records wants to hear the machine mix before spending
  * forty minutes in Prepare; the records signed off this way say so
- * ("not checked by ear") until they are opened and confirmed by hand.
+ * ("not heard") until they are opened and confirmed by hand.
  *
  * The decisions are made by @core/quickPrep; this file finds the candidates,
  * brings each analysis onto the grid it will be confirmed with, and saves.
