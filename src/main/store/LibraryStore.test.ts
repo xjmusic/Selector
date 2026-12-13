@@ -776,6 +776,70 @@ describe('LibraryStore: record metadata', () => {
   })
 })
 
+describe('LibraryStore: what the Library shows of an analysis', () => {
+  it('saveAnalysis copies the detected tempo onto the record', async () => {
+    const { store, record } = await storeWithRecord()
+    const saved = await store.saveAnalysis(record.id, analysisFor(record.id))
+    expect(saved.detectedBpm).toBe(126)
+    const reopened = await LibraryStore.open(libraryDir)
+    expect(reopened.getRecord(record.id)?.detectedBpm).toBe(126)
+  })
+
+  it('fills in the detected tempo of a record analysed by v0.1.0', async () => {
+    const { store, record } = await storeWithRecord()
+    await store.saveAnalysis(record.id, analysisFor(record.id))
+    await store.flush()
+    const file = readLibraryJson() as { records: { detectedBpm?: number }[] }
+    delete file.records[0].detectedBpm
+    writeFileSync(join(libraryDir, 'library.json'), JSON.stringify({ ...file }))
+    const reopened = await LibraryStore.open(libraryDir)
+    expect(reopened.getRecord(record.id)?.detectedBpm).toBe(126)
+  })
+
+  it('remembers a failed analysis until the audio is analysed or replaced', async () => {
+    const { store, record } = await storeWithRecord()
+    const importedAt = record.audio!.importedAt
+    const failed = await store.setAnalysisFailure(record.id, '  Unable to decode audio data.  ', importedAt)
+    expect(failed.analysisError).toEqual({ message: 'Unable to decode audio data.', audioImportedAt: importedAt })
+    expect((await LibraryStore.open(libraryDir)).getRecord(record.id)?.analysisError?.message).toBe('Unable to decode audio data.')
+
+    // Forgotten on request (the "try again" action)…
+    expect((await store.setAnalysisFailure(record.id, null)).analysisError).toBeUndefined()
+    // …by a successful analysis…
+    await store.setAnalysisFailure(record.id, 'again', importedAt)
+    expect((await store.saveAnalysis(record.id, analysisFor(record.id))).analysisError).toBeUndefined()
+    // …and by new audio.
+    await store.setAnalysisFailure(record.id, 'once more', importedAt)
+    const replaced = await store.attachAudio(record.id, audioFile('replacement.mp3', 80))
+    expect(replaced.analysisError).toBeUndefined()
+    expect(replaced.detectedBpm).toBeUndefined()
+  })
+
+  it('refuses a failure reported for audio the record no longer has, and for a record without audio', async () => {
+    const { store, record } = await storeWithRecord()
+    await expect(store.setAnalysisFailure(record.id, 'late', '2000-01-01T00:00:00.000Z')).rejects.toThrow(/replaced in the meantime/)
+    await store.detachAudio(record.id)
+    await expect(store.setAnalysisFailure(record.id, 'no audio')).rejects.toThrow(/no audio/)
+    await expect(store.setAnalysisFailure('nope', 'x')).rejects.toThrow(/Record not found/)
+  })
+
+  it('drops malformed optional fields of a hand-edited library instead of failing to open it', async () => {
+    const { store, record } = await storeWithRecord()
+    await store.flush()
+    const file = readLibraryJson() as { records: Record<string, unknown>[] }
+    Object.assign(file.records[0], { detectedBpm: 'fast', tagHints: { bpm: -3, key: 7 }, artworkFile: '../../secret.png', analysisError: 'yes' })
+    ;(file.records[0].audio as Record<string, unknown>).contentKey = 12
+    writeFileSync(join(libraryDir, 'library.json'), JSON.stringify(file))
+    const reopened = (await LibraryStore.open(libraryDir)).getRecord(record.id)
+    expect(reopened).toBeDefined()
+    expect(reopened?.detectedBpm).toBeUndefined()
+    expect(reopened?.tagHints).toBeUndefined()
+    expect(reopened?.artworkFile).toBeUndefined()
+    expect(reopened?.analysisError).toBeUndefined()
+    expect(reopened?.audio?.contentKey).toBeUndefined()
+  })
+})
+
 describe('LibraryStore: analysis and waveform', () => {
   it('saveAnalysis round-trips and sets analysisKey', async () => {
     const { store, record } = await storeWithRecord()

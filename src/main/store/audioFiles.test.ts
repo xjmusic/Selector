@@ -45,6 +45,26 @@ describe('audio file names', () => {
     expect(guessTagsFromFileName('just a title.mp3')).toEqual({ title: 'just a title', artists: [] })
     expect(guessTagsFromFileName('.mp3')).toEqual({ title: '.mp3', artists: [] })
   })
+
+  it('looks past what stores and rippers put in front of the name', () => {
+    // The commonest DJ pattern of all: the track number used to be taken for the artist.
+    expect(guessTagsFromFileName('01 - Dj Fixture - Night Drive (Extended Mix).mp3')).toEqual({ title: 'Night Drive (Extended Mix)', artists: ['Dj Fixture'] })
+    expect(guessTagsFromFileName('7) Artist - Title.mp3')).toEqual({ title: 'Title', artists: ['Artist'] })
+    expect(guessTagsFromFileName('03 Artist - Title.mp3')).toEqual({ title: 'Title', artists: ['Artist'] })
+    // A Beatport download: numeric id, underscores, no artist in the name.
+    expect(guessTagsFromFileName('12345678_Lossless_Purchase_(Extended_Mix).aiff')).toEqual({ title: 'Lossless Purchase (Extended Mix)', artists: [] })
+    expect(guessTagsFromFileName('12345678_Some_Artist_-_A_Title.wav')).toEqual({ title: 'A Title', artists: ['Some Artist'] })
+    // Numbers that are names stay.
+    expect(guessTagsFromFileName('808 State - Pacific State.mp3')).toEqual({ title: 'Pacific State', artists: ['808 State'] })
+    expect(guessTagsFromFileName('50 Cent - In Da Club.mp3')).toEqual({ title: 'In Da Club', artists: ['50 Cent'] })
+    expect(guessTagsFromFileName('1999.mp3')).toEqual({ title: '1999', artists: [] })
+    expect(guessTagsFromFileName('01 Intro.mp3')).toEqual({ title: '01 Intro', artists: [] })
+    // "Artist_Title" cannot be told from a two-word title.
+    expect(guessTagsFromFileName('Slowpoke_Sundown.wav')).toEqual({ title: 'Slowpoke Sundown', artists: [] })
+    // What the file is, not what the track is called.
+    expect(guessTagsFromFileName('Hi Res Harry - Ninety Six [24-96].flac')).toEqual({ title: 'Ninety Six', artists: ['Hi Res Harry'] })
+    expect(guessTagsFromFileName('Artist - Title [Label Name].flac')).toEqual({ title: 'Title [Label Name]', artists: ['Artist'] })
+  })
 })
 
 describe('track matching', () => {

@@ -21,6 +21,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "smoke": "electron-vite build && node scripts/smoke.mjs",
+    "verify:formats": "electron-vite build && node scripts/verify-formats.mjs",
     "dist": "electron-vite build && electron-builder --publish never",
     "dist:dir": "electron-vite build && electron-builder --dir --publish never"
   },

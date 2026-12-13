@@ -16,7 +16,7 @@ export interface ProviderGuide {
  */
 export const PROVIDER_GUIDES: Record<ConnectionProvider, ProviderGuide> = {
   spotify: {
-    purpose: 'Read your Spotify playlists so their tracks become wanted records.',
+    purpose: 'Read your Spotify playlists so their tracks become records to find audio for.',
     consoleUrl: 'https://developer.spotify.com/dashboard',
     consoleLabel: 'Open the Spotify developer dashboard',
     steps: [
@@ -33,7 +33,7 @@ export const PROVIDER_GUIDES: Record<ConnectionProvider, ProviderGuide> = {
     ],
   },
   youtube: {
-    purpose: 'Read your YouTube playlists so their videos become wanted records.',
+    purpose: 'Read your YouTube playlists so their videos become records to find audio for.',
     consoleUrl: 'https://console.cloud.google.com/apis/credentials',
     consoleLabel: 'Open the Google Cloud console',
     steps: [
@@ -55,7 +55,7 @@ export const PROVIDER_GUIDES: Record<ConnectionProvider, ProviderGuide> = {
       // The window opens on the store's front page on purpose (main: BEATPORT_SIGN_IN_START): Beatport has no
       // stable address for its sign-in form, so the human has to be told where the button is.
       'Press Connect: the Beatport store opens in its own window. Click "Login" at the top right of that window and sign in to your Beatport account. No developer app is needed.',
-      'In the library, choose "Find on Beatport" on a wanted record: XJ Selector opens Beatport on a search for it.',
+      'In the library, choose "Find on Beatport" on a record without audio: XJ Selector opens Beatport on a search for it.',
       'Pick the right version and complete the purchase and download in that window.',
       'XJ Selector captures the downloaded file, copies it into your library and attaches it to the record.',
     ],

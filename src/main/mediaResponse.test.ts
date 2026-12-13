@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { audioUrl } from '@shared/ipc'
+import { artworkUrl, audioUrl } from '@shared/ipc'
 import { parseRange, serveAudio, type AudioLocator } from './mediaResponse'
 import { asHttpUrl, asId } from './validate'
 
@@ -40,7 +40,10 @@ describe('serveAudio', () => {
       'rec-missing-file': join(dir, 'gone.mp3'),
       'rec-dir': dir,
     }
-    library = { audioPathOf: (id) => paths[id] ?? null }
+    writeFileSync(join(dir, 'cover.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]))
+    writeFileSync(join(dir, 'cover.svg'), '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+    const art: Record<string, string> = { 'rec-1': join(dir, 'cover.png'), 'rec-svg': join(dir, 'cover.svg'), 'rec-missing-file': join(dir, 'cover.jpg') }
+    library = { audioPathOf: (id) => paths[id] ?? null, artworkPathOf: (id) => art[id] ?? null }
   })
   afterAll(() => {
     rmSync(dir, { recursive: true, force: true })
@@ -48,6 +51,23 @@ describe('serveAudio', () => {
 
   const get = (url: string, headers: Record<string, string> = {}, method = 'GET'): Promise<Response> =>
     serveAudio(new Request(url, { method, headers }), library)
+
+  it('serves cover art by record id, as an image and nothing else', async () => {
+    const response = await get(artworkUrl('rec-1', '2026-12-13T00:00:00.000Z'))
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('image/png')
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff')
+    expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])
+    expect((await get(artworkUrl('rec-1'), {}, 'HEAD')).headers.get('content-length')).toBe('7')
+    // No art, art whose file is gone, a type the library never stores, and a URL that tries to name a path.
+    expect((await get(artworkUrl('rec-dir'))).status).toBe(404)
+    expect((await get(artworkUrl('rec-missing-file'))).status).toBe(404)
+    expect((await get(artworkUrl('rec-svg'))).status).toBe(404)
+    expect((await get('selector-media://art/rec-1/extra')).status).toBe(404)
+    expect((await get('selector-media://art/..%2Fcover.png')).status).toBe(404)
+    // An audio-only locator (no artworkPathOf) simply has no art.
+    expect((await serveAudio(new Request(artworkUrl('rec-1')), { audioPathOf: () => null })).status).toBe(404)
+  })
 
   it('serves the whole file with type, length and CORS headers', async () => {
     const response = await get(audioUrl('rec-1', 'v2'))

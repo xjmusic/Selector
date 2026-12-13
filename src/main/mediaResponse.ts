@@ -1,6 +1,6 @@
 import { createReadStream, promises as fs } from 'node:fs'
 import { Readable } from 'node:stream'
-import { contentTypeOf } from './store/audioFiles'
+import { contentTypeOf, imageTypeOf } from './store/audioFiles'
 
 /** Inclusive byte range. */
 export interface ByteRange {
@@ -36,6 +36,8 @@ export function parseRange(header: string | null, size: number): ByteRange | nul
 /** The part of LibraryStore the media protocol needs. */
 export interface AudioLocator {
   audioPathOf(recordId: string): string | null
+  /** Cover art stored with the record; optional so a locator that only knows audio still serves audio. */
+  artworkPathOf?(recordId: string): string | null
 }
 
 // The renderer is loaded from file:// (or the dev server), so every request to
@@ -51,22 +53,49 @@ const plain = (status: number, message: string, extra: Record<string, string> = 
   new Response(message, { status, headers: { ...BASE_HEADERS, 'Content-Type': 'text/plain; charset=utf-8', ...extra } })
 
 /**
- * Answers `selector-media://audio/<recordId>`. The only thing taken from the
- * URL is a record id, which is looked up in the library; the path served is
- * the one the library holds for that record, so no URL can name a file.
+ * Answers `selector-media://art/<recordId>` with the cover art the import took
+ * from the record's audio file. As with audio, the URL carries a record id and
+ * nothing else; the file served is the one the library names for that record.
+ */
+async function serveArtwork(request: Request, recordId: string, library: AudioLocator): Promise<Response> {
+  const filePath = library.artworkPathOf?.(recordId) ?? null
+  const type = filePath ? imageTypeOf(filePath) : undefined
+  if (!filePath || !type) return plain(404, 'No artwork for this record')
+  const stat = await fs.stat(filePath).catch(() => null)
+  if (!stat || !stat.isFile()) return plain(404, 'The artwork file is missing from the library')
+  const headers: Record<string, string> = {
+    ...BASE_HEADERS,
+    'Content-Type': type,
+    'Content-Length': String(stat.size),
+    // The bytes came out of a file the user supplied: they are an image of the type named here and nothing else.
+    'X-Content-Type-Options': 'nosniff',
+  }
+  if (request.method === 'HEAD' || stat.size === 0) return new Response(null, { status: 200, headers })
+  const body = Readable.toWeb(createReadStream(filePath)) as unknown as ReadableStream<Uint8Array>
+  return new Response(body, { status: 200, headers })
+}
+
+/**
+ * Answers `selector-media://audio/<recordId>` (and hands `…://art/<recordId>`
+ * to `serveArtwork`). The only thing taken from the URL is a record id, which
+ * is looked up in the library; the path served is the one the library holds
+ * for that record, so no URL can name a file.
  */
 export async function serveAudio(request: Request, library: AudioLocator): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') return plain(405, 'Method not allowed', { Allow: 'GET, HEAD' })
 
   let recordId: string
+  let host: string
   try {
     const url = new URL(request.url)
     const segments = url.pathname.split('/').filter((segment) => segment !== '')
-    if (url.hostname !== 'audio' || segments.length !== 1) return plain(404, 'Not found')
+    host = url.hostname
+    if ((host !== 'audio' && host !== 'art') || segments.length !== 1) return plain(404, 'Not found')
     recordId = decodeURIComponent(segments[0])
   } catch {
     return plain(400, 'Bad request')
   }
+  if (host === 'art') return serveArtwork(request, recordId, library)
 
   const filePath = library.audioPathOf(recordId)
   if (!filePath) return plain(404, 'No audio for this record')

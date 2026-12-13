@@ -16,7 +16,7 @@ export function registerMediaScheme(): void {
   ])
 }
 
-/** Must run after `ready`. Serves `selector-media://audio/<recordId>` from the library. */
+/** Must run after `ready`. Serves `selector-media://audio/<recordId>` and `selector-media://art/<recordId>` from the library. */
 export function installMediaProtocol(library: AudioLocator): void {
   protocol.handle(MEDIA_SCHEME, async (request) => {
     try {
