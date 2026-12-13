@@ -39,7 +39,8 @@ let started = false
 let providerWindows: ProviderWindows | null = null
 
 function openMainWindow(): BrowserWindow {
-  const win = createMainWindow({ show: !isSmoke })
+  // The smoke run always gets the default window and leaves no state behind.
+  const win = createMainWindow({ show: !isSmoke, ...(isSmoke ? {} : { stateFile: join(app.getPath('userData'), 'window-state.json') }) })
   mainWindow = win
   trustWindow(win)
   smoke?.watch(win)
@@ -160,7 +161,13 @@ async function start(): Promise<void> {
     })
   })
 
-  installAppMenu({ revealLibrary: () => void shell.openPath(library.libraryDir) })
+  installAppMenu({
+    revealLibrary: () => void shell.openPath(library.libraryDir),
+    openSettings: () => {
+      showMainWindow()
+      broadcast({ type: 'menu-command', command: 'open-settings' })
+    },
+  })
   started = true
   openMainWindow()
   reportRecovery(library)

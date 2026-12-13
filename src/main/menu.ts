@@ -7,8 +7,11 @@ const HOMEPAGE = 'https://github.com/xjmusic/Selector'
  * Deliberately small: the standard roles the OS expects (clipboard shortcuts
  * only work on macOS if an Edit menu exists) and nothing that duplicates the UI.
  */
-export function installAppMenu(actions: { revealLibrary(): void }): void {
+export function installAppMenu(actions: { revealLibrary(): void; openSettings(): void }): void {
   const isMac = process.platform === 'darwin'
+  // Where each platform keeps it: the application menu on macOS, the end of Edit elsewhere. Ctrl/Cmd+, is the
+  // shortcut every DJ application and most others use for their preferences.
+  const settingsItem: MenuItemConstructorOptions = { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => actions.openSettings() }
   // What the "about" role shows: the native panel on macOS, a plain dialog on Windows and Linux.
   app.setAboutPanelOptions({
     applicationName: PRODUCT_NAME,
@@ -23,6 +26,8 @@ export function installAppMenu(actions: { revealLibrary(): void }): void {
             label: app.name,
             submenu: [
               { role: 'about' },
+              { type: 'separator' },
+              settingsItem,
               { type: 'separator' },
               { role: 'hide' },
               { role: 'hideOthers' },
@@ -51,6 +56,7 @@ export function installAppMenu(actions: { revealLibrary(): void }): void {
         { role: 'copy' },
         { role: 'paste' },
         { role: 'selectAll' },
+        ...(isMac ? [] : ([{ type: 'separator' }, settingsItem] satisfies MenuItemConstructorOptions[])),
       ],
     },
     {

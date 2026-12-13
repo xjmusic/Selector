@@ -64,6 +64,11 @@ export type AppEvent =
   | { type: 'settings-changed'; settings: Settings }
   | { type: 'sync-progress'; progress: SyncProgress }
   | { type: 'acquire-status'; status: AcquireStatus }
+  /** An item of the application menu that the renderer carries out. */
+  | { type: 'menu-command'; command: MenuCommand }
+
+/** Menu items handled in the renderer. `open-settings`: Settings… / Preferences… (Ctrl/Cmd+,). */
+export type MenuCommand = 'open-settings'
 
 export interface AppInfo {
   version: string
