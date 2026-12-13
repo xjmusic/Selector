@@ -97,6 +97,8 @@ export interface MarkerDraw {
   beat: number
   role: SectionRole
   label?: string
+  /** Placed by the app and not yet handled by the human: drawn hollow and dashed, with a question mark. */
+  suggested?: boolean
 }
 
 const BAND_ORDER: readonly Band[] = ['low', 'mid', 'high']
@@ -393,25 +395,44 @@ export function drawDetail(ctx: CanvasRenderingContext2D, scene: DetailScene, pa
     const texts = new Map<MarkerId, string>()
     const inputs = scene.markers
       .map((marker) => {
-        const text = marker.label ? `${FLAG_TEXT[marker.role]} · ${marker.label}` : FLAG_TEXT[marker.role]
+        const name = marker.suggested ? `${FLAG_TEXT[marker.role]}?` : FLAG_TEXT[marker.role]
+        const text = marker.label ? `${name} · ${marker.label}` : name
         texts.set(marker.id, text)
         return { id: marker.id, x: Math.round(xOfSec(view, beatToSec(grid, marker.beat))), textWidth: Math.min(180, ctx.measureText(text).width) }
       })
       .filter((flag) => flag.x > -220 && flag.x < w + 4)
     boxes = layoutFlags(inputs)
-    const roles = new Map(scene.markers.map((marker) => [marker.id, marker.role]))
+    const byId = new Map(scene.markers.map((marker) => [marker.id, marker]))
     for (const box of boxes) {
-      const role = roles.get(box.id) ?? 'drop'
+      const marker = byId.get(box.id)
+      const role = marker?.role ?? 'drop'
+      const suggested = marker?.suggested === true
       const color = roleColor(palette, role)
       const active = box.id === scene.selectedMarkerId
       const hovered = box.id === scene.hoverMarkerId
       ctx.fillStyle = color
       ctx.globalAlpha = active || hovered ? 1 : 0.85
-      ctx.fillRect(box.x, RULER_H, active ? 2 : 1, h - RULER_H)
+      if (suggested) {
+        // A suggestion is not the human's label yet: a broken line and a hollow flag, in the same colour.
+        const lineW = active ? 2 : 1
+        for (let y = RULER_H; y < h; y += 7) ctx.fillRect(box.x, y, lineW, 4)
+      } else {
+        ctx.fillRect(box.x, RULER_H, active ? 2 : 1, h - RULER_H)
+      }
       ctx.globalAlpha = 1
       ctx.beginPath()
-      ctx.roundRect(box.left, box.top, box.right - box.left, FLAG_H, [0, 3, 3, 0])
-      ctx.fill()
+      ctx.roundRect(box.left + (suggested ? 0.5 : 0), box.top + (suggested ? 0.5 : 0), box.right - box.left - (suggested ? 1 : 0), FLAG_H - (suggested ? 1 : 0), [0, 3, 3, 0])
+      if (suggested) {
+        ctx.fillStyle = palette.surface1
+        ctx.fill()
+        ctx.strokeStyle = color
+        ctx.lineWidth = 1
+        ctx.setLineDash([3, 2])
+        ctx.stroke()
+        ctx.setLineDash([])
+      } else {
+        ctx.fill()
+      }
       if (role === 'preprime-break' || role === 'postprime-break') {
         // These two breaks belong to the Prime Drop: a Prime-coloured edge says so.
         ctx.fillStyle = palette.prime
@@ -422,7 +443,7 @@ export function drawDetail(ctx: CanvasRenderingContext2D, scene: DetailScene, pa
         ctx.lineWidth = 1.5
         ctx.stroke()
       }
-      ctx.fillStyle = palette.surface0
+      ctx.fillStyle = suggested ? color : palette.surface0
       ctx.save()
       ctx.beginPath()
       ctx.rect(box.left, box.top, box.right - box.left - 2, FLAG_H)
@@ -509,7 +530,9 @@ export function drawOverview(ctx: CanvasRenderingContext2D, scene: OverviewScene
   if (grid) {
     for (const marker of scene.markers) {
       ctx.fillStyle = roleColor(palette, marker.role)
-      ctx.fillRect(Math.round(xOf(beatToSec(grid, marker.beat))), 0, marker.role === 'prime-drop' ? 2 : 1, h)
+      const x = Math.round(xOf(beatToSec(grid, marker.beat)))
+      if (marker.suggested) for (let y = 0; y < h; y += 6) ctx.fillRect(x, y, 1, 3)
+      else ctx.fillRect(x, 0, marker.role === 'prime-drop' ? 2 : 1, h)
     }
   }
   const left = xOf(scene.view.startSec)

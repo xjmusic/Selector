@@ -28,6 +28,17 @@ function structural(prep: Preparation, patch: Partial<Preparation>): Preparation
 
 const byBeat = (a: Marker, b: Marker): number => a.beat - b.beat
 
+/**
+ * The label as the human's own: a suggestion stops being one the moment the human moves it, changes its kind,
+ * names it or designates it (README 8c: the human expert labels; what they have handled is theirs).
+ */
+export function touched(marker: Marker): Marker {
+  if (!marker.suggested) return marker
+  const next: Marker = { id: marker.id, beat: marker.beat, kind: marker.kind }
+  if (marker.label) next.label = marker.label
+  return next
+}
+
 function withoutPrime(prep: Preparation): Preparation {
   const next = { ...prep }
   delete next.primeDropMarkerId
@@ -51,7 +62,8 @@ export function addMarker(prep: Preparation, beat: number, kind: MarkerKind, id:
   if (!Number.isInteger(beat) || beat < 0) return { prep, markerId: undefined }
   const existing = markerAtBeat(prep, beat)
   if (existing) {
-    if (existing.kind === kind) return { prep, markerId: existing.id }
+    // Pressing D or B on a suggestion of that kind is the human agreeing with it.
+    if (existing.kind === kind) return { prep: existing.suggested ? acceptMarker(prep, existing.id) : prep, markerId: existing.id }
     return { prep: setMarkerKind(prep, existing.id, kind), markerId: existing.id }
   }
   const markers = [...prep.markers, { id, beat, kind }].sort(byBeat)
@@ -63,7 +75,7 @@ export function moveMarker(prep: Preparation, id: MarkerId, beat: number): Prepa
   const marker = findMarker(prep, id)
   if (!marker || !Number.isInteger(beat) || beat < 0 || marker.beat === beat) return prep
   if (prep.markers.some((m) => m.id !== id && m.beat === beat)) return prep
-  const markers = prep.markers.map((m) => (m.id === id ? { ...m, beat } : m)).sort(byBeat)
+  const markers = prep.markers.map((m) => (m.id === id ? { ...touched(m), beat } : m)).sort(byBeat)
   return structural(prep, { markers })
 }
 
@@ -76,7 +88,7 @@ export function deleteMarker(prep: Preparation, id: MarkerId): Preparation {
 export function setMarkerKind(prep: Preparation, id: MarkerId, kind: MarkerKind): Preparation {
   const marker = findMarker(prep, id)
   if (!marker || marker.kind === kind) return prep
-  const next = structural(prep, { markers: prep.markers.map((m) => (m.id === id ? { ...m, kind } : m)) })
+  const next = structural(prep, { markers: prep.markers.map((m) => (m.id === id ? { ...touched(m), kind } : m)) })
   // Only a Drop can be the Prime Drop (README 8d).
   return prep.primeDropMarkerId === id && kind !== 'drop' ? withoutPrime(next) : next
 }
@@ -84,6 +96,13 @@ export function setMarkerKind(prep: Preparation, id: MarkerId, kind: MarkerKind)
 export function toggleMarkerKind(prep: Preparation, id: MarkerId): Preparation {
   const marker = findMarker(prep, id)
   return marker ? setMarkerKind(prep, id, marker.kind === 'drop' ? 'break' : 'drop') : prep
+}
+
+/** Takes a suggestion as it stands. Nothing about the structure changes, so the sign-off is not touched. */
+export function acceptMarker(prep: Preparation, id: MarkerId): Preparation {
+  const marker = findMarker(prep, id)
+  if (!marker?.suggested) return prep
+  return { ...prep, markers: prep.markers.map((m) => (m.id === id ? touched(m) : m)) }
 }
 
 /** A label's text says nothing about the structure, so it does not withdraw the sign-off. */
@@ -104,7 +123,8 @@ export function setMarkerLabel(prep: Preparation, id: MarkerId, label: string): 
 export function setPrimeDrop(prep: Preparation, id: MarkerId): Preparation {
   const marker = findMarker(prep, id)
   if (!marker || marker.kind !== 'drop' || prep.primeDropMarkerId === id) return prep
-  return structural(prep, { primeDropMarkerId: id })
+  // Designating a suggested Drop is the human accepting it: it is theirs from here on.
+  return structural(prep, { primeDropMarkerId: id, markers: marker.suggested ? prep.markers.map((m) => (m.id === id ? touched(m) : m)) : prep.markers })
 }
 
 /**
@@ -217,6 +237,6 @@ export function samePrep(a: Preparation, b: Preparation): boolean {
   if (a.markers.length !== b.markers.length) return false
   return a.markers.every((m, i) => {
     const other = b.markers[i]
-    return m.id === other.id && m.beat === other.beat && m.kind === other.kind && (m.label ?? '') === (other.label ?? '')
+    return m.id === other.id && m.beat === other.beat && m.kind === other.kind && (m.label ?? '') === (other.label ?? '') && !m.suggested === !other.suggested
   })
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { synthesizeDemoTrack } from './synth'
-import { MAX_BPM, MIN_BPM, STEADY_GRID_CONFIDENCE, detectGrid, onsetEnvelope } from './tempo'
+import { STEADY_GRID_CONFIDENCE } from '@shared/grid'
+import { MAX_BPM, MIN_BPM, detectGrid, onsetEnvelope } from './tempo'
 import { resampleLinear, seededRandom, toMono } from './util'
 
 /** Signed distance between two beat phases, seconds, wrapped to half a beat. */

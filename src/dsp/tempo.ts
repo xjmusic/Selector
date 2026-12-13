@@ -459,9 +459,6 @@ function gridSteadiness(peaks: Peaks, bpm: number, phase: number): number {
   return (onGrid / (pulsedTotals.length + offTempo)) * coverage
 }
 
-/** At or above this confidence the detected grid can be called steady; below it the human should check it closely. */
-export const STEADY_GRID_CONFIDENCE = 0.8
-
 const NO_GRID: GridSuggestion = { bpm: 120, firstBeatSec: 0, confidence: 0 }
 
 /** Detects the constant-tempo beat grid of a record. */
