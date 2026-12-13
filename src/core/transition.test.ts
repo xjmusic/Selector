@@ -203,9 +203,15 @@ describe('planTransition', () => {
         { kind: 'break', beats: 32 },
         { kind: 'drop', beats: 64, prime: true },
         { kind: 'break', beats: 32 },
-        { kind: 'drop', beats: 32 },
+        // The outro kick is not labelled: it is simply what the record does after its Postprime Break.
+        { kind: 'break', beats: 32 },
       ],
     })
+    const outroFrom = 16 + 32 + 32 + 64 + 32
+    for (let beat = outroFrom; beat < outroFrom + 32; beat++) {
+      out.analysis.beatEnergy.low[beat] = 0.9
+      for (let step = 0; step < 4; step++) out.analysis.lowPattern[beat * 4 + step] = 0.9 * KICK_PATTERNS[0][(beat * 4 + step) % 16]
+    }
     const inc = withRunways('in', 64, 32)
     const breakFrom = 16 + 32
     for (let beat = breakFrom; beat < breakFrom + 64; beat++) {
@@ -241,6 +247,26 @@ describe('planTransition', () => {
       expect(text).not.toMatch(/most alike/)
       expect(text).toMatch(/no good low-pattern match/)
     }
+  })
+
+  it("ends the window at the outgoing record's next Drop when its Postprime Break is shorter than the incoming runway", () => {
+    // Outgoing: a 4-bar Postprime Break (a bridge), then hook 3, a Drop. Incoming: a 16-bar Preprime Break.
+    const out = buildRecord({
+      id: 'hiphop',
+      introBeats: 16,
+      sections: [
+        { kind: 'drop', beats: 32 },
+        { kind: 'break', beats: 32 },
+        { kind: 'drop', beats: 32, prime: true },
+        { kind: 'break', beats: 16 },
+        { kind: 'drop', beats: 32 },
+      ],
+    })
+    const { outgoing, incoming, t } = pair(out, withRunways('marathon', 64, 32))
+    expectSound(t, outgoing, incoming)
+    expect(t.endMasterBeat - t.startMasterBeat).toBe(16)
+    expect(primeDropMasterBeat(incoming)).toBeGreaterThan(t.endMasterBeat)
+    expect(t.rationale[0]).toMatch(/next Drop, where its Postprime Break ends/)
   })
 
   it('ends at the end of the outgoing audio when that comes before the incoming Prime Drop', () => {

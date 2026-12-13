@@ -41,7 +41,18 @@ describe('analyzeStructure — validation (README 8a–8d)', () => {
       mixInBeats: 32,
       primeBeats: 64,
       mixOutBeats: 128,
+      // the next Drop (beat 224) ends the mix out of this record
+      postprimeBreakBeats: 32,
     })
+  })
+
+  it('warns when the Postprime Break is shorter than a comfortable runway before the next Drop', () => {
+    const shortBreak: Marker[] = [...good.slice(0, 4), { id: 'e', beat: 208, kind: 'drop' }, { id: 'f', beat: 288, kind: 'break' }]
+    const s = analyzeStructure(basePrep(shortBreak, 'c'), 320)
+    expect(s.prime?.postprimeBreakBeats).toBe(16)
+    const issue = s.issues.find((i) => i.code === 'runway.postprime.short')
+    expect(issue?.message).toMatch(/only 4 bars before the next Drop/)
+    expect(s.valid).toBe(true)
   })
 
   it('reports grid and meter errors', () => {

@@ -20,6 +20,7 @@ import { clamp01, formatBars, formatPercent, formatScore, mean, plural } from '.
 import { camelotOf, describeCamelotMove, harmonicCompatibility } from './harmony'
 import { barSimilarity, meanBandEnergy } from './similarity'
 import { MIN_RUNWAY_BARS, isUsableMeter, playabilityOf } from './structure'
+import { mixOutEndRecordBeat } from './timeline'
 
 /** Share of each criterion in `CandidateScore.total`; sums to 1. Exported so the UI can show it. */
 export const SELECTION_WEIGHTS = {
@@ -204,7 +205,9 @@ export interface OutgoingContext {
 export function scoreCandidate(outgoing: OutgoingContext, candidate: EligibleRecord, freshness: Freshness = NEVER_PLAYED): CandidateScore {
   const notes: string[] = []
   const outPrime = outgoing.play.prime
-  const windowBeats = Math.max(0, Math.min(outPrime.mixOutBeats, candidate.prime.mixInBeats))
+  // The mix out ends at the outgoing record's next Drop when one follows its Postprime Break (see mixOutEndRecordBeat).
+  const outRunway = mixOutEndRecordBeat(outgoing.play) - outPrime.postprimeBreakBeat
+  const windowBeats = Math.max(0, Math.min(outRunway, candidate.prime.mixInBeats))
   const bars = windowBeats / candidate.beatsPerBar
 
   let harmonic = NEUTRAL
@@ -250,12 +253,12 @@ export function scoreCandidate(outgoing: OutgoingContext, candidate: EligibleRec
   }
 
   // Coverage: does the outgoing audio last until the incoming Prime Drop? Room: is the window long enough to choreograph?
-  const coverage = candidate.prime.mixInBeats > 0 ? clamp01(outPrime.mixOutBeats / candidate.prime.mixInBeats) : 0
+  const coverage = candidate.prime.mixInBeats > 0 ? clamp01(outRunway / candidate.prime.mixInBeats) : 0
   const room = clamp01(bars / MIN_RUNWAY_BARS)
   const fit = clamp01(0.5 * coverage + 0.5 * room)
   notes.push(
     coverage < 1
-      ? `Overlap of ${formatBars(bars)}: the outgoing audio runs out ${formatBars((candidate.prime.mixInBeats - outPrime.mixOutBeats) / candidate.beatsPerBar)} before this record's Prime Drop.`
+      ? `Overlap of ${formatBars(bars)}: the outgoing ${outRunway < outPrime.mixOutBeats ? "Postprime Break ends (at its next Drop)" : 'audio runs out'} ${formatBars((candidate.prime.mixInBeats - outRunway) / candidate.beatsPerBar)} before this record's Prime Drop.`
       : `Overlap of ${formatBars(bars)}, right up to this record's Prime Drop.`,
   )
 

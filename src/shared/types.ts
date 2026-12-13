@@ -520,6 +520,12 @@ export interface PrimeStructure {
   primeBeats: number
   /** Beats of audio available after the postprime break: the mix-out runway. */
   mixOutBeats: number
+  /**
+   * Beats from the Postprime Break to the next Drop after it, when the human labelled one: the mix out of this
+   * record is over by then, so the floor never hears that Drop under the next record's Preprime Break. Absent
+   * when no Drop follows (the break runs to the end of the audio).
+   */
+  postprimeBreakBeats?: number
 }
 
 export interface RecordStructure {

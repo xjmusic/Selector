@@ -18,7 +18,7 @@
 import { SessionPlanner } from '@core/session'
 import { playabilityOf } from '@core/structure'
 import type { CommandResult, SessionLibrary } from '@core/session'
-import { audioEndMasterBeat, audioEndRecordBeat, masterBeatOf, playStartMasterBeat, recordBeatOf } from '@core/timeline'
+import { audioEndMasterBeat, audioEndRecordBeat, masterBeatOf, mixOutEndMasterBeat, playStartMasterBeat, recordBeatOf } from '@core/timeline'
 import type {
   Band,
   BandMove,
@@ -1526,7 +1526,7 @@ export class SessionController {
         // The late join becomes part of the plan: the planner compresses the moves into what is left, logs it, and
         // the transition can be edited again. A record that never got on a deck has nothing to blend out of.
         hold.retimed = true
-        const blendUntil = this.tracks.get(from.id)?.scheduled ? audioEndMasterBeat(from) : Number.NEGATIVE_INFINITY
+        const blendUntil = this.tracks.get(from.id)?.scheduled ? mixOutEndMasterBeat(from) : Number.NEGATIVE_INFINITY
         const retimed = this.planner?.delayTransition(transition.id, hold.joinBeat, blendUntil, now)
         if (retimed?.ok) {
           // The planner's new state carries the re-timed transition; it is applied on the next pass.

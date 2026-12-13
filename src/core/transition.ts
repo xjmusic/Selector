@@ -13,7 +13,7 @@ import { clamp, formatBars, formatBeats, formatScore } from './format'
 import { BARS_PER_PHRASE } from './grid'
 import { camelotOf, describeCamelotMove, harmonicCompatibility } from './harmony'
 import { barSimilarity, lowPresence } from './similarity'
-import { audioEndMasterBeat, primeDropMasterBeat } from './timeline'
+import { audioEndMasterBeat, mixOutEndMasterBeat, primeDropMasterBeat } from './timeline'
 
 /** Extra score for putting the low swap on a 4-bar phrase boundary, on the 0..1 similarity scale. */
 export const PHRASE_BONUS = 0.15
@@ -96,7 +96,8 @@ interface Window {
 
 function windowOf(input: TransitionInput): Window {
   const start = input.incoming.anchorMasterBeat
-  const hardEnd = Math.min(primeDropMasterBeat(input.incoming), audioEndMasterBeat(input.outgoing))
+  // The outgoing side ends at its next Drop when one follows the Postprime Break, else at the end of its audio.
+  const hardEnd = Math.min(primeDropMasterBeat(input.incoming), mixOutEndMasterBeat(input.outgoing))
   const bpb = input.beatsPerBar
   return {
     start,
@@ -196,14 +197,14 @@ const formatHandover = (beats: number): string => (beats === 0.125 ? 'an eighth 
 function describeSwap(choice: SwapChoice, similarity: readonly number[], measured: boolean, cutShort: boolean): string {
   const atEnd = choice.bar === similarity.length && choice.bar > 0
   const position =
-    choice.bar === 0 ? 'the very start of the transition' : atEnd ? (cutShort ? 'the end of the outgoing audio' : 'the incoming Prime Drop downbeat') : `bar line ${choice.bar} of ${similarity.length}`
+    choice.bar === 0 ? 'the very start of the transition' : atEnd ? (cutShort ? 'the end of the transition window' : 'the incoming Prime Drop downbeat') : `bar line ${choice.bar} of ${similarity.length}`
   if (!choice.interior) {
     return `Low swap at ${position}: the window is too short to keep the swap clear of its first and last bar.`
   }
   const phrase = choice.onPhrase && !atEnd ? ', a 4-bar phrase boundary' : ''
   if (!measured) return `Low swap at ${position}${phrase}: no low-pattern analysis to compare, so it sits on a phrase boundary near the middle.`
   if (atEnd) {
-    return `Low swap at ${position}: the incoming Preprime Break has no kick or bass to hand over to earlier, so the outgoing record keeps its low end until ${cutShort ? 'its audio ends' : 'the drop'}.`
+    return `Low swap at ${position}: the incoming Preprime Break has no kick or bass to hand over to earlier, so the outgoing record keeps its low end until ${cutShort ? 'the window ends' : 'the drop'}.`
   }
   if (choice.forLowEnd) {
     return `Low swap at ${position}${phrase}: placed so the low end never drops out (the outgoing kick and bass play up to here, the incoming ones from here on); low-pattern similarity there ${formatScore(choice.similarityAround)}.`
@@ -246,9 +247,16 @@ export function planTransition(input: TransitionInput): Transition {
     }
   }
 
-  const cutShort = audioEndMasterBeat(input.outgoing) < primeDropMasterBeat(input.incoming)
+  const cutShort = mixOutEndMasterBeat(input.outgoing) < primeDropMasterBeat(input.incoming)
+  const beforeNextDrop = cutShort && mixOutEndMasterBeat(input.outgoing) < audioEndMasterBeat(input.outgoing)
   rationale.push(
-    `Transition window of ${formatBars(length / beatsPerBar)}, from the outgoing Postprime Break to ${cutShort ? 'the end of the outgoing audio (before the incoming Prime Drop)' : 'the incoming Prime Drop, which plays solo'}.`,
+    `Transition window of ${formatBars(length / beatsPerBar)}, from the outgoing Postprime Break to ${
+      beforeNextDrop
+        ? "the outgoing record's next Drop, where its Postprime Break ends (before the incoming Prime Drop): the incoming Preprime Break then plays on alone"
+        : cutShort
+          ? 'the end of the outgoing audio (before the incoming Prime Drop)'
+          : 'the incoming Prime Drop, which plays solo'
+    }.`,
   )
 
   // Low: never both at once, and never neither for longer than the tail of one kick. The hand-over is

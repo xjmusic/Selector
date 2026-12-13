@@ -346,6 +346,8 @@
 .pf-panel-head {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
   align-items: center;
   gap: var(--space-3);
   min-height: 32px;
@@ -1818,4 +1820,12 @@
 
 .pf-compact .pf-knobs {
   gap: 2px;
+}
+
+/* "Running low": the next record repeats one already played; the way to more records sits right beside it. */
+.pf-running-low {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
 }

@@ -190,6 +190,7 @@ function findPrime(
     })
   }
   if (!preprime || !postprime) return { primeMarker, preprime, postprime }
+  const nextDrop = markers.find((m) => m.kind === 'drop' && m.beat > postprime.beat)
   return {
     primeMarker,
     preprime,
@@ -201,6 +202,7 @@ function findPrime(
       mixInBeats: primeMarker.beat - preprime.beat,
       primeBeats: postprime.beat - primeMarker.beat,
       mixOutBeats: beatCount > 0 ? beatCount - postprime.beat : 0,
+      ...(nextDrop ? { postprimeBreakBeats: nextDrop.beat - postprime.beat } : {}),
     },
   }
 }
@@ -304,7 +306,13 @@ function addWarnings(
         message: `Only ${formatBars(prime.mixInBeats / meter.beatsPerBar)} from the Preprime Break to the Prime Drop; transitions into this record will be rushed (${MIN_RUNWAY_BARS} bars or more is comfortable).`,
       })
     }
-    if (beatCount > 0 && prime.mixOutBeats < minRunway) {
+    if (prime.postprimeBreakBeats !== undefined && prime.postprimeBreakBeats < minRunway && prime.postprimeBreakBeats < prime.mixOutBeats) {
+      issues.push({
+        severity: 'warning',
+        code: 'runway.postprime.short',
+        message: `The Postprime Break is only ${formatBars(prime.postprimeBreakBeats / meter.beatsPerBar)} before the next Drop; the mix out of this record ends there, so transitions out of it will be short (${MIN_RUNWAY_BARS} bars or more is comfortable). Move the next Drop later, or choose another Prime Drop.`,
+      })
+    } else if (beatCount > 0 && prime.mixOutBeats < minRunway) {
       issues.push({
         severity: 'warning',
         code: 'runway.mixOut.short',
