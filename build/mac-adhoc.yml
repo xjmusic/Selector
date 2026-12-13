@@ -1,0 +1,14 @@
+# Overlay for macOS builds made without a Developer ID certificate:
+#   electron-builder --mac --config build/mac-adhoc.yml
+# (the release workflow picks it when the CSC_LINK secret is not set).
+#
+# Apple-silicon Macs refuse to run code with no signature at all, and electron-builder
+# invalidates the signature Electron ships with when it renames and fills the bundle, so
+# the app is re-signed ad hoc ("-": a signature with no identity). The hardened runtime is
+# switched off because its library validation rejects ad-hoc signed frameworks (they have
+# no team id), which would stop the app from launching.
+extends: ./electron-builder.yml
+mac:
+  identity: "-"
+  hardenedRuntime: false
+  notarize: false

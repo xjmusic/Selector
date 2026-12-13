@@ -1,0 +1,166 @@
+# Checks every pull request and every push to main: types, unit tests, build, a packaging
+# dry run on the three operating systems, and the headless self-checks of the built app.
+# Release binaries are built by distro.yml.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request makes the older run pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PNPM_VERSION: "9"
+  NODE_VERSION: "22"
+
+jobs:
+  verify:
+    name: Typecheck, test, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          # Nothing in this job launches Electron; the tools only read the package's version.
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+
+  package:
+    name: Packaging dry run (${{ matrix.name }})
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Unpacked app only (--dir), one architecture: proves the configuration, the icons
+          # and the file set on each OS without spending minutes on installers.
+          - name: windows
+            os: windows-latest
+            args: --win --x64
+            config: electron-builder.yml
+            asar: release/win-unpacked/resources/app.asar
+          - name: macos
+            os: macos-latest
+            args: --mac --arm64
+            # No certificate in CI: the ad-hoc overlay, the same one unsigned releases use.
+            config: build/mac-adhoc.yml
+            asar: release/mac-arm64/Selector.app/Contents/Resources/app.asar
+          - name: linux
+            os: ubuntu-latest
+            args: --linux --x64
+            config: electron-builder.yml
+            asar: release/linux-unpacked/resources/app.asar
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Point electron-builder at a cacheable download folder
+        shell: bash
+        run: echo "ELECTRON_BUILDER_CACHE=${RUNNER_TEMP}/electron-builder-cache" >> "$GITHUB_ENV"
+
+      - name: Cache Electron and electron-builder downloads
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/electron-builder-cache
+          key: electron-builder-dir-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'electron-builder.yml') }}
+          restore-keys: |
+            electron-builder-dir-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+
+      - name: Build the app
+        run: pnpm build
+
+      - name: Package the unpacked app
+        shell: bash
+        env:
+          ARGS: ${{ matrix.args }}
+          CONFIG: ${{ matrix.config }}
+        run: |
+          # $ARGS is two words on purpose.
+          pnpm exec electron-builder $ARGS --dir --publish never --config "$CONFIG"
+
+      - name: Check that only the built app is inside the package
+        shell: bash
+        env:
+          ASAR: ${{ matrix.asar }}
+        run: node scripts/check-asar.mjs "$ASAR"
+
+  smoke:
+    name: Self-checks of the built app
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Informational for now: this job has not yet been observed on a hosted runner (see
+    # "Releasing" in README.md). Make it required once it has been green a few times.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Cache the Electron binary
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/electron
+          key: electron-binary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The self-checks play a live session on a real AudioContext, and a hosted runner has no
+      # sound card: give Chromium a PulseAudio null sink so the audio clock runs in real time.
+      - name: Start a virtual display server and a dummy audio output
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb pulseaudio
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=ci
+          pactl set-default-sink ci
+          pactl info
+
+      - name: Run the self-checks
+        run: xvfb-run --auto-servernum pnpm smoke

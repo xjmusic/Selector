@@ -1,0 +1,102 @@
+# Packaging for all three platforms. Used by `pnpm dist` / `pnpm dist:dir` locally and by
+# .github/workflows/distro.yml on a release tag (which also sets the version from the tag
+# with -c.extraMetadata.version). See "Releasing" in README.md.
+appId: com.xjmusic.selector
+productName: Selector
+copyright: Copyright © 2026 XJ Music
+
+directories:
+  output: release
+  buildResources: build
+
+# electron-vite bundles every import into out/, and package.json has no runtime
+# dependencies, so the app is exactly these files: no node_modules, sources or tests.
+files:
+  - out/**
+  - package.json
+  - "!**/*.map"
+asar: true
+# Nothing to rebuild (no native modules); skipping keeps cross-arch builds free of node-gyp.
+npmRebuild: false
+nodeGypRebuild: false
+buildDependenciesFromSource: false
+
+# Binaries are attached to a GitHub Release by the workflow, not by electron-builder, and
+# there is no auto-updater in the app: no publish provider, no update metadata files.
+publish: null
+
+artifactName: ${name}-${version}-${os}-${arch}.${ext}
+
+extraMetadata:
+  # Electron takes its Linux app id / WM_CLASS from this, which is what lets a desktop
+  # environment tie the running window to the installed launcher (see linux.syncDesktopName).
+  desktopName: selector.desktop
+
+win:
+  icon: build/icon-square.png
+  target:
+    - target: nsis
+      arch: [x64, arm64]
+    - target: zip
+      arch: [x64, arm64]
+
+nsis:
+  # A visible installer with a choice of folder; installs for the current user without elevation.
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  # One installer per architecture rather than a double-sized one carrying both.
+  buildUniversalInstaller: false
+  differentialPackage: false
+  artifactName: ${name}-${version}-${os}-${arch}-setup.${ext}
+
+mac:
+  icon: build/icon.png
+  category: public.app-category.music
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+    - target: zip
+      arch: [arm64, x64]
+  # Applies when a Developer ID certificate is available (CSC_LINK). Without one the release
+  # workflow overrides identity to "-" (ad-hoc) and turns the hardened runtime off, because
+  # ad-hoc signatures have no team id and would fail the runtime's library validation.
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  darkModeSupport: true
+  # Notarisation is left on "auto": it runs only when APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD +
+  # APPLE_TEAM_ID (or the APPLE_API_KEY trio) are in the environment.
+
+dmg:
+  # The app inside is signed; a signed disk image adds nothing without notarisation of the image itself.
+  sign: false
+  writeUpdateInfo: false
+
+linux:
+  icon: build/icon-square.png
+  executableName: selector
+  category: Audio
+  synopsis: Next-gen Record Party
+  description: Automatic DJ that mixes a prepared record library, with a live performance surface.
+  # deb refuses to build without a maintainer. This is a neutral address, not a mailbox.
+  maintainer: XJ Music <xjmusic@users.noreply.github.com>
+  vendor: XJ Music
+  syncDesktopName: true
+  desktop:
+    entry:
+      Name: Selector
+      GenericName: DJ Software
+      # The freedesktop menu spec requires the main category AudioVideo next to Audio.
+      Categories: AudioVideo;Audio;Player;
+      Keywords: dj;mix;music;records;
+      StartupNotify: "true"
+  target:
+    - target: AppImage
+      arch: [x64]
+    - target: deb
+      arch: [x64]
+
+deb:
+  priority: optional
