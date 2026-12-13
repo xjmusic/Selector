@@ -1,0 +1,53 @@
+import { describe, expect, it } from 'vitest'
+import { PROVIDER_GUIDES, errorHint, renderStep } from './instructions'
+
+describe('provider setup guides', () => {
+  it('tells YouTube users to publish the app, because a project in Testing loses its grant every 7 days', () => {
+    const steps = PROVIDER_GUIDES.youtube.steps.join('\n')
+    expect(steps).toContain('"Publish app"')
+    expect(steps).toContain('"In production"')
+    expect(steps).toContain('"Audience"')
+    expect(steps).toMatch(/every 7 days/)
+    // Publishing comes before the credentials are created and used.
+    const publish = PROVIDER_GUIDES.youtube.steps.findIndex((step) => step.includes('"Publish app"'))
+    const connect = PROVIDER_GUIDES.youtube.steps.findIndex((step) => step.startsWith('Press Connect'))
+    expect(publish).toBeGreaterThanOrEqual(0)
+    expect(publish).toBeLessThan(connect)
+  })
+
+  it('opens the Spotify guide with the Premium requirement and no longer asks the owner to add themselves', () => {
+    const steps = PROVIDER_GUIDES.spotify.steps
+    expect(steps[0]).toContain('Premium')
+    const users = steps.find((step) => step.includes('"User Management"'))
+    expect(users).toContain('different Spotify account')
+    expect(users).toContain('up to five')
+    expect(users).toContain('Personal tier')
+  })
+
+  it('puts the redirect URI into the step that asks for it', () => {
+    for (const guide of [PROVIDER_GUIDES.spotify, PROVIDER_GUIDES.youtube]) {
+      const step = guide.steps.find((s) => s.includes('{redirect}'))
+      expect(step).toBeDefined()
+      expect(renderStep(step ?? '', 'http://127.0.0.1:1234/cb')).toContain('http://127.0.0.1:1234/cb')
+    }
+  })
+})
+
+describe('errorHint', () => {
+  it('points an expired YouTube sign-in at the Testing status', () => {
+    const hint = errorHint('youtube', 'YouTube sign-in has expired or was revoked. Connect YouTube again.')
+    expect(hint).toContain('"Testing"')
+    expect(hint).toContain('"Publish app"')
+  })
+
+  it('adds nothing to a Spotify refusal, whose message from the main process already names the causes', () => {
+    expect(errorHint('spotify', 'Spotify refused the request (Forbidden). The account that owns your Spotify developer app needs an active Premium subscription.')).toBeUndefined()
+  })
+
+  it('says nothing when there is no error or nothing to add', () => {
+    expect(errorHint('youtube', undefined)).toBeUndefined()
+    expect(errorHint('youtube', 'The network is unreachable.')).toBeUndefined()
+    expect(errorHint('spotify', 'Spotify sign-in has expired or was revoked. Connect Spotify again.')).toBeUndefined()
+    expect(errorHint('beatport', 'expired')).toBeUndefined()
+  })
+})

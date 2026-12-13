@@ -1,0 +1,81 @@
+import type { ConnectionProvider } from '@shared/types'
+
+export interface ProviderGuide {
+  /** One line under the card title: what connecting this account is for. */
+  purpose: string
+  /** Where the developer app is created. */
+  consoleUrl?: string
+  consoleLabel?: string
+  /** `{redirect}` is replaced with the redirect URI reported by the main process. */
+  steps: string[]
+}
+
+/**
+ * XJ Selector ships without OAuth clients of its own, so each user registers a
+ * personal developer app; these are the exact steps on each service.
+ */
+export const PROVIDER_GUIDES: Record<ConnectionProvider, ProviderGuide> = {
+  spotify: {
+    purpose: 'Read your Spotify playlists so their tracks become wanted records.',
+    consoleUrl: 'https://developer.spotify.com/dashboard',
+    consoleLabel: 'Open the Spotify developer dashboard',
+    steps: [
+      // Spotify refuses Web API calls from an app whose owner has no Premium subscription, and the
+      // refusal does not say so; it has to be the first thing the human reads.
+      'The Spotify account that owns the developer app needs an active Spotify Premium subscription: without it Spotify refuses the app\'s Web API requests.',
+      'Sign in to the Spotify developer dashboard with that account and choose "Create app".',
+      'Give it any name and description (for example "XJ Selector").',
+      'Under "Redirect URIs" add exactly: {redirect}',
+      'Under "Which API/SDKs are you planning to use?" tick "Web API", accept the terms and save.',
+      'Open the app\'s Settings, copy the "Client ID" and paste it into the Client ID field above. No client secret is needed.',
+      'The app\'s owner is always allowed to sign in. Only if you will sign in to XJ Selector with a different Spotify account than the one that owns the app, add that account under "User Management" (up to five other accounts on the Personal tier, formerly called development mode).',
+      'Press Connect and approve access in the window that opens.',
+    ],
+  },
+  youtube: {
+    purpose: 'Read your YouTube playlists so their videos become wanted records.',
+    consoleUrl: 'https://console.cloud.google.com/apis/credentials',
+    consoleLabel: 'Open the Google Cloud console',
+    steps: [
+      'In the Google Cloud console create a project (or pick an existing one).',
+      'In "APIs & Services → Library" find "YouTube Data API v3" and enable it.',
+      'In "APIs & Services → OAuth consent screen" (Google Auth Platform) configure the app as External.',
+      // Google expires the refresh token of an External project in Testing status after 7 days
+      // for any scope beyond name/email/profile, and this app asks for youtube.readonly.
+      'Open the consent screen\'s "Audience" page and choose "Publish app" so the publishing status reads "In production". No Google verification is needed for personal use. If you leave the project in "Testing" instead, you must add your own Google account under "Test users" and Google will end the sign-in every 7 days, so you would have to press Connect again each week.',
+      'In "APIs & Services → Credentials" choose "Create credentials → OAuth client ID" with application type "Desktop app".',
+      'Desktop clients accept loopback redirects automatically. If you created a "Web application" client instead, add this authorised redirect URI: {redirect}',
+      'Copy the Client ID and the Client secret and paste both into the fields above.',
+      'Press Connect and approve access in the window that opens. Google shows an "unverified app" notice for personal projects, published or not; continue via "Advanced".',
+    ],
+  },
+  beatport: {
+    purpose: 'Buy and download the records you want. You confirm every purchase yourself.',
+    steps: [
+      // The window opens on the store's front page on purpose (main: BEATPORT_SIGN_IN_START): Beatport has no
+      // stable address for its sign-in form, so the human has to be told where the button is.
+      'Press Connect: the Beatport store opens in its own window. Click "Login" at the top right of that window and sign in to your Beatport account. No developer app is needed.',
+      'In the library, choose "Find on Beatport" on a wanted record: XJ Selector opens Beatport on a search for it.',
+      'Pick the right version and complete the purchase and download in that window.',
+      'XJ Selector captures the downloaded file, copies it into your library and attaches it to the record.',
+    ],
+  },
+}
+
+export function renderStep(step: string, redirectUri: string | undefined): string {
+  return step.replace('{redirect}', redirectUri ?? '(shown above once available)')
+}
+
+/**
+ * Extra advice under a connection error, for failures whose usual cause is a setting on the
+ * provider's side that the error text from the main process cannot know about.
+ */
+export function errorHint(provider: ConnectionProvider, error: string | undefined): string | undefined {
+  if (!error) return undefined
+  // A Google project left in "Testing" loses its grant every 7 days; the main process can only
+  // report that the sign-in expired, which reads like a one-off unless the cause is named.
+  if (provider === 'youtube' && /expired|revoked/i.test(error)) {
+    return 'If this happens about once a week, your Google Cloud project is still in "Testing": open the OAuth consent screen\'s "Audience" page and choose "Publish app", then connect again.'
+  }
+  return undefined
+}

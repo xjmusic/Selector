@@ -1,0 +1,200 @@
+import { join, resolve } from 'node:path'
+import { app, dialog, safeStorage, shell, type BrowserWindow } from 'electron'
+import type { MainContext } from './context'
+import type { ProviderWindows } from './providers'
+import { broadcast, handle, registerHandlers, trustWindow } from './ipc'
+import { installMediaProtocol, registerMediaScheme } from './media'
+import { PRODUCT_NAME, installAppMenu } from './menu'
+import { SmokeRun } from './smoke'
+import { LibraryStore } from './store/LibraryStore'
+import { SecretStore } from './store/SecretStore'
+import { SettingsStore } from './store/SettingsStore'
+import { createMainWindow, hardenSessions } from './window'
+
+const isSmoke = process.env.SELECTOR_SMOKE === '1'
+// Only meaningful together with SELECTOR_SMOKE: the smoke run then never opens an audio output (see AppInfo.smokeNoAudio).
+const isSmokeNoAudio = isSmoke && process.env.SELECTOR_SMOKE_NO_AUDIO === '1'
+const userDataOverride = process.env.SELECTOR_USER_DATA
+
+// The product name decides the userData folder (%APPDATA%/XJ Selector, ~/Library/Application
+// Support/XJ Selector, ~/.config/XJ Selector). Electron already takes it from productName in
+// package.json, in development and when packaged alike; setting it here as well means a
+// change to the packaging metadata can never move people's settings to a second folder.
+app.setName(PRODUCT_NAME)
+
+// Everything below (single-instance lock, settings, secrets) is keyed on
+// userData, so the override has to be in place before anything else runs.
+if (userDataOverride) app.setPath('userData', resolve(userDataOverride))
+
+// scripts/smoke.mjs gives up after SELECTOR_SMOKE_TIMEOUT_MS (default 120 s);
+// report a little earlier so the failure carries our collected errors.
+const smokeBudgetMs = Math.max(10_000, Number(process.env.SELECTOR_SMOKE_TIMEOUT_MS ?? 120_000) - 15_000)
+const smoke = isSmoke ? new SmokeRun(Number.isFinite(smokeBudgetMs) ? smokeBudgetMs : 105_000) : null
+
+registerMediaScheme()
+
+let mainWindow: BrowserWindow | null = null
+/** Set once `start` has registered the handlers and providers; a window opened earlier would find none of them. */
+let started = false
+let providerWindows: ProviderWindows | null = null
+
+function openMainWindow(): BrowserWindow {
+  const win = createMainWindow({ show: !isSmoke })
+  mainWindow = win
+  trustWindow(win)
+  smoke?.watch(win)
+  win.on('close', (event) => {
+    // Closing the window (or quitting, which closes it) tears down the audio engine and with it a playing session,
+    // its log and its plan. Sound coming out of the window is the sign that something would be cut off.
+    if (isSmoke || !win.webContents.isCurrentlyAudible()) return
+    const choice = dialog.showMessageBoxSync(win, {
+      type: 'warning',
+      title: PRODUCT_NAME,
+      message: 'Music is playing',
+      detail: 'Closing XJ Selector stops the music and ends the session.',
+      buttons: ['Stop and Close', 'Keep Playing'],
+      defaultId: 1,
+      cancelId: 1,
+    })
+    if (choice !== 0) event.preventDefault()
+  })
+  win.once('closed', () => {
+    if (mainWindow === win) mainWindow = null
+    // The provider windows are top-level windows of their own. Left open they keep the process, and its
+    // single-instance lock, alive with no library window, so a relaunch would appear to do nothing.
+    providerWindows?.closeWindows()
+  })
+  return win
+}
+
+/** The app's window, brought to the front; opened again if it was closed while the process lived on. */
+function showMainWindow(): void {
+  if (!started) return
+  const win = mainWindow ?? openMainWindow()
+  if (win.isMinimized()) win.restore()
+  win.focus()
+}
+
+/** How long quitting waits for writes in progress. A write that takes longer is stuck, and must not hold the app open. */
+const QUIT_FLUSH_TIMEOUT_MS = 3000
+
+/**
+ * Opens the library where the settings say it is. If that folder cannot be
+ * used (typically an unplugged external drive) the user may fall back to the
+ * default location for this run; the setting is kept, so the chosen library
+ * comes back when the drive does.
+ */
+async function openLibrary(settings: SettingsStore, defaultDir: string): Promise<LibraryStore> {
+  const dir = settings.getLibraryDir()
+  try {
+    return await LibraryStore.open(dir)
+  } catch (error) {
+    if (isSmoke || resolve(dir) === resolve(defaultDir)) throw error
+    const choice = dialog.showMessageBoxSync({
+      type: 'warning',
+      title: 'XJ Selector',
+      message: 'The music library could not be opened',
+      detail: `${dir}\n\n${error instanceof Error ? error.message : String(error)}\n\nOpen the default library at ${defaultDir} instead?`,
+      buttons: ['Use Default Library', 'Quit'],
+      defaultId: 0,
+      cancelId: 1,
+    })
+    if (choice !== 0) throw error
+    return LibraryStore.open(defaultDir)
+  }
+}
+
+function reportRecovery(library: LibraryStore): void {
+  if (library.recovery === 'none' || isSmoke) return
+  const detail =
+    library.recovery === 'backup'
+      ? 'library.json was missing or damaged. The previous saved version (library.json.bak) was restored; your most recent change may be missing.'
+      : 'Neither library.json nor its backup could be read. They were renamed to *.corrupt-… and an empty library was started. Audio files in the records folder were not touched.'
+  void dialog.showMessageBox({ type: 'warning', title: 'XJ Selector', message: 'The library index was recovered', detail })
+}
+
+async function start(): Promise<void> {
+  await app.whenReady()
+  hardenSessions()
+
+  const userDataDir = app.getPath('userData')
+  // Under the override everything, library included, stays inside that folder so tests never touch real music.
+  const defaultLibraryDir = userDataOverride ? join(userDataDir, 'library') : join(app.getPath('music'), PRODUCT_NAME)
+
+  const settings = new SettingsStore(userDataDir, defaultLibraryDir)
+  await settings.load()
+  const library = await openLibrary(settings, defaultLibraryDir)
+  const secrets = new SecretStore(userDataDir, safeStorage)
+
+  const ctx: MainContext = {
+    library,
+    settings,
+    secrets,
+    broadcast,
+    handle,
+    getMainWindow: () => mainWindow,
+    userDataDir,
+  }
+
+  installMediaProtocol(library)
+  registerHandlers(ctx, { smoke: isSmoke, smokeNoAudio: isSmokeNoAudio })
+  const providers = await import('./providers')
+  providerWindows = providers.registerProviders(ctx)
+
+  // A change made just before quitting (confirming a preparation, renaming a record, a token refresh) is still in
+  // a store's write queue when the last window closes. Quitting waits for those, once per attempt to quit; the
+  // smoke run and a failed start leave through app.exit, which does not come through here.
+  let flushed = false
+  app.on('before-quit', (event) => {
+    if (flushed) {
+      // The quit this handler resumed. Reset, because a window may still refuse to close and the app live on.
+      flushed = false
+      return
+    }
+    event.preventDefault()
+    const writes = Promise.allSettled([library.flush(), settings.flush(), secrets.flush(), providerWindows?.settled()])
+    const timeout = new Promise<void>((done) => setTimeout(done, QUIT_FLUSH_TIMEOUT_MS))
+    void Promise.race([writes, timeout]).then(() => {
+      flushed = true
+      app.quit()
+    })
+  })
+
+  installAppMenu({ revealLibrary: () => void shell.openPath(library.libraryDir) })
+  started = true
+  openMainWindow()
+  reportRecovery(library)
+  if (library.swept.orphanFolders > 0 || library.swept.tempFiles > 0) {
+    console.warn(
+      `[main] removed leftovers of an interrupted run from the library: ${library.swept.orphanFolders} record folder(s) of unfinished imports, ${library.swept.tempFiles} temporary file(s)`,
+    )
+  }
+
+  // macOS keeps the app alive without windows. The provider windows do not count: what the dock icon brings back
+  // is the library window, whatever else happens to be open.
+  app.on('activate', () => showMainWindow())
+}
+
+if (!app.requestSingleInstanceLock()) {
+  // Two processes writing one library.json would corrupt it; hand over to the running instance.
+  if (smoke) smoke.abort('another instance holds the single-instance lock for this userData folder')
+  else app.quit()
+} else {
+  // Also when the window is gone but the process is not (macOS, or the moment between the two on other systems).
+  app.on('second-instance', () => showMainWindow())
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit()
+  })
+
+  start().catch((error: unknown) => {
+    const message = error instanceof Error ? (error.stack ?? error.message) : String(error)
+    if (smoke) {
+      smoke.abort(`startup failed: ${message}`)
+      return
+    }
+    console.error('[main] startup failed', error)
+    dialog.showErrorBox('XJ Selector could not start', message)
+    app.exit(1)
+  })
+}

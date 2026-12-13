@@ -1,0 +1,76 @@
+/* Beatport downloads that were kept in <library>/downloads because they could not be attached automatically. */
+.kept-downloads {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--border);
+}
+
+.kept-download {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-6);
+  background: var(--warn-dim);
+}
+
+.kept-download + .kept-download {
+  border-top: 1px solid var(--border);
+}
+
+.kept-download-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.kept-download-title {
+  font-weight: 550;
+}
+
+.kept-download-title .pill {
+  margin-right: var(--space-3);
+  vertical-align: 1px;
+}
+
+.kept-download-path {
+  font-size: var(--text-s);
+  color: var(--text-2);
+}
+
+.kept-download .btn {
+  flex: none;
+}
+
+@media (max-width: 1280px) {
+  .kept-download {
+    padding-left: var(--space-5);
+    padding-right: var(--space-5);
+  }
+}
+
+/* Progress of the "Add demo records" job, and its button in the empty-library guide. */
+.demo-job {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-6);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.demo-job-text {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.guide-demo {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin-top: var(--space-3);
+}
+
+.guide-demo .btn {
+  flex: none;
+}

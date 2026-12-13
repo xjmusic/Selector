@@ -1,0 +1,27 @@
+/** Messages between dspClient.ts and dsp.worker.ts. */
+import type { AnalysisStage, AnalyzeResult } from '@dsp/analyze'
+import type { SynthOptions, SynthTrack } from '@dsp/synth'
+import type { BeatGrid, RecordAnalysis, RecordId } from '@shared/types'
+
+export type DspJob =
+  | { op: 'analyze'; recordId: RecordId; channels: Float32Array[]; sampleRate: number; grid?: BeatGrid }
+  | { op: 'refresh'; analysis: RecordAnalysis; channels: Float32Array[]; sampleRate: number; grid: BeatGrid }
+  | { op: 'stretch'; channels: Float32Array[]; sampleRate: number; ratio: number }
+  | { op: 'synth'; options: SynthOptions; wav: boolean }
+
+/** A synthesized track, optionally with its WAV encoding (16-bit PCM). */
+export type SynthResult = SynthTrack & { wav?: ArrayBuffer }
+
+export interface DspResults {
+  analyze: AnalyzeResult
+  refresh: RecordAnalysis
+  stretch: Float32Array[]
+  synth: SynthResult
+}
+
+export type DspRequest = { id: number; job: DspJob }
+
+export type DspResponse =
+  | { id: number; type: 'progress'; fraction: number; stage?: AnalysisStage }
+  | { id: number; type: 'result'; result: DspResults[keyof DspResults] }
+  | { id: number; type: 'error'; message: string }

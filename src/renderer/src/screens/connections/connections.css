@@ -1,0 +1,27 @@
+/* Shown when OAuth tokens cannot be encrypted at rest (AppInfo.secretsEncrypted === false). */
+.secrets-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-5);
+  background: var(--warn-dim);
+  border: 1px solid var(--warn);
+  border-radius: var(--radius-m);
+  color: var(--text-1);
+}
+
+.secrets-warning > svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--warn);
+}
+
+.secrets-warning strong {
+  font-weight: 650;
+}
+
+.secrets-warning p {
+  margin: var(--space-2) 0 0;
+  max-width: 88ch;
+  color: var(--text-2);
+}

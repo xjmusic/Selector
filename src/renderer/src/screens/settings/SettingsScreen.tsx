@@ -1,0 +1,259 @@
+import { useEffect, useId, useState } from 'react'
+import { DEFAULT_SETTINGS, type Settings } from '@shared/types'
+import { countStatuses, useLibrary } from '@renderer/state/library'
+import { attempt, toast } from '@renderer/state/toasts'
+import { Icon } from '@renderer/components/Icon'
+import xjSymbol from '@renderer/assets/xj-symbol.png'
+import { SETTING_LIMITS, excludedCount, gainToDb, normalizeSetting, parseSettingInput, pickNumeric, type NumericSetting } from './settingsFields'
+
+function useSaveSettings(): (patch: Partial<Settings>) => Promise<void> {
+  const setSettings = useLibrary((s) => s.setSettings)
+  return async (patch) => {
+    const saved = await attempt('Could not save the setting', () => window.selector.settings.set(patch))
+    if (saved) setSettings(saved)
+  }
+}
+
+interface NumberFieldProps {
+  setting: NumericSetting
+  label: string
+  unit: string
+  hint: string
+  value: number
+  onCommit(value: number): void
+}
+
+/** Text box that commits on blur or Enter, so half-typed numbers are never sent to the engine. */
+function NumberField({ setting, label, unit, hint, value, onCommit }: NumberFieldProps) {
+  const id = useId()
+  const [text, setText] = useState(String(value))
+  useEffect(() => setText(String(value)), [value])
+  const { min, max } = SETTING_LIMITS[setting]
+
+  const commit = (): void => {
+    const parsed = parseSettingInput(setting, text)
+    if (parsed === null) {
+      setText(String(value))
+      return
+    }
+    setText(String(parsed))
+    if (parsed !== value) onCommit(parsed)
+  }
+
+  return (
+    <div className="field setting">
+      <label className="field-label" htmlFor={id}>
+        {label}
+      </label>
+      <div className="row">
+        <input
+          id={id}
+          className="input num setting-number"
+          inputMode="decimal"
+          value={text}
+          aria-describedby={`${id}-hint`}
+          onChange={(event) => setText(event.target.value)}
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') commit()
+            if (event.key === 'Escape') setText(String(value))
+          }}
+        />
+        <span className="muted">{unit}</span>
+        <span className="faint num">
+          {min}–{max}
+        </span>
+      </div>
+      <span className="field-hint" id={`${id}-hint`}>
+        {hint}
+      </span>
+    </div>
+  )
+}
+
+interface SliderFieldProps {
+  setting: NumericSetting
+  label: string
+  hint: string
+  value: number
+  display: string
+  onCommit(value: number): void
+}
+
+function SliderField({ setting, label, hint, value, display, onCommit }: SliderFieldProps) {
+  const id = useId()
+  // Dragging updates locally; the setting is saved on release so a drag is one IPC call, not hundreds.
+  const [draft, setDraft] = useState<number | null>(null)
+  const { min, max, step } = SETTING_LIMITS[setting]
+  const shown = draft ?? value
+
+  const commit = (): void => {
+    if (draft === null) return
+    const next = normalizeSetting(setting, draft)
+    setDraft(null)
+    if (next !== null && next !== value) onCommit(next)
+  }
+
+  return (
+    <div className="field setting">
+      <label className="field-label" htmlFor={id}>
+        {label}
+      </label>
+      <div className="row">
+        <input
+          id={id}
+          className="range"
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={shown}
+          aria-describedby={`${id}-hint`}
+          aria-valuetext={display}
+          onChange={(event) => setDraft(Number(event.target.value))}
+          onPointerUp={commit}
+          onKeyUp={commit}
+          onBlur={commit}
+        />
+        <span className="num setting-readout">{draft === null ? display : `${Math.round(shown * 100)}%`}</span>
+      </div>
+      <span className="field-hint" id={`${id}-hint`}>
+        {hint}
+      </span>
+    </div>
+  )
+}
+
+export function SettingsScreen() {
+  const settings = useLibrary((s) => s.settings)
+  const libraryDir = useLibrary((s) => s.library.libraryDir)
+  const records = useLibrary((s) => s.library.records)
+  const appInfo = useLibrary((s) => s.appInfo)
+  const setLibrary = useLibrary((s) => s.setLibrary)
+  const save = useSaveSettings()
+  const [moving, setMoving] = useState(false)
+
+  const prepared = countStatuses(records).prepared
+  const excluded = excludedCount(settings.recentExclusionRatio, prepared)
+  const atDefaults = (Object.keys(SETTING_LIMITS) as NumericSetting[]).every((key) => settings[key] === DEFAULT_SETTINGS[key])
+
+  const chooseDir = async (): Promise<void> => {
+    setMoving(true)
+    try {
+      const snapshot = await attempt('Could not move the library', () => window.selector.library.chooseDir())
+      if (snapshot) {
+        setLibrary(snapshot)
+        toast.success('Library folder changed')
+      }
+    } finally {
+      setMoving(false)
+    }
+  }
+
+  return (
+    <div className="screen">
+      <header className="screen-header">
+        <div className="grow">
+          <h1>Settings</h1>
+          <p className="muted">Changes are saved immediately.</p>
+        </div>
+        <button type="button" className="btn" disabled={atDefaults} onClick={() => void save(pickNumeric(DEFAULT_SETTINGS))}>
+          Restore defaults
+        </button>
+      </header>
+
+      <div className="screen-scroll">
+        <div className="settings-grid">
+          <section className="panel" aria-label="Playback">
+            <div className="panel-header">
+              <span className="panel-title">Playback</span>
+            </div>
+            <div className="panel-body col gap-5">
+              <NumberField
+                setting="targetBpm"
+                label="Target BPM"
+                unit="BPM"
+                hint="Every record is time-stretched to this tempo without changing its pitch. Takes effect the next time playback starts."
+                value={settings.targetBpm}
+                onCommit={(targetBpm) => void save({ targetBpm })}
+              />
+              <NumberField
+                setting="lockLeadBeats"
+                label="Lock-in lead"
+                unit="beats"
+                hint={`The next record and its transition can be changed until this many beats before it starts (${(settings.lockLeadBeats / 4).toFixed(settings.lockLeadBeats % 4 ? 2 : 0)} bars of 4/4).`}
+                value={settings.lockLeadBeats}
+                onCommit={(lockLeadBeats) => void save({ lockLeadBeats })}
+              />
+              <SliderField
+                setting="masterGain"
+                label="Master gain"
+                hint="Output level after the mix."
+                value={settings.masterGain}
+                display={`${Math.round(settings.masterGain * 100)}% · ${gainToDb(settings.masterGain)}`}
+                onCommit={(masterGain) => void save({ masterGain })}
+              />
+            </div>
+          </section>
+
+          <section className="panel" aria-label="Selection">
+            <div className="panel-header">
+              <span className="panel-title">Selection</span>
+            </div>
+            <div className="panel-body col gap-5">
+              <SliderField
+                setting="recentExclusionRatio"
+                label="Exclude recently played"
+                hint={
+                  prepared > 1
+                    ? `The most recently played share of the playlist is never chosen next. If all ${prepared} of your prepared records were in one playlist, ${excluded} would be held back.`
+                    : 'The most recently played share of the playlist is never chosen next. The default is 50%.'
+                }
+                value={settings.recentExclusionRatio}
+                display={`${Math.round(settings.recentExclusionRatio * 100)}%`}
+                onCommit={(recentExclusionRatio) => void save({ recentExclusionRatio })}
+              />
+            </div>
+          </section>
+
+          <section className="panel" aria-label="Library">
+            <div className="panel-header">
+              <span className="panel-title">Library</span>
+            </div>
+            <div className="panel-body col gap-4">
+              <div className="field">
+                <span className="field-label">Library folder</span>
+                <code className="selectable library-dir">{libraryDir || 'Unknown'}</code>
+                <span className="field-hint">Records, audio files, preparation and cached analysis all live here.</span>
+              </div>
+              <div className="row">
+                <button type="button" className="btn" onClick={() => void chooseDir()} disabled={moving}>
+                  {moving ? <span className="spinner" /> : <Icon name="folder" />} Choose folder…
+                </button>
+                <button type="button" className="btn btn-ghost" onClick={() => void attempt('Could not open the folder', () => window.selector.library.reveal())}>
+                  <Icon name="external" /> Reveal in file manager
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section className="panel" aria-label="About">
+            <div className="panel-header">
+              <span className="panel-title">About</span>
+            </div>
+            <div className="panel-body about">
+              <img className="about-mark" src={xjSymbol} alt="" width={56} height={56} draggable={false} />
+              <div className="col gap-2">
+                <p className="about-name">
+                  XJ Selector <span className="num selectable">{appInfo ? `v${appInfo.version}` : 'version unknown'}</span>
+                </p>
+                <p className="muted">Next-gen Record Party{appInfo ? ` · ${appInfo.platform}` : ''}</p>
+                <p className="muted">XJ Selector — an XJ music product. © 2026 Outright Mental Inc.</p>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  )
+}

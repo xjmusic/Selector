@@ -1,0 +1,188 @@
+# Checks every pull request and every push to main: types, unit tests, build, a packaging
+# dry run on the three operating systems, and the headless self-checks of the built app.
+# Release binaries are built by distro.yml.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request makes the older run pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22"
+
+jobs:
+  verify:
+    name: Typecheck, test, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      # No version input: the action reads the "packageManager" pin in package.json.
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      # Installing downloads no Electron binary: the electron package has no install script and
+      # fetches its binary the first time something runs it, which nothing in this job does.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+
+  package:
+    name: Packaging dry run (${{ matrix.name }})
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Unpacked app only (--dir), one architecture: proves the configuration, the icons
+          # and the file set on each OS without spending minutes on installers.
+          - name: windows
+            os: windows-latest
+            args: --win --x64
+            config: electron-builder.yml
+            asar: release/win-unpacked/resources/app.asar
+          - name: macos
+            os: macos-latest
+            args: --mac --arm64
+            # No certificate in CI: the ad-hoc overlay, the same one unsigned releases use
+            # (see CSC_FOR_PULL_REQUEST on the packaging step).
+            config: build/mac-adhoc.yml
+            asar: release/mac-arm64/XJ Selector.app/Contents/Resources/app.asar
+          - name: linux
+            os: ubuntu-latest
+            args: --linux --x64
+            config: electron-builder.yml
+            asar: release/linux-unpacked/resources/app.asar
+    steps:
+      - uses: actions/checkout@v7
+
+      # No version input: the action reads the "packageManager" pin in package.json.
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Point electron-builder at a cacheable download folder
+        shell: bash
+        run: echo "ELECTRON_BUILDER_CACHE=${RUNNER_TEMP}/electron-builder-cache" >> "$GITHUB_ENV"
+
+      # Two separate stores. electron-builder keeps its helper tools (NSIS, 7zip, AppImage, fpm)
+      # under ELECTRON_BUILDER_CACHE. The Electron zips it packages (about 150 MB per target
+      # architecture) are fetched by @electron/get, which only knows its own per-user folder
+      # and reads no environment variable for it, so that folder is cached where each OS has it.
+      - name: Cache Electron and electron-builder downloads
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ runner.temp }}/electron-builder-cache
+            ~/.cache/electron
+            ~/Library/Caches/electron
+            ~/AppData/Local/electron/Cache
+          key: electron-builder-dir-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'electron-builder.yml') }}
+          restore-keys: |
+            electron-builder-dir-v2-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the app
+        run: pnpm build
+
+      - name: Package the unpacked app
+        shell: bash
+        env:
+          ARGS: ${{ matrix.args }}
+          CONFIG: ${{ matrix.config }}
+          # electron-builder skips code signing altogether on pull_request runs (it sees
+          # GITHUB_BASE_REF) so that certificates do not leak to forks. This job has no
+          # certificate or secret; the only signing here is the macOS ad-hoc signature, and it
+          # has to be exercised before a release tag does it for the first time.
+          CSC_FOR_PULL_REQUEST: "true"
+        run: |
+          # $ARGS is two words on purpose.
+          pnpm exec electron-builder $ARGS --dir --publish never --config "$CONFIG"
+
+      # The same verification distro.yml makes on both release architectures.
+      - name: Check the signature of the macOS app
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          app="release/mac-arm64/XJ Selector.app"
+          # An Apple-silicon Mac will not start an app whose signature does not verify.
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign --display --verbose=2 "$app" 2>&1 | grep -E '^(Identifier|Format|Signature|TeamIdentifier|CodeDirectory)' || true
+
+      - name: Check that only the built app is inside the package, with the font licence beside it
+        shell: bash
+        env:
+          ASAR: ${{ matrix.asar }}
+        run: node scripts/check-asar.mjs "$ASAR"
+
+  smoke:
+    name: Self-checks of the built app
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Informational for now: this job has not yet been observed on a hosted runner (see
+    # "Releasing" in README.md). Make it required once it has been green a few times.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+
+      # No version input: the action reads the "packageManager" pin in package.json.
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      # The electron package downloads its binary on first use (here: when scripts/smoke.mjs
+      # launches the app), through this folder.
+      - name: Cache the Electron binary
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/electron
+          key: electron-binary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The self-checks play a live session on a real AudioContext, and a hosted runner has no
+      # sound card: give Chromium a PulseAudio null sink so the audio clock runs in real time.
+      # SELECTOR_SMOKE_NO_AUDIO=1 would make the run independent of any device, but it puts the
+      # engine on its simulated clock, where the meters and the worklet effects are not checked;
+      # the null sink keeps those checks, so the flag is deliberately not set here.
+      - name: Start a virtual display server and a dummy audio output
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb pulseaudio
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=ci
+          pactl set-default-sink ci
+          pactl info
+
+      - name: Run the self-checks
+        run: xvfb-run --auto-servernum pnpm smoke

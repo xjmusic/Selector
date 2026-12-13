@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <!--
+      Hardened-runtime exceptions for a Developer ID build, applied to the app and to its
+      helper processes. These two are what Chromium's V8 needs to run JavaScript and
+      WebAssembly at all (the app's own UI and the Beatport window alike).
+
+      Deliberately absent:
+      - disable-library-validation: there are no native add-ons or third-party frameworks.
+      - device.audio-input / camera: Selector only plays audio; output needs no entitlement.
+      - network.client / network.server: App Sandbox keys, which do not apply outside the
+        Mac App Store; the OAuth loopback listener and provider requests work without them.
+    -->
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+  </dict>
+</plist>

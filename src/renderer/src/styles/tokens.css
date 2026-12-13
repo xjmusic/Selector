@@ -1,0 +1,214 @@
+/*
+ * XJ Selector design tokens
+ * ======================
+ * Dark, high-contrast, dense but calm: built to be read in a dim room. The look is the
+ * XJ music workstation's: neutral greys, white type in Roboto, colour only where it means something.
+ * Everything visual in the renderer is derived from the custom properties below;
+ * never hard-code a colour, size or font in a screen stylesheet or a canvas.
+ * (For canvas drawing read them with getComputedStyle(document.documentElement).)
+ *
+ * SURFACES   --surface-0 (window) < -1 (rail, sidebars) < -2 (panels, cards)
+ *            < -3 (inputs, raised rows) < -4 (hover / pressed).  --border, --border-strong.
+ * TEXT       --text-1 primary, --text-2 secondary, --text-3 hints/disabled, --text-on-accent.
+ * ACCENT     --accent (one accent only: XJ blue, for fills), --accent-hover, --accent-text
+ *            (the accent as text or icon colour), --accent-dim (tinted background),
+ *            --focus-ring (keyboard focus outline).
+ * BANDS      --band-low, --band-mid, --band-high (+ -dim variants for fills).
+ *            Use these EVERYWHERE a frequency band is shown: waveforms, EQ knobs,
+ *            kill switches, transition lanes, energy meters. Low is warm, high is cold; none is blue (that is the accent).
+ * STATUS     --status-wanted, --status-acquired, --status-prepared (+ -dim) for the
+ *            record lifecycle; --ok, --warn, --danger (+ -dim) for feedback.
+ * MARKERS    --marker-drop, --marker-break, --marker-prime (the Prime Drop and, tinted,
+ *            the preprime/postprime breaks); --playhead for the point of playback.
+ * SPACE      --space-1 … --space-8 (2, 4, 8, 12, 16, 24, 32, 48 px).
+ * RADII      --radius-s (controls), --radius-m (panels), --radius-l (modals), --radius-pill.
+ * TYPE       --font-ui, --font-mono (all numbers: BPM, beats, bars, time, dB, keys);
+ *            --text-xs … --text-xl sizes. Add class .num for tabular mono numbers.
+ * MOTION     --ease, --dur-fast, --dur.
+ * LAYERS     --z-sticky, --z-menu, --z-modal, --z-toast.
+ *
+ * Component classes (components.css): .btn (+ .btn-primary, .btn-ghost, .btn-danger,
+ * .btn-sm, .btn-icon), .input, .select, .field (+ .field-label, .field-hint), .range,
+ * .switch, .table (+ .table-wrap), .tabs / .tab, .pill (+ .pill-wanted, -acquired,
+ * -prepared, -ok, -warn, -danger, -accent, -low, -mid, -high, -drop, -break, -prime),
+ * .panel (+ .panel-header, .panel-title, .panel-body), .toast, .modal, .menu, .progress,
+ * .empty, .kbd, .spinner. Layout helpers: .row, .col, .grow, .gap-*, .muted, .num.
+ */
+
+/*
+ * The typefaces of the XJ music workstation, bundled so the app looks the same on every
+ * system and offline (Apache-2.0, see ../assets/fonts/LICENSE-Roboto.txt). `block`: the files
+ * are local, so they arrive within a frame or two, and a swap from a fallback would re-flow
+ * the dense tables. main.tsx loads them before the first render because a canvas draws with
+ * the fallback, and keeps it, when the face is not ready. The styles ask for 600 and 800 in
+ * places; those resolve to Bold.
+ */
+@font-face {
+  font-family: 'Roboto';
+  font-style: normal;
+  font-weight: 300;
+  font-display: block;
+  src: url('../assets/fonts/Roboto-Light.ttf') format('truetype');
+}
+
+@font-face {
+  font-family: 'Roboto';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url('../assets/fonts/Roboto-Regular.ttf') format('truetype');
+}
+
+@font-face {
+  font-family: 'Roboto';
+  font-style: normal;
+  font-weight: 500;
+  font-display: block;
+  src: url('../assets/fonts/Roboto-Medium.ttf') format('truetype');
+}
+
+@font-face {
+  font-family: 'Roboto';
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url('../assets/fonts/Roboto-Bold.ttf') format('truetype');
+}
+
+@font-face {
+  font-family: 'Roboto Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url('../assets/fonts/RobotoMono-Regular.ttf') format('truetype');
+}
+
+@font-face {
+  font-family: 'Roboto Mono';
+  font-style: normal;
+  font-weight: 500;
+  font-display: block;
+  src: url('../assets/fonts/RobotoMono-Medium.ttf') format('truetype');
+}
+
+@font-face {
+  font-family: 'Roboto Mono';
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url('../assets/fonts/RobotoMono-Bold.ttf') format('truetype');
+}
+
+:root {
+  color-scheme: dark;
+
+  /*
+   * Surfaces: the neutral greys of the XJ music workstation (github.com/xjmusic/xjmusic,
+   * default-theme.css) — no colour cast. Its timeline well is #202020, its cards #303030,
+   * separators #3c3c3c, raised controls #474747. Canvases fill with --surface-0 and print
+   * dark-on-colour tags in it, so it has to stay the darkest step.
+   */
+  --surface-0: #202020;
+  --surface-1: #292929;
+  --surface-2: #303030;
+  --surface-3: #3c3c3c;
+  --surface-4: #474747;
+  --border: #404040;
+  --border-strong: #5c5c5c;
+  --scrim: rgba(16, 16, 16, 0.72);
+
+  /* On --surface-2: 13.2, 8.6 and 5.8 to 1. --text-3 stays above 4.5 up to --surface-3. */
+  --text-1: #ffffff;
+  --text-2: #d0d0d0;
+  --text-3: #acacac;
+  --text-on-accent: #06171d;
+
+  /*
+   * XJ blue. As a fill (buttons, sliders, selection) it carries --text-on-accent at 6.6:1;
+   * as text on the greys it would only reach 4.7:1 on a panel and less on an input, so text
+   * and icons in the accent colour use the lighter --accent-text (6.6:1 on --surface-2).
+   */
+  --accent: #2aa7d0;
+  --accent-hover: #4dbbe0;
+  --accent-text: #62c4e4;
+  --accent-dim: rgba(42, 167, 208, 0.16);
+  --focus-ring: #8fd6f0;
+
+  /*
+   * Frequency bands: warm → cold, low → high. High is mint rather than blue so that no band
+   * can be mistaken for the accent.
+   */
+  --band-low: #ff6b5a;
+  --band-mid: #ffc23d;
+  --band-high: #3fe0c0;
+  --band-low-dim: rgba(255, 107, 90, 0.16);
+  --band-mid-dim: rgba(255, 194, 61, 0.16);
+  --band-high-dim: rgba(63, 224, 192, 0.16);
+
+  /*
+   * Record lifecycle, feedback and markers. Each is at least 4.5:1 as text on --surface-2,
+   * also when it sits on its own -dim tint there (the pills).
+   */
+  --status-wanted: #b8b8b8;
+  --status-acquired: #f5ad4a;
+  --status-prepared: #4fdc7c;
+  --status-wanted-dim: rgba(184, 184, 184, 0.14);
+  --status-acquired-dim: rgba(245, 173, 74, 0.14);
+  --status-prepared-dim: rgba(79, 220, 124, 0.14);
+
+  --ok: #4fdc7c;
+  --warn: #f5ad4a;
+  --danger: #ff8a8a;
+  --ok-dim: rgba(79, 220, 124, 0.14);
+  --warn-dim: rgba(245, 173, 74, 0.14);
+  --danger-dim: rgba(255, 138, 138, 0.14);
+
+  /* Structure markers (README 8c, 8d). */
+  --marker-drop: #ff85bf;
+  --marker-break: #b5abff;
+  --marker-prime: #ffe14a;
+  --marker-drop-dim: rgba(255, 133, 191, 0.14);
+  --marker-break-dim: rgba(181, 171, 255, 0.14);
+  --marker-prime-dim: rgba(255, 225, 74, 0.14);
+  --playhead: #ffffff;
+
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --space-5: 16px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 48px;
+
+  --radius-s: 4px;
+  --radius-m: 8px;
+  --radius-l: 12px;
+  --radius-pill: 999px;
+
+  /* Roboto and Roboto Mono are bundled (see @font-face above); the rest only covers a failed load. */
+  --font-ui: 'Roboto', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', sans-serif;
+  --font-mono: 'Roboto Mono', 'Cascadia Mono', 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
+
+  --text-xs: 11px;
+  --text-s: 12px;
+  --text-m: 13px;
+  --text-l: 16px;
+  --text-xl: 22px;
+
+  --control-h: 30px;
+  --control-h-sm: 24px;
+  --rail-w: 76px;
+  --sidebar-w: 268px;
+
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --dur-fast: 90ms;
+  --dur: 180ms;
+
+  --shadow-pop: 0 12px 40px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--border-strong);
+
+  --z-sticky: 10;
+  --z-menu: 100;
+  --z-modal: 200;
+  --z-toast: 300;
+}

@@ -1,0 +1,596 @@
+/**
+ * Selector — shared domain model.
+ *
+ * This file is the single source of truth for data shapes shared by the main
+ * process, the preload bridge, the renderer, the pure `core` logic and `dsp`.
+ * It must stay free of runtime dependencies (types + tiny constants only).
+ *
+ * Conventions
+ * - A record's audio is described by a constant-tempo beat grid (README 8a).
+ *   "Record beat" = integer index into that grid; beat 0 is the first grid beat.
+ *   seconds(beat) = grid.firstBeatSec + beat * 60 / grid.bpm
+ * - During playback every record is time-stretched to the session's target BPM
+ *   (README 9a), so one record beat == one "master beat" on the session timeline.
+ *   Master beat 0 is the instant playback of the session starts.
+ */
+
+// ---------------------------------------------------------------------------
+// Identity
+// ---------------------------------------------------------------------------
+
+export type RecordId = string
+export type PlaylistId = string
+export type MarkerId = string
+
+/** Streaming services whose playlists can be synced (README 4, 6). */
+export type SyncProvider = 'spotify' | 'youtube'
+/** Where a playlist lives. `local` playlists are created inside Selector. */
+export type PlaylistProvider = SyncProvider | 'local'
+/** Every external account the app can connect (README 4, 5). */
+export type ConnectionProvider = SyncProvider | 'beatport'
+
+// ---------------------------------------------------------------------------
+// Records (README 7, 8)
+// ---------------------------------------------------------------------------
+
+/** A sighting of a track in a playlist (README 7a/7b). */
+export interface RecordSource {
+  provider: PlaylistProvider
+  /** Provider's track/video id. For `local`, a generated id. */
+  trackId: string
+  /**
+   * Selector playlist ids this record was seen in. May be empty: a record with
+   * audio that has left every playlist keeps its source so a later sync can re-link it.
+   */
+  playlistIds: PlaylistId[]
+  url?: string
+}
+
+export type AudioFormat = 'mp3' | 'wav' | 'aiff' | 'flac' | 'm4a' | 'ogg'
+export const AUDIO_EXTENSIONS: readonly string[] = ['mp3', 'wav', 'aif', 'aiff', 'flac', 'm4a', 'aac', 'ogg']
+
+export interface RecordAudio {
+  /** File name relative to the record's folder in the library. */
+  fileName: string
+  format: AudioFormat
+  sizeBytes: number
+  importedAt: string
+  /** How the file arrived (README 7c). */
+  origin: 'beatport' | 'manual'
+  beatportUrl?: string
+  /** Filled by the renderer after the first decode. */
+  durationSec?: number
+  sampleRate?: number
+  channels?: number
+}
+
+/** Constant-tempo beat grid (README 8a). */
+export interface BeatGrid {
+  bpm: number
+  /** Position in seconds of record beat 0. */
+  firstBeatSec: number
+}
+
+/** Meter set by the human expert (README 8b). */
+export interface Meter {
+  /** Beats per bar, e.g. 4 for 4/4. */
+  beatsPerBar: number
+  /** Note value of one beat, e.g. 4 for 4/4. Informational. */
+  beatUnit: number
+  /**
+   * Record beat index (0 <= x < beatsPerBar) of the first beat of a bar.
+   * Bar starts are every beat b where (b - downbeatOffset) % beatsPerBar == 0.
+   */
+  downbeatOffset: number
+}
+
+export type MarkerKind = 'drop' | 'break'
+
+/** A labelled beat (README 8c). */
+export interface Marker {
+  id: MarkerId
+  /** Record beat index (integer >= 0). */
+  beat: number
+  kind: MarkerKind
+  label?: string
+}
+
+/** Everything the human expert sets while preparing a record (README 8). */
+export interface Preparation {
+  grid?: BeatGrid
+  meter?: Meter
+  markers: Marker[]
+  /** Marker id of the drop designated the Prime Drop (README 8d). */
+  primeDropMarkerId?: MarkerId
+  /** The human has signed off: this record may be played. Requires a valid structure. */
+  confirmed: boolean
+  notes?: string
+}
+
+/**
+ * - `wanted`   seen in a playlist, no audio yet (7a/7b)
+ * - `acquired` audio file present, metadata not confirmed (7c)
+ * - `prepared` metadata valid + confirmed + analysis cached; playable (7d/8)
+ */
+export type RecordStatus = 'wanted' | 'acquired' | 'prepared'
+
+export interface SelectorRecord {
+  id: RecordId
+  title: string
+  artists: string[]
+  album?: string
+  /** Duration reported by the provider, ms. */
+  providerDurationMs?: number
+  isrc?: string
+  artworkUrl?: string
+  sources: RecordSource[]
+  audio?: RecordAudio
+  prep: Preparation
+  /** `ANALYSIS_VERSION` + fingerprint of the grid the cached analysis was built for. */
+  analysisKey?: string
+  /** Musical key copied from the cached analysis by `library.saveAnalysis`, for list views. */
+  key?: Pick<KeyEstimate, 'tonic' | 'mode' | 'camelot'>
+  createdAt: string
+  updatedAt: string
+}
+
+// ---------------------------------------------------------------------------
+// Playlists (README 6)
+// ---------------------------------------------------------------------------
+
+export interface Playlist {
+  id: PlaylistId
+  provider: PlaylistProvider
+  /** Provider's playlist id (absent for local playlists). */
+  remoteId?: string
+  name: string
+  owner?: string
+  imageUrl?: string
+  url?: string
+  /** Ordered record ids. */
+  recordIds: RecordId[]
+  /** Whether "sync" re-fetches this playlist. Always false for local. */
+  syncEnabled: boolean
+  lastSyncedAt?: string
+  lastSyncError?: string
+}
+
+/** A playlist on a connected account that the user may choose to sync. */
+export interface RemotePlaylist {
+  provider: SyncProvider
+  remoteId: string
+  name: string
+  owner?: string
+  trackCount?: number
+  imageUrl?: string
+  url?: string
+  /** Selector playlist id if already synced. */
+  playlistId?: PlaylistId
+  syncEnabled: boolean
+}
+
+/** A track as reported by a provider, before it becomes a record. */
+export interface RemoteTrack {
+  provider: SyncProvider
+  trackId: string
+  title: string
+  artists: string[]
+  album?: string
+  durationMs?: number
+  isrc?: string
+  artworkUrl?: string
+  url?: string
+}
+
+// ---------------------------------------------------------------------------
+// Library snapshot
+// ---------------------------------------------------------------------------
+
+export interface LibrarySnapshot {
+  libraryDir: string
+  records: SelectorRecord[]
+  playlists: Playlist[]
+}
+
+// ---------------------------------------------------------------------------
+// Connections (README 4, 5)
+// ---------------------------------------------------------------------------
+
+export interface ProviderConfig {
+  /** OAuth client id of the user's own developer app. */
+  clientId: string
+  /** Only Google (YouTube) desktop clients need this. */
+  clientSecret?: string
+}
+
+export interface ConnectionState {
+  provider: ConnectionProvider
+  /** Spotify/YouTube: OAuth client configured. Beatport: always true. */
+  configured: boolean
+  connected: boolean
+  accountName?: string
+  /** Client id currently configured (never the secret). */
+  clientId?: string
+  /** Redirect URI the user must register in their developer app. */
+  redirectUri?: string
+  error?: string
+}
+
+export type ConnectionsState = Record<ConnectionProvider, ConnectionState>
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+export interface Settings {
+  /** README 9a: the BPM every record is stretched to. */
+  targetBpm: number
+  /** A transition is "locked in" this many master beats before it starts (README 10). */
+  lockLeadBeats: number
+  /** Master output gain, linear 0..1. */
+  masterGain: number
+  /** Share of the collection (most recently played) excluded from selection (README 9c). */
+  recentExclusionRatio: number
+  /**
+   * Last playlist used for playback. Only a hint: the playlist may have been
+   * deleted since, or belong to a library that is no longer the open one, so
+   * every reader must look it up and carry on without it when it is not there.
+   */
+  lastPlaylistId?: PlaylistId
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  targetBpm: 126,
+  lockLeadBeats: 32,
+  masterGain: 0.9,
+  recentExclusionRatio: 0.5,
+}
+
+// ---------------------------------------------------------------------------
+// Analysis — precached post-processing of step 8 (README 8e, 9d, 9g)
+// ---------------------------------------------------------------------------
+
+/** Bump when the analysis algorithm or shape changes; stale caches are rebuilt. */
+export const ANALYSIS_VERSION = 1
+
+export type Band = 'low' | 'mid' | 'high'
+export const BANDS: readonly Band[] = ['low', 'mid', 'high']
+
+export interface KeyEstimate {
+  /** Pitch class of the tonic, 0 = C … 11 = B. */
+  tonic: number
+  mode: 'major' | 'minor'
+  /** Camelot wheel code, e.g. "8A". */
+  camelot: string
+  /** 0..1 */
+  confidence: number
+  /** Normalised 12-bin chroma (sums to 1), index 0 = C. */
+  chroma: number[]
+}
+
+/** Per-record 3-band isolator calibration (README 9g). */
+export interface BandCalibration {
+  /** Crossover between Low and Mid, Hz. */
+  lowMidHz: number
+  /** Crossover between Mid and High, Hz. */
+  midHighHz: number
+  /** Share of total energy in each band, sums to 1. */
+  energyShare: Record<Band, number>
+}
+
+export interface LoudnessEstimate {
+  /** Integrated RMS level, dBFS. */
+  rmsDb: number
+  /** Sample peak, dBFS. */
+  peakDb: number
+  /** Gain (dB) to apply so all records play at the same perceived level. */
+  gainDb: number
+  /** Integrated loudness (BS.1770), LUFS, when measured. Display only: absent for silence and older analyses; levelling uses `gainDb`. */
+  lufs?: number
+}
+
+export interface GridSuggestion {
+  bpm: number
+  firstBeatSec: number
+  /** 0..1 */
+  confidence: number
+}
+
+/** Steps per beat in `RecordAnalysis.lowPattern` (sixteenth notes in 4/4). */
+export const PATTERN_STEPS_PER_BEAT = 4
+
+export interface RecordAnalysis {
+  version: number
+  recordId: RecordId
+  /** Fingerprint of the grid this analysis was computed against. */
+  gridKey: string
+  durationSec: number
+  sampleRate: number
+  /** Number of whole grid beats that fit in the audio. */
+  beatCount: number
+  loudness: LoudnessEstimate
+  key: KeyEstimate
+  bands: BandCalibration
+  /**
+   * Per-beat RMS level (amplitude domain) in each band, normalised so the
+   * record's loudest beat in that band == 1. Length == beatCount.
+   */
+  beatEnergy: Record<Band, number[]>
+  /**
+   * Low-band onset/energy envelope at PATTERN_STEPS_PER_BEAT steps per beat,
+   * normalised 0..1. Length == beatCount * PATTERN_STEPS_PER_BEAT.
+   * Used to find low-frequency pattern similarity between records (README 9i).
+   */
+  lowPattern: number[]
+  /** Auto-detected tempo/grid, offered to the human as a starting point. */
+  suggestedGrid?: GridSuggestion
+}
+
+/**
+ * Three-band waveform overview for drawing. Values are 0..255 amplitudes per
+ * column on one linear scale shared by the three bands. All three arrays have
+ * the same length.
+ */
+export interface WaveformData {
+  /** Columns per second of source audio. */
+  pointsPerSecond: number
+  durationSec: number
+  low: Uint8Array
+  mid: Uint8Array
+  high: Uint8Array
+}
+
+// ---------------------------------------------------------------------------
+// Derived structure (README 8d, 8e) — computed by `core`, never stored
+// ---------------------------------------------------------------------------
+
+export type IssueSeverity = 'error' | 'warning'
+
+export interface ValidationIssue {
+  severity: IssueSeverity
+  /** Stable machine code, e.g. `prime.missing`. */
+  code: string
+  message: string
+  markerId?: MarkerId
+}
+
+export type SectionRole =
+  | 'intro' // audio before the first marker
+  | 'drop'
+  | 'break'
+  | 'preprime-break'
+  | 'prime-drop'
+  | 'postprime-break'
+
+export interface Section {
+  index: number
+  role: SectionRole
+  kind: MarkerKind | 'intro'
+  markerId?: MarkerId
+  /** Inclusive start, record beats. */
+  startBeat: number
+  /** Exclusive end, record beats. */
+  endBeat: number
+  beats: number
+  /** Length in bars (may be fractional if not bar-aligned). */
+  bars: number
+  /** Starts on a bar line. */
+  barAligned: boolean
+  /** Length is a whole number of 4-bar phrases. */
+  phraseAligned: boolean
+  /** Mean per-beat energy per band over the section (needs analysis). */
+  energy?: Record<Band, number>
+}
+
+export interface PrimeStructure {
+  preprimeBreakBeat: number
+  primeDropBeat: number
+  postprimeBreakBeat: number
+  /** Beats from preprime break to prime drop: the record's mix-in runway. */
+  mixInBeats: number
+  /** Beats from prime drop to postprime break: always played solo (README 9e). */
+  primeBeats: number
+  /** Beats of audio available after the postprime break: the mix-out runway. */
+  mixOutBeats: number
+}
+
+export interface RecordStructure {
+  /** No `error` issues: the record satisfies README 8a–8d. */
+  valid: boolean
+  issues: ValidationIssue[]
+  sections: Section[]
+  prime?: PrimeStructure
+  /** Total whole beats in the audio (0 if unknown). */
+  beatCount: number
+  /** Human-readable insights extrapolated from the labels (README 8e). */
+  insights: string[]
+}
+
+// ---------------------------------------------------------------------------
+// Session plan (README 9, 10, 11) — produced by `core`, executed by the engine
+// ---------------------------------------------------------------------------
+
+export type PlayId = string
+export type TransitionId = string
+
+export interface CandidateScore {
+  recordId: RecordId
+  /** Weighted total, 0..1, higher is better. */
+  total: number
+  /** Key compatibility (Camelot distance + chroma correlation), 0..1. */
+  harmonic: number
+  /** Similarity of low-frequency patterns in the overlap window, 0..1. */
+  lowPattern: number
+  /** Continuity of energy between outgoing and incoming, 0..1. */
+  energy: number
+  /** How well the two runways fit (mix-out vs mix-in length), 0..1. */
+  fit: number
+  /**
+   * Rotation term, 0..1: 1 = never played this session, falling towards 0 the
+   * more recently it was played. Keeps auto-selection from cycling through a
+   * favourite subset of the collection.
+   */
+  freshness: number
+  notes: string[]
+}
+
+export type SelectionMode = 'first-random' | 'auto' | 'reroll' | 'manual' | 'playlist-switch'
+
+/** All decision-making laid bare (README 10). */
+export interface SelectionDecision {
+  mode: SelectionMode
+  chosen: RecordId
+  playlistId: PlaylistId
+  /** Records excluded because they are in the most recently played 50% (README 9c). */
+  excludedRecent: RecordId[]
+  /** Records excluded for other reasons (not prepared, analysis missing…). */
+  excludedOther: { recordId: RecordId; reason: string }[]
+  /** Every candidate considered, best first. */
+  candidates: CandidateScore[]
+  rationale: string[]
+}
+
+/** One record's appearance on the session timeline. */
+export interface Play {
+  id: PlayId
+  recordId: RecordId
+  playlistId: PlaylistId
+  /** Master beat at which this record's Preprime Break occurs (README 9f). */
+  anchorMasterBeat: number
+  /** Snapshot of the record's prime structure, in record beats. */
+  prime: PrimeStructure
+  /** Record beat where audio starts (normally the preprime break). */
+  startRecordBeat: number
+  /** Record beat where audio stops (exclusive). Set once the outgoing transition is known. */
+  endRecordBeat: number
+  selection: SelectionDecision
+}
+
+/**
+ * Gain choreography of one band across a transition, in master beats.
+ * The outgoing record's band gain goes 1→0 over [outStart, outEnd];
+ * the incoming record's band gain goes 0→1 over [inStart, inEnd].
+ * Outside those ranges gains hold their end values.
+ */
+export interface BandMove {
+  outStart: number
+  outEnd: number
+  inStart: number
+  inEnd: number
+  /** True once a human has dragged this move; auto re-planning then leaves it alone. */
+  edited?: boolean
+}
+
+export interface Transition {
+  id: TransitionId
+  fromPlayId: PlayId
+  toPlayId: PlayId
+  /** == incoming play's anchorMasterBeat == outgoing play's postprime break (README 9f). */
+  startMasterBeat: number
+  /**
+   * Hard end: the incoming record's Prime Drop (README 9e) or the end of the
+   * outgoing record's audio, whichever is first. All moves must finish by here.
+   */
+  endMasterBeat: number
+  moves: Record<Band, BandMove>
+  /** Master beat chosen for the low-frequency swap (README 9i). */
+  lowSwapMasterBeat: number
+  /** Beats per bar used to lay out the bars of this transition (bars count from startMasterBeat). */
+  beatsPerBar: number
+  /**
+   * Low-pattern similarity of outgoing vs incoming for each bar of the
+   * transition window (0..1), so the UI can show why the swap sits where it does.
+   */
+  barSimilarity: number[]
+  rationale: string[]
+  /**
+   * Set when the incoming deck was not on by `startMasterBeat` and the moves
+   * were re-timed into what was left (see core's `delayTransition`). The moves
+   * all lie at or after `joinMasterBeat`, and `endMasterBeat` may then lie past
+   * the incoming Prime Drop: a late record is blended in rather than cut in.
+   */
+  delayed?: TransitionDelay
+}
+
+export interface TransitionDelay {
+  /** Master beat from which the incoming record could be heard. */
+  joinMasterBeat: number
+  /**
+   * The latest the re-timed moves may end: where the audio of the record
+   * being mixed out of really runs out (-Infinity if nothing was sounding),
+   * and never later than the incoming Prime Drop, which plays solo (README 9e).
+   */
+  blendUntilMasterBeat: number
+}
+
+export type SessionStatus = 'idle' | 'preparing' | 'playing' | 'stopped'
+
+export interface SessionState {
+  status: SessionStatus
+  targetBpm: number
+  /** Playlist future selections are drawn from (README 11). */
+  playlistId?: PlaylistId
+  /** Chronological. The last entry is the upcoming record once one is planned. */
+  plays: Play[]
+  /** The play whose anchor the playhead has most recently passed. */
+  currentPlayId?: PlayId
+  /** transitions[i] joins plays[i] → plays[i+1]. */
+  transitions: Transition[]
+  /** Record ids in the order they were played, oldest first. */
+  history: RecordId[]
+  /** Free-form running log of decisions, newest last. */
+  log: LogEntry[]
+}
+
+export interface LogEntry {
+  /** Master beat when the entry was written. */
+  masterBeat: number
+  kind: 'selection' | 'transition' | 'lock' | 'user' | 'engine' | 'warning'
+  message: string
+}
+
+// ---------------------------------------------------------------------------
+// Acquisition (README 7c)
+// ---------------------------------------------------------------------------
+
+export type AcquireStage =
+  | 'searching' // Beatport window opened on the search for this record
+  | 'awaiting-purchase' // waiting for the human to confirm the purchase
+  | 'downloading'
+  | 'imported'
+  | 'cancelled'
+  | 'error'
+
+export interface AcquireStatus {
+  recordId: RecordId
+  stage: AcquireStage
+  /** 0..1 while downloading. */
+  progress?: number
+  message?: string
+  /**
+   * A downloaded file kept in `<library>/downloads` that could not be attached
+   * automatically. Not necessarily audio: Beatport may deliver a zip archive,
+   * which the human has to extract before attaching.
+   */
+  filePath?: string
+}
+
+/**
+ * A downloaded file kept in `<library>/downloads` for a record it could not be
+ * attached to, as remembered on disk next to the file (so it survives a restart).
+ */
+export interface KeptDownloadInfo {
+  recordId: RecordId
+  filePath: string
+  /** ISO 8601: when the file was kept. Audio the record received later supersedes it. */
+  keptAt: string
+  message?: string
+}
+
+export interface SyncProgress {
+  playlistId?: PlaylistId
+  provider: SyncProvider
+  stage: 'fetching' | 'merging' | 'done' | 'error'
+  message?: string
+  newRecords?: number
+}
