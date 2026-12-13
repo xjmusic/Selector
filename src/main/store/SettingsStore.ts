@@ -97,8 +97,8 @@ const allRequired = (completed: OnboardingState['completed']): boolean => REQUIR
 /**
  * Merges a renderer's `OnboardingPatch` over `base`. Times come from `now`
  * only: the renderer says what happened, never when. A milestone already
- * stamped keeps its first time. With `strict` (a patch over IPC) anything
- * malformed throws; the patch is all-or-nothing.
+ * stamped keeps its first time. The patch arrives over IPC, so anything
+ * malformed throws and nothing of it is applied: it is all-or-nothing.
  */
 export function applyOnboardingPatch(base: OnboardingState, patch: unknown, now: string): OnboardingState {
   const input = asObject(patch, 'onboarding')

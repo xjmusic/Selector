@@ -96,12 +96,6 @@ function ensureWaveforms(view: SessionView): void {
 
 // --- commands ----------------------------------------------------------------
 
-/**
- * Everything a screen can ask of the session. Plan commands return the
- * planner's verdict (`{ ok: false, reason }` is meant to be shown to the
- * human); live controls return false when the addressed deck does not exist.
- * Decks are addressed by play id or by role: 'current', 'upcoming', 'outgoing'.
- */
 /** Passes a live control's result through, announcing it when the deck took it. */
 const touched = (applied: boolean): boolean => {
   if (applied) emitSessionSignal('live-touch')
@@ -113,6 +107,12 @@ const edited = (result: CommandResult): CommandResult => {
   return result
 }
 
+/**
+ * Everything a screen can ask of the session. Plan commands return the
+ * planner's verdict (`{ ok: false, reason }` is meant to be shown to the
+ * human); live controls return false when the addressed deck does not exist.
+ * Decks are addressed by play id or by role: 'current', 'upcoming', 'outgoing'.
+ */
 export const sessionActions = {
   /** Starts a session on the playlist; a running one is stopped first. The tempo is the `targetBpm` setting at this moment. */
   start: (playlistId: PlaylistId): Promise<CommandResult> => getSessionController().start(playlistId),
