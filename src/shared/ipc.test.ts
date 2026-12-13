@@ -36,4 +36,8 @@ describe('API_SHAPE', () => {
     const channels = Object.entries(API_SHAPE).flatMap(([namespace, methods]) => methods.map((method) => channelOf(namespace, method)))
     expect(new Set(channels).size).toBe(channels.length)
   })
+
+  it('has the onboarding namespace of the tutorial', () => {
+    expect(API_SHAPE.onboarding).toEqual(['get', 'update'])
+  })
 })

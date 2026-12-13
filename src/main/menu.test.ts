@@ -38,6 +38,9 @@ const actions = (): Parameters<typeof installAppMenu>[0] => ({
   importFiles: () => void chosen.push('files'),
   importFolder: () => void chosen.push('folder'),
   openSettings: () => void chosen.push('settings'),
+  showWelcome: () => void chosen.push('welcome'),
+  setTipsVisible: (visible) => void chosen.push(`tips:${visible}`),
+  restartTutorial: () => void chosen.push('restart'),
 })
 
 beforeEach(() => {
@@ -97,5 +100,30 @@ describe('installAppMenu', () => {
     click('Add Files…')
     click('Add Folder…')
     expect(chosen).toEqual(['files', 'folder'])
+  })
+
+  it('offers the welcome and the tutorial under Help, with the tips as a checkbox that reflects their state', () => {
+    installAppMenu(actions(), { tipsVisible: false })
+    const help = state.template.find((item) => item.role === 'help')
+    const items = Array.isArray(help?.submenu) ? help.submenu : []
+    const byLabel = (label: string): MenuItemConstructorOptions | undefined => items.find((item) => item.label === label)
+    const tips = byLabel('Show Tutorial Tips')
+    expect(byLabel('Show Welcome')).toBeDefined()
+    expect(byLabel('Restart Tutorial')).toBeDefined()
+    expect(tips).toMatchObject({ type: 'checkbox', id: 'tutorial-tips', checked: false })
+    // Electron flips the tick before calling the handler; the handler passes the new state on.
+    ;(byLabel('Show Welcome')?.click as unknown as () => void)()
+    ;(tips?.click as unknown as (item: { checked: boolean }) => void)({ checked: true })
+    ;(byLabel('Restart Tutorial')?.click as unknown as () => void)()
+    expect(chosen).toEqual(['welcome', 'tips:true', 'restart'])
+    // The tutorial items come before the link to the project.
+    expect(items.findIndex((item) => item.label === 'Restart Tutorial')).toBeLessThan(items.findIndex((item) => String(item.label).endsWith('on GitHub')))
+  })
+
+  it('ticks Show Tutorial Tips by default', () => {
+    installAppMenu(actions())
+    const help = state.template.find((item) => item.role === 'help')
+    const items = Array.isArray(help?.submenu) ? help.submenu : []
+    expect(items.find((item) => item.id === 'tutorial-tips')?.checked).toBe(true)
   })
 })

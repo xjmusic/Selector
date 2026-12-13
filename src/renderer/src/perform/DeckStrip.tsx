@@ -223,6 +223,8 @@ export function DeckStrip({ playId, role, otherPlayId, slot }: DeckStripProps) {
               disabled={disabled}
               title={`Kill ${BAND_NAME[band]}`}
               data-testid={`perform-kill-${role}-${band}`}
+              // The tutorial's "hit a kill" points at the kills of the record playing now.
+              data-tutorial={role === 'current' ? 'perform-kill' : undefined}
               onClick={() => void performDeckAction(playId, { kind: 'kill', band })}
             >
               KILL

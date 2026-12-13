@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Icon } from '@renderer/components/Icon'
 import { modalIsOpen } from '@renderer/components/keyTarget'
+import { finishWelcome, useOnboarding } from '@renderer/onboarding/store'
 import { useNav } from '@renderer/state/nav'
 import { useSession } from '@renderer/session/store'
 import { toast } from '@renderer/state/toasts'
@@ -8,6 +9,12 @@ import { droppedFiles, outcomeOfDrop, planDrop } from './importTarget'
 import { runImport } from './importFlow'
 
 const hasFiles = (event: DragEvent): boolean => !!event.dataTransfer && [...event.dataTransfer.types].includes('Files')
+
+/** Only the welcome is open: dropping music on it is the first thing a DJ may do, so it steps aside instead of refusing. */
+const onlyWelcomeOpen = (): boolean => useOnboarding.getState().welcomeOpen && document.querySelectorAll('.modal-scrim').length === 1
+
+/** A dialog is waiting for an answer; an import starting behind it would be a surprise. */
+const dropBlocked = (): boolean => modalIsOpen() && !onlyWelcomeOpen()
 
 /** A record open in Prepare, or a session that is playing, is not to be navigated away from by a drop. */
 function shouldStay(): boolean {
@@ -40,15 +47,15 @@ export function ImportDrop() {
       if (!hasFiles(event)) return
       // Without this the drop event never fires (and the window would navigate to the file).
       event.preventDefault()
-      if (event.dataTransfer) event.dataTransfer.dropEffect = modalIsOpen() ? 'none' : 'copy'
+      if (event.dataTransfer) event.dataTransfer.dropEffect = dropBlocked() ? 'none' : 'copy'
     }
     const onDrop = (event: DragEvent): void => {
       if (!hasFiles(event)) return
       event.preventDefault()
       depth.current = 0
       setDragging(false)
-      // A dialog is waiting for an answer; an import starting behind it would be a surprise.
-      if (modalIsOpen()) return
+      if (dropBlocked()) return
+      if (onlyWelcomeOpen()) finishWelcome()
       const outcome = outcomeOfDrop(planDrop(droppedFiles(event.dataTransfer, window.selector.app.getPathForFile)))
       if (outcome.action === 'reject') {
         toast.error(outcome.error)

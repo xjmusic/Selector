@@ -9,14 +9,14 @@
 import { analyzeStructure } from '@core/structure'
 import { analysisKeyFor } from '@shared/grid'
 import type { SynthOptions, SynthSection } from '@dsp/synth'
-import type { Marker, Playlist, PlaylistId, Preparation, SelectorRecord } from '@shared/types'
+import { DEMO_ARTIST, type Marker, type Playlist, type PlaylistId, type Preparation, type SelectorRecord } from '@shared/types'
 import { useLibrary } from '../state/library'
 import { analyzeRecordNow, pauseBackgroundAnalysis } from './analysisService'
 import { getDspClient } from './dspClient'
 import type { SynthResult } from './dspProtocol'
 
 export const DEMO_PLAYLIST_NAME = 'Demo Crate'
-export const DEMO_ARTIST = 'XJ Selector Demo'
+export { DEMO_ARTIST }
 
 export interface DemoSpec {
   title: string

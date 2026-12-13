@@ -3,6 +3,9 @@ import { ErrorBoundary } from './components/ErrorBoundary'
 import { Icon, type IconName } from './components/Icon'
 import { controlKeepsKey, modalIsOpen } from './components/keyTarget'
 import { Toasts } from './components/Toasts'
+import { CoachLayer } from './onboarding/CoachLayer'
+import { GuideBar } from './onboarding/GuideBar'
+import { WelcomeFlow } from './onboarding/WelcomeFlow'
 import { PerformScreen } from './perform/PerformScreen'
 import { PrepareScreen } from './prepare/PrepareScreen'
 import { ConnectionsScreen } from './screens/connections/ConnectionsScreen'
@@ -146,9 +149,13 @@ export function App() {
       <ErrorBoundary area="XJ Selector">
         <Rail />
         <main className="app-main">
+          {/* Outside the screen's keyed boundary: the tutorial survives navigation and a screen's failure. */}
+          <GuideBar />
           <Main />
         </main>
         <ImportDrop />
+        <CoachLayer />
+        <WelcomeFlow />
         <Toasts />
       </ErrorBoundary>
     </div>

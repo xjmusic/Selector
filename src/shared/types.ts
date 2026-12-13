@@ -297,6 +297,64 @@ export const DEFAULT_SETTINGS: Settings = {
 }
 
 // ---------------------------------------------------------------------------
+// Onboarding — the welcome and the built-in tutorial
+// ---------------------------------------------------------------------------
+
+/**
+ * Artist written on every synthesized demo record. Shared because both sides
+ * tell demo records from the user's own: the tutorial only counts the user's
+ * own music, and the main process uses it when it upgrades an old settings file.
+ */
+export const DEMO_ARTIST = 'XJ Selector Demo'
+
+/** Bump when the shape of OnboardingState changes; a file of another version starts over (keeping welcomeSeen). */
+export const ONBOARDING_VERSION = 1
+
+/**
+ * What the tutorial has seen the user do. Every one is derived from real state
+ * (library, session) or from a real command; never from a click on the tutorial.
+ */
+export const MILESTONE_IDS = ['imported', 'analysed', 'prepared1', 'prepared3', 'started', 'watched', 'touched', 'planEdited', 'demoWatched'] as const
+export type MilestoneId = (typeof MILESTONE_IDS)[number]
+
+/** All of these, and the user has had the full experience: imported, analysed, prepared one and three, started, heard a mix. */
+export const REQUIRED_MILESTONES: readonly MilestoneId[] = ['imported', 'analysed', 'prepared1', 'prepared3', 'started', 'watched']
+
+/**
+ * Tutorial progress, kept per install in settings.json beside `settings` (not
+ * inside it: progress written there would re-apply the engine settings on
+ * every milestone).
+ */
+export interface OnboardingState {
+  version: number
+  welcomeSeen: boolean
+  /** "Hide all tutorial tips": nothing of the tutorial is shown, milestones are still recorded. */
+  tipsHidden: boolean
+  /** ISO 8601 time each milestone was first reached; stamped by the main process, first write wins. */
+  completed: Partial<Record<MilestoneId, string>>
+  /** When every required milestone was first present. */
+  completedAt?: string
+  /** When the completion moment was dismissed (or outlived), so it is not shown again. */
+  celebratedAt?: string
+  /** When tips were last switched back on; later than completedAt = the quiet reference tips. */
+  tipsShownAgainAt?: string
+}
+
+export const DEFAULT_ONBOARDING: OnboardingState = { version: ONBOARDING_VERSION, welcomeSeen: false, tipsHidden: false, completed: {} }
+
+/** A change to OnboardingState. Times are never supplied by the renderer: the main process stamps them. */
+export interface OnboardingPatch {
+  welcomeSeen?: boolean
+  tipsHidden?: boolean
+  /** Milestones reached; ids already stamped keep their first time. */
+  complete?: MilestoneId[]
+  /** The completion moment has been seen. */
+  celebrated?: true
+  /** Restart the tutorial: progress is forgotten, `welcomeSeen` is kept, tips are shown. */
+  reset?: true
+}
+
+// ---------------------------------------------------------------------------
 // Analysis — precached post-processing of step 8 (README 8e, 9d, 9g)
 // ---------------------------------------------------------------------------
 

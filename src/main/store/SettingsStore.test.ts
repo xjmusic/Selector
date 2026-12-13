@@ -2,8 +2,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { DEFAULT_SETTINGS } from '@shared/types'
-import { SettingsStore } from './SettingsStore'
+import { DEFAULT_ONBOARDING, DEFAULT_SETTINGS, DEMO_ARTIST, REQUIRED_MILESTONES, type LibrarySnapshot, type SelectorRecord } from '@shared/types'
+import { SettingsStore, applyOnboardingPatch, parseOnboarding, upgradedOnboarding } from './SettingsStore'
 
 let dir: string
 const defaultLibrary = resolve(tmpdir(), 'selector-default-library')
@@ -129,4 +129,119 @@ describe('SettingsStore', () => {
     expect((await store.set({ audioOutput: { deviceId: '', label: '' } })).audioOutput).toBeUndefined()
     expect((await open()).get().audioOutput).toBeUndefined()
   })
+
+describe('onboarding', () => {
+  const T1 = new Date('2026-12-01T10:00:00.000Z')
+  const T2 = new Date('2026-12-02T10:00:00.000Z')
+
+  it('starts from DEFAULT_ONBOARDING when the file has no onboarding key, without touching settings', async () => {
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ settings: { targetBpm: 130 } }))
+    const store = await open()
+    expect(store.getOnboarding()).toEqual(DEFAULT_ONBOARDING)
+    expect(store.get()).toEqual({ ...DEFAULT_SETTINGS, targetBpm: 130 })
+  })
+
+  it('stamps milestones with the main process time and never overwrites one', async () => {
+    const store = await open()
+    const first = await store.updateOnboarding({ complete: ['imported'] }, T1)
+    expect(first.completed.imported).toBe(T1.toISOString())
+    const second = await store.updateOnboarding({ complete: ['imported', 'analysed'] }, T2)
+    expect(second.completed).toEqual({ imported: T1.toISOString(), analysed: T2.toISOString() })
+    expect((await open()).getOnboarding().completed).toEqual(second.completed)
+    // Settings are a separate key: the tutorial never changes them.
+    expect((await open()).get()).toEqual(DEFAULT_SETTINGS)
+  })
+
+  it('refuses unknown milestones, unknown keys and wrong types, and changes nothing then', async () => {
+    const store = await open()
+    await expect(store.updateOnboarding({ complete: ['imported', 'flying'] })).rejects.toThrow(/complete/)
+    await expect(store.updateOnboarding({ tipsHidden: 'yes' })).rejects.toThrow(/tipsHidden/)
+    await expect(store.updateOnboarding({ completedAt: 'now' })).rejects.toThrow(/completedAt/)
+    await expect(store.updateOnboarding({ reset: false })).rejects.toThrow(/reset/)
+    expect(store.getOnboarding()).toEqual(DEFAULT_ONBOARDING)
+  })
+
+  it('sets completedAt exactly when the last required milestone lands', () => {
+    let state = DEFAULT_ONBOARDING
+    for (const [index, id] of REQUIRED_MILESTONES.entries()) {
+      expect(state.completedAt).toBeUndefined()
+      state = applyOnboardingPatch(state, { complete: [id, 'touched'] }, `2026-12-0${index + 1}T00:00:00.000Z`)
+    }
+    expect(state.completedAt).toBe(`2026-12-0${REQUIRED_MILESTONES.length}T00:00:00.000Z`)
+    // Bonus milestones do not count towards it, and a later write keeps the first time.
+    expect(applyOnboardingPatch(state, { complete: ['planEdited'] }, '2027-01-01T00:00:00.000Z').completedAt).toBe(state.completedAt)
+  })
+
+  it('restarting keeps the welcome, shows the tips again and forgets the progress', () => {
+    const done = applyOnboardingPatch({ ...DEFAULT_ONBOARDING, welcomeSeen: true, tipsHidden: true }, { complete: [...REQUIRED_MILESTONES], celebrated: true }, T1.toISOString())
+    expect(done.completedAt).toBeDefined()
+    const restarted = applyOnboardingPatch(done, { reset: true }, T2.toISOString())
+    expect(restarted).toEqual({ ...DEFAULT_ONBOARDING, welcomeSeen: true, tipsHidden: false, completed: {} })
+  })
+
+  it('remembers when tips were switched back on after completion (reference tips), and not before', () => {
+    const hidden = applyOnboardingPatch(DEFAULT_ONBOARDING, { tipsHidden: true }, T1.toISOString())
+    expect(applyOnboardingPatch(hidden, { tipsHidden: false }, T2.toISOString()).tipsShownAgainAt).toBeUndefined()
+    const done = applyOnboardingPatch(hidden, { complete: [...REQUIRED_MILESTONES] }, T1.toISOString())
+    expect(applyOnboardingPatch(done, { tipsHidden: false }, T2.toISOString()).tipsShownAgainAt).toBe(T2.toISOString())
+  })
+
+  it('reads a damaged onboarding key as a fresh start that keeps welcomeSeen, and leaves the rest of the file alone', async () => {
+    const library = resolve(dir, 'my library')
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ settings: { targetBpm: 124 }, libraryDir: library, onboarding: { version: 99, welcomeSeen: true, completed: [] } }))
+    const store = await open()
+    expect(store.getOnboarding()).toEqual({ ...DEFAULT_ONBOARDING, welcomeSeen: true })
+    expect(store.get().targetBpm).toBe(124)
+    expect(store.getLibraryDir()).toBe(library)
+    expect(parseOnboarding('garbage')).toEqual(DEFAULT_ONBOARDING)
+  })
+
+  it('drops unknown milestones and bad times from the file, and a completedAt the milestones do not support', () => {
+    const parsed = parseOnboarding({
+      version: 1,
+      welcomeSeen: true,
+      tipsHidden: false,
+      completed: { imported: '2026-12-01T00:00:00.000Z', flying: '2026-12-01T00:00:00.000Z', analysed: 'yesterday' },
+      completedAt: '2026-12-01T00:00:00.000Z',
+    })
+    expect(parsed).toEqual({ ...DEFAULT_ONBOARDING, welcomeSeen: true, completed: { imported: '2026-12-01T00:00:00.000Z' } })
+  })
+
+  describe('upgrading a settings file from before the tutorial', () => {
+    const record = (id: string, artists: string[], audio = true): SelectorRecord =>
+      ({ id, title: id, artists, prep: { markers: [], confirmed: false }, ...(audio ? { audio: { fileName: 'a.wav', importedAt: '2026-01-01T00:00:00.000Z' } } : {}) }) as unknown as SelectorRecord
+    const libraryWith = (records: SelectorRecord[]): LibrarySnapshot => ({
+      libraryDir: '/lib',
+      records,
+      playlists: [{ id: 'p1', name: 'Friday', provider: 'local', recordIds: records.map((r) => r.id) } as LibrarySnapshot['playlists'][number]],
+    })
+
+    it('counts a session played on their own music as performed', () => {
+      const upgraded = upgradedOnboarding({ ...DEFAULT_SETTINGS, lastPlaylistId: 'p1' }, libraryWith([record('a', ['Someone'])]), T1.toISOString())
+      expect(upgraded.completed).toEqual({ started: T1.toISOString(), watched: T1.toISOString() })
+      expect(upgraded.welcomeSeen).toBe(false)
+    })
+
+    it('does not count the demo crate, a playlist that is gone, or no session at all', () => {
+      expect(upgradedOnboarding({ ...DEFAULT_SETTINGS, lastPlaylistId: 'p1' }, libraryWith([record('d', [DEMO_ARTIST])]), T1.toISOString()).completed).toEqual({})
+      expect(upgradedOnboarding({ ...DEFAULT_SETTINGS, lastPlaylistId: 'gone' }, libraryWith([record('a', ['Someone'])]), T1.toISOString()).completed).toEqual({})
+      expect(upgradedOnboarding(DEFAULT_SETTINGS, libraryWith([record('a', ['Someone'])]), T1.toISOString()).completed).toEqual({})
+    })
+
+    it('happens once, only for a file without the key, and never for a fresh install', async () => {
+      const library = libraryWith([record('a', ['Someone'])])
+      const fresh = await open()
+      await fresh.upgradeOnboarding(library, T1)
+      expect(fresh.getOnboarding()).toEqual(DEFAULT_ONBOARDING)
+
+      writeFileSync(join(dir, 'settings.json'), JSON.stringify({ settings: { lastPlaylistId: 'p1' } }))
+      const legacy = await open()
+      await legacy.upgradeOnboarding(library, T1)
+      expect(legacy.getOnboarding().completed.started).toBe(T1.toISOString())
+      const reopened = await open()
+      await reopened.upgradeOnboarding(library, T2)
+      expect(reopened.getOnboarding().completed.started).toBe(T1.toISOString())
+    })
+  })
+})
 })

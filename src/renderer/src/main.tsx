@@ -5,10 +5,16 @@ import './styles/base.css'
 import './styles/components.css'
 import './styles/shell.css'
 import './styles/screens.css'
+import './onboarding/onboarding.css'
 import './smoke'
 import './engine/boot'
 import './session/boot'
+import { bootOnboarding } from './onboarding/store'
+import './onboarding/smokeChecks'
 import { App } from './App'
+
+// Before the first render, so a menu command sent as the window finishes loading (Help → Show Welcome) is heard.
+bootOnboarding()
 
 // The bundled faces (tokens.css). They are loaded before the first render because the
 // waveform and timeline canvases draw their text once per change, with whatever font is

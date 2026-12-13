@@ -48,7 +48,7 @@ export function broadcast(event: AppEvent): void {
 }
 
 /**
- * Registers the `app`, `library` and `settings` namespaces and forwards
+ * Registers the `app`, `library`, `settings` and `onboarding` namespaces and forwards
  * library changes to the renderer. `connections`, `playlists` and `acquire`
  * are registered by providers/index.ts through `ctx.handle`.
  */
@@ -76,6 +76,16 @@ export function registerHandlers(ctx: MainContext, options: { smoke: boolean; sm
       const settings = await ctx.settings.set(asObject(patch, 'patch'))
       broadcast({ type: 'settings-changed', settings })
       return settings
+    },
+  })
+
+  handle('onboarding', {
+    get: () => ctx.settings.getOnboarding(),
+    update: async (patch) => {
+      const onboarding = await ctx.settings.updateOnboarding(asObject(patch, 'patch'))
+      broadcast({ type: 'onboarding-changed', onboarding })
+      ctx.onOnboardingChanged?.(onboarding)
+      return onboarding
     },
   })
 

@@ -50,7 +50,7 @@ export function Queue({ records, activeId, onSelect }: QueueProps) {
       </div>
       <div className="prep-queue-scroll">
         <div className="prep-queue-group">
-          <span className="pill pill-dot pill-acquired">Needs preparation</span>
+          <span className="pill pill-dot pill-acquired">To prepare</span>
           <span className="num faint">{groups.acquired.length}</span>
         </div>
         {groups.acquired.map((record) => (

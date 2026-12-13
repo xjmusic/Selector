@@ -197,7 +197,7 @@ export function Preflight() {
       <div className="pf-pre-body">
         <section className="pf-pre-lists" aria-label="Playlists">
           <h3 className="pf-h">Playlist</h3>
-          {library.playlists.length === 0 && <p className="pf-note">There are no playlists yet. Sync one from Connections, create one in the Library, or add the demo records.</p>}
+          {library.playlists.length === 0 && <p className="pf-note">There are no playlists yet. Import your music in the Library, or try the demo crate.</p>}
           <ul className="pf-pre-playlists">
             {coarse.map((item) => {
               const count = item.playlist.id === selectedId && summary ? likelyPlayable(summary) : likelyPlayable(item)
@@ -217,12 +217,12 @@ export function Preflight() {
           {!anyPlayable && (
             <div className="pf-pre-demo">
               <p className="pf-note">
-                Nothing in the library can be played yet: a record needs audio, a beat grid, labelled Drops and Breaks, a Prime Drop and your confirmation. To hear XJ Selector right away, add six synthesized, fully prepared demo records.
+                Nothing here can be played yet: a record needs to be prepared (grid checked, Prime Drop marked, confirmed). To hear XJ Selector right away, try the demo crate: six synthesized records, already prepared.
               </p>
             </div>
           )}
           <button type="button" className={`btn ${anyPlayable ? '' : 'btn-primary'}`} onClick={() => void addDemo()} disabled={demo !== null} data-testid="perform-add-demo">
-            {demo === null ? 'Add demo records' : 'Creating the Demo Crate…'}
+            {demo === null ? 'Try the demo crate' : 'Creating the Demo Crate…'}
           </button>
           {demo !== null && (
             <div className="pf-pre-demo-progress" role="status">
@@ -260,12 +260,13 @@ export function Preflight() {
                 </div>
               </div>
               {playable === 1 && <p className="pf-note pf-note-warn">Only one record is playable: it would be mixed into itself. Prepare more records for a real set.</p>}
+              {playable === 2 && <p className="pf-note pf-note-warn">Two records will alternate. Prepare a third and XJ Selector starts choosing.</p>}
               <div className="pf-pre-setup">
                 <TempoField disabled={starting} />
                 <OutputPicker compact />
               </div>
               <div className="pf-pre-actions">
-                <button type="button" className="btn btn-primary pf-start" onClick={() => void start()} disabled={playable === 0 || starting} data-testid="perform-start">
+                <button type="button" className="btn btn-primary pf-start" onClick={() => void start()} disabled={playable === 0 || starting} data-testid="perform-start" data-tutorial="perform-start">
                   {starting ? 'Starting…' : 'Start'}
                 </button>
                 {playable === 0 && <span className="pf-note">Nothing in this playlist can be played yet.</span>}

@@ -1,0 +1,405 @@
+/* The welcome and the built-in tutorial: guide bar, coach marks, welcome pages. Existing tokens only. */
+
+/* ---- Guide bar ---------------------------------------------------------- */
+
+/* Exactly 40 px and one line, always: the live Perform surface has 48 px to spare at a 700 px window. */
+.guide-bar {
+  flex: none;
+  height: 40px;
+  min-height: 40px;
+  max-height: 40px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: 0 var(--space-4) 0 var(--space-5);
+  background: linear-gradient(var(--accent-dim), var(--accent-dim)), var(--surface-1);
+  border-bottom: 1px solid var(--border);
+  box-shadow: inset 3px 0 0 var(--accent);
+  font-size: var(--text-m);
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.guide-bar > * {
+  flex: none;
+}
+
+/* The hide confirmation and the options menu render inside the bar: they must not inherit its single line. */
+.guide-bar .modal-scrim,
+.guide-bar [role='menu'] {
+  white-space: normal;
+}
+
+.guide-bar-chip {
+  text-transform: none;
+  letter-spacing: 0.02em;
+}
+
+.guide-bar .guide-bar-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.guide-bar-text strong {
+  color: var(--text-1);
+  font-weight: 600;
+}
+
+.guide-bar.is-done {
+  background: linear-gradient(var(--ok-dim), var(--ok-dim)), var(--surface-1);
+  box-shadow: inset 3px 0 0 var(--ok);
+}
+
+.guide-bar.is-reference {
+  background: var(--surface-1);
+  box-shadow: inset 3px 0 0 var(--border-strong);
+}
+
+.guide-bar.is-flash {
+  animation: guide-flash 600ms var(--ease);
+}
+
+@keyframes guide-flash {
+  40% {
+    background: linear-gradient(rgba(42, 167, 208, 0.34), rgba(42, 167, 208, 0.34)), var(--surface-1);
+  }
+}
+
+.guide-bar-check {
+  color: var(--ok);
+  font-weight: 700;
+}
+
+.guide-bar-dots {
+  display: inline-flex;
+  gap: 5px;
+}
+
+.guide-bar-dots i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--surface-4);
+}
+
+.guide-bar-dots i.is-done {
+  background: var(--ok);
+}
+
+.guide-bar-dots i.is-current {
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-dim);
+}
+
+.guide-bar-bonus {
+  display: inline-flex;
+  gap: var(--space-3);
+}
+
+.guide-bar-chip-bonus {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 24px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--surface-3);
+  color: var(--text-2);
+  font-size: var(--text-s);
+}
+
+.guide-bar-chip-bonus.is-done {
+  background: var(--ok-dim);
+  color: var(--ok);
+}
+
+/* Narrow windows: the bonus chips give way to the sentence first. */
+@media (max-width: 1280px) {
+  .guide-bar.is-done .guide-bar-text {
+    flex-basis: 0;
+  }
+}
+
+/* ---- Coach marks -------------------------------------------------------- */
+
+.coach-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: var(--z-coach);
+}
+
+/* Out of the way while a dialog waits for an answer, and while files are dragged over the window. */
+body:has(.modal-scrim) .coach-layer,
+:root[data-file-drag] .coach-layer {
+  display: none;
+}
+
+.coach-ring {
+  position: fixed;
+  left: 0;
+  top: 0;
+  border: 2px solid var(--accent);
+  border-radius: calc(var(--radius-s) + 4px);
+  box-shadow: 0 0 0 0 var(--accent-dim);
+  animation: coach-pulse 1.8s ease-out infinite;
+  pointer-events: none;
+}
+
+/* Moved by transform from the animation frame loop: left/top stay at 0. */
+.coach-ring-virtual {
+  will-change: transform;
+}
+
+@keyframes coach-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(42, 167, 208, 0.45);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgba(42, 167, 208, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(42, 167, 208, 0);
+  }
+}
+
+.coach-callout {
+  position: fixed;
+  max-width: 280px;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+  background: var(--surface-2);
+  border-radius: var(--radius-m);
+  box-shadow: var(--shadow-pop);
+  color: var(--text-1);
+  font-size: var(--text-s);
+  line-height: 1.45;
+  pointer-events: auto;
+}
+
+.coach-callout[hidden] {
+  display: none;
+}
+
+/* The arrow: a rotated square on the edge that faces the anchor, at --arrow along that edge. */
+.coach-callout::before {
+  content: '';
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  background: var(--surface-2);
+  box-shadow: -1px -1px 0 0 var(--border-strong);
+  transform: rotate(45deg);
+}
+
+.coach-callout.is-bottom::before {
+  top: -5px;
+  left: calc(var(--arrow) - 5px);
+}
+
+.coach-callout.is-top::before {
+  bottom: -5px;
+  left: calc(var(--arrow) - 5px);
+  transform: rotate(225deg);
+}
+
+.coach-callout.is-right::before {
+  left: -5px;
+  top: calc(var(--arrow) - 5px);
+  transform: rotate(-45deg);
+}
+
+.coach-callout.is-left::before {
+  right: -5px;
+  top: calc(var(--arrow) - 5px);
+  transform: rotate(135deg);
+}
+
+.coach-callout-text {
+  position: relative;
+}
+
+.coach-callout-close {
+  position: relative;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: -2px -2px 0 0;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 16px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.coach-callout-close:hover {
+  color: var(--text-1);
+  background: var(--surface-4);
+}
+
+/*
+ * Reduced motion: the global rule only shortens animations to 1 ms, which would turn an endless pulse into a
+ * strobe, so the tutorial's animations are switched off outright and the ring gets a still halo instead.
+ */
+@media (prefers-reduced-motion: reduce) {
+  .coach-ring,
+  .guide-bar.is-flash {
+    animation: none !important;
+  }
+
+  .coach-ring {
+    box-shadow: 0 0 0 3px var(--accent-dim);
+  }
+}
+
+/* ---- Welcome ------------------------------------------------------------ */
+
+.modal-welcome {
+  width: min(760px, 100%);
+}
+
+.modal-welcome .modal-header h2 {
+  font-size: var(--text-xl);
+}
+
+.welcome-keys {
+  display: contents;
+}
+
+.welcome-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.welcome-lead {
+  font-size: var(--text-l);
+  color: var(--text-1);
+  line-height: 1.4;
+}
+
+.welcome-text {
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
+.welcome-text strong {
+  color: var(--text-1);
+  white-space: nowrap;
+}
+
+.welcome-honest {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+  color: var(--text-3);
+  line-height: 1.5;
+}
+
+.welcome-page {
+  font-size: var(--text-s);
+  margin-right: var(--space-3);
+}
+
+.flow-diagram {
+  display: block;
+  max-height: 210px;
+}
+
+.flow-tag {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.flow-small {
+  font-family: var(--font-mono);
+  font-size: 8px;
+  font-weight: 700;
+}
+
+.flow-caption {
+  font-size: 10px;
+}
+
+.welcome-panels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-6);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.welcome-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+}
+
+.welcome-panel h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-l);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text-1);
+}
+
+.welcome-panel p {
+  color: var(--text-2);
+  line-height: 1.5;
+  font-size: var(--text-m);
+}
+
+.welcome-n {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--accent-dim);
+  color: var(--accent-text);
+  font-size: var(--text-s);
+  font-weight: 700;
+}
+
+.welcome-arrow {
+  position: absolute;
+  right: calc(-1 * var(--space-6) / 2 - 7px);
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-3);
+  font-size: var(--text-l);
+}
+
+.welcome-art {
+  width: 56px;
+  height: 56px;
+  flex: none;
+}
+
+.welcome-art-import {
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--accent-text);
+  border-radius: var(--radius-m);
+  color: var(--accent-text);
+}
+
+.welcome-rights {
+  text-align: center;
+  color: var(--text-3);
+  font-size: var(--text-s);
+}

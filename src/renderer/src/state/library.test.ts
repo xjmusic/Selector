@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_SETTINGS, type LibrarySnapshot, type SelectorRecord } from '@shared/types'
+import { DEFAULT_ONBOARDING, DEFAULT_SETTINGS, type LibrarySnapshot, type SelectorRecord } from '@shared/types'
 import { applyEvent, isProviderSyncing, isSyncActive, keptDownloadsFrom, syncKey, type LibraryData } from './library'
 
 const base: LibraryData = {
@@ -25,6 +25,11 @@ describe('applyEvent', () => {
       beatport: { provider: 'beatport' as const, ...connection },
     }
     expect(applyEvent(base, { type: 'connections-changed', connections }).connections).toBe(connections)
+  })
+
+  it('leaves the state alone for the tutorial and menu events, which other stores handle', () => {
+    expect(applyEvent(base, { type: 'onboarding-changed', onboarding: DEFAULT_ONBOARDING })).toBe(base)
+    expect(applyEvent(base, { type: 'menu-command', command: 'show-welcome' })).toBe(base)
   })
 
   it('tracks acquisitions while in flight and forgets them at a terminal stage', () => {
