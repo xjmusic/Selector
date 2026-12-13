@@ -1,0 +1,404 @@
+/**
+ * Analysis of records (README 8e, 9d, 9g): runs the dsp worker over a
+ * record's audio, stores the result through the bridge, and keeps what the
+ * session planner and the screens need in memory.
+ *
+ * - `analyzeRecordNow` / `refreshForGrid` / `ensureAnalyzed` do the work;
+ * - `useAnalysis` exposes per-record progress to React;
+ * - `getAnalysisCached` / `getWaveformCached` are synchronous reads (the
+ *   planner needs a synchronous lookup), filled by `loadAnalysis` / `loadWaveform`;
+ * - `startBackgroundAnalysis` analyses newly acquired records one at a time.
+ */
+import { create } from 'zustand'
+import { gridKey } from '@shared/grid'
+import { ANALYSIS_VERSION } from '@shared/types'
+import type { BeatGrid, RecordAnalysis, RecordId, SelectorRecord, WaveformData } from '@shared/types'
+import type { AnalysisStage } from '@dsp/analyze'
+import { useLibrary } from '../state/library'
+import { TaggedLru, analysisAttemptKey, analysisNeedOf } from './analysisCache'
+import { loadRecordAudio, type LoadedAudio } from './decode'
+import { getDspClient } from './dspClient'
+
+export type AnalysisPhase = 'queued' | 'decoding' | 'analysing' | 'saving' | 'done' | 'error'
+
+export interface AnalysisJobState {
+  phase: AnalysisPhase
+  /** 0..1 across the whole job. */
+  progress: number
+  /** Which part of the analysis is running, while `phase` is `analysing`. */
+  stage?: AnalysisStage
+  error?: string
+}
+
+interface AnalysisStore {
+  /** Latest job per record. Entries stay after `done` / `error` until the record goes away. */
+  jobs: Record<RecordId, AnalysisJobState>
+  /** Bumped whenever a cached analysis or waveform changes, so components reading the caches re-render. */
+  revision: number
+}
+
+export const useAnalysis = create<AnalysisStore>(() => ({ jobs: {}, revision: 0 }))
+
+function setJob(recordId: RecordId, job: AnalysisJobState): void {
+  useAnalysis.setState((state) => ({ jobs: { ...state.jobs, [recordId]: job } }))
+}
+
+const bumpRevision = (): void => useAnalysis.setState((state) => ({ revision: state.revision + 1 }))
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+const recordOf = (recordId: RecordId): SelectorRecord | undefined => useLibrary.getState().library.records.find((r) => r.id === recordId)
+
+// --- caches -----------------------------------------------------------------
+
+/** Analyses are small (a few numbers per beat); a whole evening's collection fits. */
+const analyses = new TaggedLru<RecordAnalysis>(512)
+/** Waveforms are ~100 bytes per second and band; only the records on screen or on deck are needed. */
+const waveforms = new TaggedLru<WaveformData>(48)
+const analysisLoads = new Map<RecordId, Promise<RecordAnalysis | null>>()
+const waveformLoads = new Map<RecordId, Promise<WaveformData | null>>()
+
+const analysisTag = (record: SelectorRecord | undefined): string => record?.analysisKey ?? ''
+const waveformTag = (record: SelectorRecord | undefined): string => `${record?.audio?.importedAt ?? ''}`
+
+/** The cached analysis of a record if it is in memory and still current, else null. Never touches the disk. */
+export function getAnalysisCached(recordId: RecordId): RecordAnalysis | null {
+  const record = recordOf(recordId)
+  if (!record?.analysisKey) return null
+  return analyses.get(recordId, analysisTag(record)) ?? null
+}
+
+export function getWaveformCached(recordId: RecordId): WaveformData | null {
+  const record = recordOf(recordId)
+  if (!record?.audio) return null
+  return waveforms.get(recordId, waveformTag(record)) ?? null
+}
+
+/** The stored analysis of a record (memory first, then the library); null when it has none. */
+export function loadAnalysis(recordId: RecordId): Promise<RecordAnalysis | null> {
+  const cached = getAnalysisCached(recordId)
+  if (cached) return Promise.resolve(cached)
+  const record = recordOf(recordId)
+  if (record && !record.analysisKey) return Promise.resolve(null)
+  let pending = analysisLoads.get(recordId)
+  if (!pending) {
+    const tagAtStart = analysisTag(record)
+    pending = window.selector.library
+      .getAnalysis(recordId)
+      .then((analysis) => {
+        // If the record was re-analysed while this read was in flight, what came back may already be stale.
+        if (analysis && analysisTag(recordOf(recordId)) === tagAtStart && tagAtStart !== '') {
+          analyses.set(recordId, tagAtStart, analysis)
+          bumpRevision()
+        }
+        return analysis
+      })
+      .finally(() => analysisLoads.delete(recordId))
+    analysisLoads.set(recordId, pending)
+  }
+  return pending
+}
+
+/** Loads the analyses of many records into the cache, e.g. a playlist before a session starts. */
+export async function loadAnalyses(recordIds: readonly RecordId[]): Promise<void> {
+  await Promise.all(recordIds.map((id) => loadAnalysis(id).catch(() => null)))
+}
+
+export function loadWaveform(recordId: RecordId): Promise<WaveformData | null> {
+  const cached = getWaveformCached(recordId)
+  if (cached) return Promise.resolve(cached)
+  const record = recordOf(recordId)
+  if (record && !record.audio) return Promise.resolve(null)
+  let pending = waveformLoads.get(recordId)
+  if (!pending) {
+    const tagAtStart = waveformTag(record)
+    pending = window.selector.library
+      .getWaveform(recordId)
+      .then((waveform) => {
+        if (waveform && waveformTag(recordOf(recordId)) === tagAtStart && tagAtStart !== '') {
+          waveforms.set(recordId, tagAtStart, waveform)
+          bumpRevision()
+        }
+        return waveform
+      })
+      .finally(() => waveformLoads.delete(recordId))
+    waveformLoads.set(recordId, pending)
+  }
+  return pending
+}
+
+/** Drops cache entries (and finished job states) whose record changed underneath them or is gone. */
+function reconcile(records: readonly SelectorRecord[]): void {
+  const byId = new Map(records.map((record) => [record.id, record]))
+  let changed = false
+  for (const id of analyses.keys()) {
+    if (analyses.tagOf(id) !== analysisTag(byId.get(id))) {
+      analyses.delete(id)
+      changed = true
+    }
+  }
+  for (const id of waveforms.keys()) {
+    const record = byId.get(id)
+    if (!record?.audio || waveforms.tagOf(id) !== waveformTag(record)) {
+      waveforms.delete(id)
+      changed = true
+    }
+  }
+  const { jobs } = useAnalysis.getState()
+  const gone = Object.keys(jobs).filter((id) => !byId.has(id))
+  if (gone.length > 0) {
+    const kept = { ...jobs }
+    for (const id of gone) delete kept[id]
+    useAnalysis.setState({ jobs: kept })
+  }
+  if (changed) bumpRevision()
+}
+
+let reconciling = false
+function watchLibrary(): void {
+  if (reconciling) return
+  reconciling = true
+  let previous = useLibrary.getState().library.records
+  useLibrary.subscribe((state) => {
+    if (state.library.records === previous) return
+    previous = state.library.records
+    reconcile(previous)
+  })
+}
+
+// --- decoded audio, kept briefly --------------------------------------------
+
+/**
+ * Nudging a grid re-reads the same file again and again; the last decoded
+ * record is kept for a short while so only the first nudge pays for decoding.
+ */
+const DECODED_KEEP_MS = 45_000
+let decoded: { key: string; audio: LoadedAudio } | null = null
+let decodedTimer: ReturnType<typeof setTimeout> | undefined
+
+async function decodedAudioOf(record: SelectorRecord): Promise<LoadedAudio> {
+  const key = `${record.id}|${record.audio?.importedAt ?? ''}`
+  if (decoded?.key !== key) {
+    decoded = null
+    decoded = { key, audio: await loadRecordAudio(record.id, record.audio?.importedAt) }
+  }
+  if (decodedTimer !== undefined) clearTimeout(decodedTimer)
+  decodedTimer = setTimeout(() => {
+    decoded = null
+    decodedTimer = undefined
+  }, DECODED_KEEP_MS)
+  return decoded.audio
+}
+
+// --- doing the work ---------------------------------------------------------
+
+const inFlight = new Map<string, Promise<RecordAnalysis>>()
+
+function requireRecord(recordId: RecordId): SelectorRecord {
+  const record = recordOf(recordId)
+  if (!record) throw new Error(`Record ${recordId} is not in the library.`)
+  if (!record.audio) throw new Error(`"${record.title}" has no audio file to analyse.`)
+  return record
+}
+
+async function store(recordId: RecordId, analysis: RecordAnalysis, waveform: WaveformData | undefined, audio: LoadedAudio): Promise<void> {
+  const api = window.selector.library
+  const before = recordOf(recordId)
+  if (
+    before?.audio &&
+    (before.audio.durationSec !== audio.durationSec || before.audio.sampleRate !== audio.sampleRate || before.audio.channels !== audio.channels.length)
+  ) {
+    await api.setAudioInfo(recordId, { durationSec: audio.durationSec, sampleRate: audio.sampleRate, channels: audio.channels.length })
+  }
+  if (waveform) {
+    await api.saveWaveform(recordId, waveform)
+  }
+  const saved = await api.saveAnalysis(recordId, analysis)
+  analyses.set(recordId, analysisTag(saved), analysis)
+  if (waveform) waveforms.set(recordId, waveformTag(saved), waveform)
+  bumpRevision()
+}
+
+function run(recordId: RecordId, flightKey: string, work: (record: SelectorRecord) => Promise<RecordAnalysis>): Promise<RecordAnalysis> {
+  const existing = inFlight.get(flightKey)
+  if (existing) return existing
+  watchLibrary()
+  const promise = (async () => {
+    try {
+      const record = requireRecord(recordId)
+      const analysis = await work(record)
+      setJob(recordId, { phase: 'done', progress: 1 })
+      return analysis
+    } catch (error) {
+      setJob(recordId, { phase: 'error', progress: 0, error: messageOf(error) })
+      throw error
+    } finally {
+      inFlight.delete(flightKey)
+    }
+  })()
+  inFlight.set(flightKey, promise)
+  return promise
+}
+
+/**
+ * Full analysis of a record's audio, saved to the library (analysis, waveform,
+ * audio facts). Uses `options.grid`, else the grid set on the record, else the
+ * grid the analysis detects. Concurrent calls for the same record and grid share one run.
+ */
+export function analyzeRecordNow(recordId: RecordId, options: { grid?: BeatGrid } = {}): Promise<RecordAnalysis> {
+  const requested = options.grid ?? recordOf(recordId)?.prep.grid
+  return run(recordId, `${recordId}|full|${requested ? gridKey(requested) : 'auto'}`, async (record) => {
+    setJob(recordId, { phase: 'decoding', progress: 0 })
+    const audio = await decodedAudioOf(record)
+    setJob(recordId, { phase: 'analysing', progress: 0.1 })
+    const { analysis, waveform } = await getDspClient().analyze(
+      { recordId, channels: audio.channels, sampleRate: audio.sampleRate, ...(requested ? { grid: requested } : {}) },
+      { onProgress: (fraction, stage) => setJob(recordId, { phase: 'analysing', progress: 0.1 + 0.8 * fraction, ...(stage ? { stage } : {}) }) },
+    )
+    setJob(recordId, { phase: 'saving', progress: 0.92 })
+    await store(recordId, analysis, waveform, audio)
+    return analysis
+  })
+}
+
+/**
+ * The cheap path after the grid moved: recomputes only what depends on the
+ * grid (beat count, per-beat energies, low pattern) and keeps key, loudness,
+ * bands and waveform. Falls back to a full analysis when there is nothing current to build on.
+ */
+export function refreshForGrid(recordId: RecordId, grid: BeatGrid): Promise<RecordAnalysis> {
+  return run(recordId, `${recordId}|grid|${gridKey(grid)}`, async (record) => {
+    const base = getAnalysisCached(recordId) ?? (await window.selector.library.getAnalysis(recordId))
+    if (!base || base.version !== ANALYSIS_VERSION) {
+      // The outer run owns this record's job state; do the full work inline rather than through a second run.
+      setJob(recordId, { phase: 'decoding', progress: 0 })
+      const audio = await decodedAudioOf(record)
+      setJob(recordId, { phase: 'analysing', progress: 0.1 })
+      const full = await getDspClient().analyze(
+        { recordId, channels: audio.channels, sampleRate: audio.sampleRate, grid },
+        { onProgress: (fraction, stage) => setJob(recordId, { phase: 'analysing', progress: 0.1 + 0.8 * fraction, ...(stage ? { stage } : {}) }) },
+      )
+      setJob(recordId, { phase: 'saving', progress: 0.92 })
+      await store(recordId, full.analysis, full.waveform, audio)
+      return full.analysis
+    }
+    if (base.gridKey === gridKey(grid) && record.analysisKey && analysisNeedOf({ ...record, prep: { ...record.prep, grid } }) === 'none') return base
+    setJob(recordId, { phase: 'decoding', progress: 0 })
+    const audio = await decodedAudioOf(record)
+    setJob(recordId, { phase: 'analysing', progress: 0.3 })
+    const analysis = await getDspClient().refresh({ analysis: base, channels: audio.channels, sampleRate: audio.sampleRate, grid })
+    setJob(recordId, { phase: 'saving', progress: 0.9 })
+    await store(recordId, analysis, undefined, audio)
+    return analysis
+  })
+}
+
+/**
+ * Makes sure the record's cached analysis is current for its grid, doing as
+ * little as possible: nothing, the grid-only refresh, or the full analysis.
+ * Resolves to the current analysis, or null for a record without audio.
+ */
+export async function ensureAnalyzed(record: SelectorRecord): Promise<RecordAnalysis | null> {
+  const need = analysisNeedOf(record)
+  if (!record.audio) return null
+  if (need === 'none') return loadAnalysis(record.id)
+  if (need === 'grid' && record.prep.grid) return refreshForGrid(record.id, record.prep.grid)
+  return analyzeRecordNow(record.id)
+}
+
+// --- background queue -------------------------------------------------------
+
+let backgroundStarted = false
+let backgroundPauses = 0
+let backgroundBusy = false
+/** Records whose last automatic attempt failed, by attempt identity: not retried until the audio or grid changes. */
+const failedAttempts = new Map<RecordId, string>()
+
+function nextBackgroundRecord(): SelectorRecord | undefined {
+  return useLibrary.getState().library.records.find((record) => {
+    if (analysisNeedOf(record) === 'none') return false
+    return failedAttempts.get(record.id) !== analysisAttemptKey(record)
+  })
+}
+
+async function pumpBackground(): Promise<void> {
+  if (backgroundBusy || backgroundPauses > 0 || !backgroundStarted) return
+  backgroundBusy = true
+  try {
+    for (;;) {
+      if (backgroundPauses > 0) break
+      const record = nextBackgroundRecord()
+      if (!record) break
+      const attempt = analysisAttemptKey(record)
+      if (!useAnalysis.getState().jobs[record.id] || useAnalysis.getState().jobs[record.id].phase === 'done') {
+        setJob(record.id, { phase: 'queued', progress: 0 })
+      }
+      try {
+        await ensureAnalyzed(record)
+        // The record in the store is replaced by the library-changed event; if that has not landed yet
+        // the same record would be picked again, so wait for the store to catch up.
+        await waitFor(() => {
+          const current = recordOf(record.id)
+          return !current || analysisNeedOf(current) === 'none' || analysisAttemptKey(current) !== attempt
+        })
+      } catch {
+        // The error is on the record's job state for the UI; one automatic attempt per audio file and grid is enough.
+        failedAttempts.set(record.id, attempt)
+      }
+    }
+  } finally {
+    backgroundBusy = false
+  }
+}
+
+function waitFor(done: () => boolean, timeoutMs = 3000): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const deadline = Date.now() + timeoutMs
+    const tick = (): void => {
+      if (done() || Date.now() > deadline) resolve()
+      else setTimeout(tick, 30)
+    }
+    tick()
+  })
+}
+
+/**
+ * Starts analysing records as they acquire audio (and re-analysing them when
+ * their grid changes), one at a time, for as long as the app runs. Idempotent.
+ * Does nothing under the automated smoke test, which drives the library itself.
+ */
+export function startBackgroundAnalysis(): void {
+  if (backgroundStarted) return
+  backgroundStarted = true
+  void useLibrary
+    .getState()
+    .init()
+    .then(() => {
+      if (useLibrary.getState().appInfo?.smoke) {
+        backgroundStarted = false
+        return
+      }
+      watchLibrary()
+      useLibrary.subscribe((state, previous) => {
+        if (state.library.records !== previous.library.records) void pumpBackground()
+      })
+      void pumpBackground()
+    })
+    .catch(() => {
+      backgroundStarted = false
+    })
+}
+
+/**
+ * Holds the background queue (the job in flight still finishes) until the
+ * returned function is called. For flows that import and analyse records
+ * themselves and must not race the queue for them.
+ */
+export function pauseBackgroundAnalysis(): () => void {
+  backgroundPauses += 1
+  let resumed = false
+  return () => {
+    if (resumed) return
+    resumed = true
+    backgroundPauses -= 1
+    void pumpBackground()
+  }
+}

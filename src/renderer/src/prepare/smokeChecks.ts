@@ -1,0 +1,162 @@
+/**
+ * Smoke check for the Prepare screen: a record goes through the real
+ * workflow — the session store, the editing reducers, autosave through the
+ * bridge, "Confirm prepared" — and must come out `prepared`. Registered when
+ * the screen module is loaded (App imports it at start-up).
+ */
+import { beatCountFor } from '@core/grid'
+import { analyzeStructure } from '@core/structure'
+import type { RecordId, SelectorRecord } from '@shared/types'
+import { getAnalysisCached, getWaveformCached, loadWaveform } from '../audio/analysisService'
+import { createDemoRecords, type DemoSpec } from '../audio/demo'
+import { registerSmokeCheck, smokeAssert, smokeWaitFor } from '../smoke'
+import { statusOf, useLibrary } from '../state/library'
+import { useNav } from '../state/nav'
+import { Audition } from './audition'
+import { clicksBetween } from './metronome'
+import { addMarker, deleteMarker, moveMarker, setGrid, setPrimeDrop } from './prepEdit'
+import { closeRecord, confirmPrepared, currentPrep, editPrep, flushSave, isDirty, openRecord, redoEdit, undoEdit, usePrepare } from './session'
+import { buildPyramid, sampleEnvelope } from './waveformLod'
+
+const recordOf = (recordId: RecordId): SelectorRecord | undefined => useLibrary.getState().library.records.find((r) => r.id === recordId)
+
+registerSmokeCheck(
+  'prepare',
+  async () => {
+    const api = window.selector.library
+    await useLibrary.getState().init()
+    const spec: DemoSpec = {
+      title: 'Smoke Prepare',
+      bpm: 126,
+      keyTonic: 9,
+      mode: 'minor',
+      seed: 11,
+      structure: [
+        { kind: 'intro', bars: 2 },
+        { kind: 'break', bars: 2 },
+        { kind: 'drop', bars: 4, prime: true },
+        { kind: 'break', bars: 2 },
+        { kind: 'drop', bars: 2 },
+        { kind: 'outro', bars: 2 },
+      ],
+    }
+    const nav = useNav.getState()
+    const navBefore = { screen: nav.screen, recordId: nav.recordId }
+    let playlistId: string | undefined
+    const audition = new Audition()
+    try {
+      playlistId = await createDemoRecords({ specs: [spec], playlistName: `Smoke prepare ${Date.now()}` })
+      const recordId = useLibrary.getState().library.playlists.find((p) => p.id === playlistId)?.recordIds[0]
+      smokeAssert(recordId, 'the demo record was not created')
+      const demo = recordOf(recordId)
+      smokeAssert(demo?.audio && statusOf(demo) === 'prepared', 'the demo record did not arrive prepared')
+      const truth = demo.prep
+      const truthGrid = truth.grid
+      const primeBeat = truth.markers.find((m) => m.id === truth.primeDropMarkerId)?.beat
+      smokeAssert(truthGrid && primeBeat !== undefined, 'the demo record has no grid or Prime Drop')
+
+      // --- the session: wipe the labels, as if the record had just been acquired ---
+      openRecord(demo)
+      for (const marker of truth.markers) editPrep((prep) => deleteMarker(prep, marker.id))
+      smokeAssert(currentPrep().markers.length === 0 && !currentPrep().confirmed, 'deleting the labels did not withdraw the confirmation')
+      smokeAssert(isDirty(usePrepare.getState()), 'the session does not know it has unsaved edits')
+      smokeAssert(await flushSave(), `the draft could not be saved: ${usePrepare.getState().saveError}`)
+      await smokeWaitFor('the unconfirmed draft to reach the library', () => {
+        const record = recordOf(recordId)
+        return record !== undefined && statusOf(record) === 'acquired' && record.prep.markers.length === 0
+      })
+
+      // --- a grid edit and its undo, through the history ---
+      editPrep((prep) => setGrid(prep, { bpm: truthGrid.bpm + 0.5, firstBeatSec: truthGrid.firstBeatSec }))
+      smokeAssert(currentPrep().grid?.bpm === truthGrid.bpm + 0.5, 'the grid edit was not applied')
+      undoEdit()
+      smokeAssert(currentPrep().grid?.bpm === truthGrid.bpm, 'undo did not restore the grid')
+      redoEdit()
+      undoEdit()
+
+      // --- label it again through the reducers; one label goes down wrong and is dragged into place ---
+      const invalid = analyzeStructure(currentPrep(), beatCountFor(truthGrid, demo.audio.durationSec ?? 0))
+      smokeAssert(!invalid.valid && invalid.issues.some((issue) => issue.code === 'prime.missing'), 'an unlabelled record passed validation')
+      let primeId: string | undefined
+      for (const marker of truth.markers) {
+        const misplaced = marker.beat === primeBeat ? marker.beat + 1 : marker.beat
+        let added: string | undefined
+        editPrep((prep) => {
+          const result = addMarker(prep, misplaced, marker.kind)
+          added = result.markerId
+          return result.prep
+        })
+        smokeAssert(added, `a ${marker.kind} could not be added at beat ${misplaced}`)
+        if (marker.beat === primeBeat) primeId = added
+      }
+      smokeAssert(primeId, 'the Prime Drop label was not created')
+      const prime = primeId
+      editPrep((prep) => moveMarker(prep, prime, primeBeat), { key: 'smoke-drag' })
+      editPrep((prep) => setPrimeDrop(prep, prime))
+      const prep = currentPrep()
+      smokeAssert(prep.markers.length === truth.markers.length && prep.primeDropMarkerId === prime, 'the labels were not all restored')
+      const structure = analyzeStructure(prep, beatCountFor(truthGrid, demo.audio.durationSec ?? 0))
+      smokeAssert(structure.valid && structure.prime?.primeDropBeat === primeBeat, `the relabelled record is not valid: ${structure.issues.map((i) => i.code).join(', ')}`)
+      smokeAssert(
+        structure.sections.some((s) => s.role === 'preprime-break') && structure.sections.some((s) => s.role === 'postprime-break'),
+        'the Preprime and Postprime Breaks were not derived',
+      )
+
+      // --- confirm ---
+      await confirmPrepared()
+      const confirmed = recordOf(recordId)
+      smokeAssert(confirmed && statusOf(confirmed) === 'prepared', `after Confirm prepared the record is ${confirmed ? statusOf(confirmed) : 'missing'}`)
+      smokeAssert(confirmed.prep.confirmed && confirmed.prep.markers.length === truth.markers.length, 'the confirmed preparation in the library is not the one that was edited')
+      smokeAssert(currentPrep().confirmed && !isDirty(usePrepare.getState()), 'the session is not clean after confirming')
+      const analysis = getAnalysisCached(recordId)
+      smokeAssert(analysis && analyzeStructure(confirmed.prep, analysis.beatCount, analysis).sections.every((s) => s.beats === 0 || s.energy), 'sections have no energy after confirming')
+
+      // --- what the canvases draw from ---
+      const waveform = getWaveformCached(recordId) ?? (await loadWaveform(recordId))
+      smokeAssert(waveform && waveform.low.length > 0, 'the waveform is missing')
+      const pyramid = buildPyramid(waveform)
+      const envelope = new Float32Array(600)
+      sampleEnvelope(pyramid, 'low', 0, waveform.durationSec / envelope.length, envelope)
+      smokeAssert(envelope.some((v) => v > 0.2), 'the low band of the overview is empty')
+
+      // --- the audible check: the original audio decodes, plays, and its clicks follow the grid ---
+      const audio = await audition.load(recordId, confirmed.audio?.importedAt)
+      smokeAssert(audio && Math.abs(audio.durationSec - waveform.durationSec) < 0.05 && audio.peak > 0.05, 'the audition did not decode the audio')
+      const meter = confirmed.prep.meter
+      smokeAssert(meter, 'the confirmed preparation has no meter')
+      audition.gridSource = () => ({ grid: truthGrid, meter, beatCount: analysis.beatCount })
+      const clicks = clicksBetween(truthGrid, meter, 0, audio.durationSec, analysis.beatCount)
+      smokeAssert(clicks.length === analysis.beatCount && clicks[0].accent && !clicks[1].accent, 'the metronome does not follow the grid')
+      audition.seek(1)
+      await audition.play()
+      smokeAssert(audition.playing, 'the audition did not start')
+      await smokeWaitFor('the audition to advance', () => audition.position() > 1.1, 3000)
+      audition.pause()
+      smokeAssert(!audition.playing && audition.position() > 1.1, 'the audition did not pause where it was')
+
+      // --- the screen itself mounts on this record ---
+      useNav.getState().go('prepare', { recordId })
+      await smokeWaitFor('the Prepare workbench to mount', () => document.querySelector('[data-testid="prepare-detail-canvas"]'), 5000)
+      await smokeWaitFor('the screen to show the record as prepared', () => {
+        const button = document.querySelector<HTMLButtonElement>('[data-testid="prepare-confirm"]')
+        return button?.disabled === true && button.textContent?.includes('Prepared')
+      })
+      const bpmField = document.querySelector<HTMLInputElement>('[data-testid="prepare-bpm"]')
+      smokeAssert(bpmField?.value === truthGrid.bpm.toFixed(2), `the BPM field shows ${bpmField?.value}, expected ${truthGrid.bpm.toFixed(2)}`)
+      smokeAssert(document.querySelectorAll('[data-testid="prepare-markers"] tbody tr').length === truth.markers.length, 'the label table does not list every label')
+      const canvas = document.querySelector<HTMLCanvasElement>('[data-testid="prepare-detail-canvas"]')
+      smokeAssert(canvas && canvas.width > 1 && canvas.height > 1, 'the detail canvas has no size')
+    } finally {
+      audition.dispose()
+      useNav.getState().go(navBefore.screen, { recordId: navBefore.recordId })
+      await flushSave().catch(() => false)
+      closeRecord()
+      if (playlistId) {
+        const playlist = (await api.get()).playlists.find((p) => p.id === playlistId)
+        for (const id of playlist?.recordIds ?? []) await api.deleteRecord(id).catch(() => undefined)
+        await api.deletePlaylist(playlistId).catch(() => undefined)
+      }
+    }
+  },
+  60000,
+)

@@ -1,0 +1,82 @@
+import type { ConnectionProvider, SyncProvider } from '@shared/types'
+import { useLibrary } from '@renderer/state/library'
+import { ConnectionCard } from './ConnectionCard'
+import { RemotePlaylists } from './RemotePlaylists'
+import './connections.css'
+
+const PROVIDERS: readonly ConnectionProvider[] = ['spotify', 'youtube', 'beatport']
+const SYNC_PROVIDERS: readonly SyncProvider[] = ['spotify', 'youtube']
+
+export function ConnectionsScreen() {
+  const connections = useLibrary((s) => s.connections)
+  const reload = useLibrary((s) => s.reload)
+  const connectionsError = useLibrary((s) => s.connectionsError)
+  // Unknown (app info not loaded) is not a reason to alarm anyone: warn only on a definite "not encrypted".
+  const secretsUnencrypted = useLibrary((s) => s.appInfo?.secretsEncrypted === false)
+
+  if (!connections) {
+    return (
+      <div className="screen">
+        <div className="empty" role="alert">
+          <h2>Connections are unavailable</h2>
+          <p>The app could not read the state of your accounts.</p>
+          {connectionsError && <p className="error-text">{connectionsError}</p>}
+          <button type="button" className="btn" onClick={() => void reload()}>
+            Try again
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  const connectedSync = SYNC_PROVIDERS.filter((p) => connections[p].connected)
+
+  return (
+    <div className="screen">
+      <header className="screen-header">
+        <div className="grow">
+          <h1>Connections</h1>
+          <p className="muted">Playlists come from Spotify and YouTube. The music itself is bought on Beatport.</p>
+        </div>
+      </header>
+      <div className="screen-scroll col gap-6">
+        {secretsUnencrypted && (
+          <div className="secrets-warning" role="alert" data-testid="secrets-warning">
+            {/* Drawn here: the shared icon set has no warning sign. Same stroke style as Icon. */}
+            <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+              <path d="M10 3l7.5 13.5h-15zM10 8.5v4M10 14.6v.1" />
+            </svg>
+            <div>
+              <strong>Sign-in tokens are stored without encryption on this computer.</strong>
+              <p>
+                Selector could not reach an operating-system keychain, so the tokens and client secrets for your accounts are kept in a plain file that
+                only your user account can read. On Linux, install and unlock a keyring (GNOME Keyring or KWallet), restart Selector, then disconnect
+                and connect each account again so its tokens are stored encrypted.
+              </p>
+            </div>
+          </div>
+        )}
+        <div className="connection-grid">
+          {PROVIDERS.map((provider) => (
+            <ConnectionCard key={provider} state={connections[provider]} />
+          ))}
+        </div>
+
+        <section className="col gap-4" aria-label="Playlists to sync">
+          <div>
+            <h2>Playlists to sync</h2>
+            <p className="muted">Every track of a synced playlist becomes a record in your library, starting out as Wanted.</p>
+          </div>
+          {connectedSync.length === 0 ? (
+            <div className="panel">
+              <div className="panel-body muted">Connect Spotify or YouTube above to choose playlists.</div>
+            </div>
+          ) : (
+            // Keyed by account so signing in as someone else refetches the list.
+            connectedSync.map((provider) => <RemotePlaylists key={`${provider}:${connections[provider].accountName ?? ''}`} provider={provider} />)
+          )}
+        </section>
+      </div>
+    </div>
+  )
+}

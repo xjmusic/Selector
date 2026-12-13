@@ -1,0 +1,296 @@
+import { useEffect, useMemo, useState } from 'react'
+import type { PlaylistId } from '@shared/types'
+import { getAnalysisCached, loadAnalyses, useAnalysis } from '../audio/analysisService'
+import { DEMO_STAGE_LABEL as DEMO_STAGE, addDemoRecords, useDemoJob } from '../audio/demoJob'
+import { ProviderIcon } from '../components/badges'
+import { normalizeSetting, parseSettingInput, SETTING_LIMITS } from '../screens/settings/settingsFields'
+import { sessionActions, useSession } from '../session/store'
+import { useLibrary } from '../state/library'
+import { useNav } from '../state/nav'
+import { attempt, errorMessage, toast } from '../state/toasts'
+import { LogPanel } from './LogPanel'
+import { defaultPlaylistId, likelyPlayable, summarisePlaylist } from './preflightModel'
+import { formatBarBeat, formatElapsed } from './timelineMath'
+
+/** README 9a: the tempo is chosen before playback and the session sticks to it. */
+function TempoField({ disabled }: { disabled: boolean }) {
+  const targetBpm = useLibrary((s) => s.settings.targetBpm)
+  const [text, setText] = useState(String(targetBpm))
+  useEffect(() => setText(String(targetBpm)), [targetBpm])
+  const limits = SETTING_LIMITS.targetBpm
+
+  const commit = (value: number | null): void => {
+    if (value === null) {
+      setText(String(targetBpm))
+      return
+    }
+    setText(String(value))
+    if (value !== targetBpm) void attempt('Could not set the target tempo', () => window.selector.settings.set({ targetBpm: value }))
+  }
+  return (
+    <div className="pf-tempo">
+      <label className="field-label" htmlFor="pf-target-bpm">
+        Target tempo
+      </label>
+      <div className="pf-tempo-row">
+        <button type="button" className="btn btn-icon" disabled={disabled} onClick={() => commit(normalizeSetting('targetBpm', targetBpm - 1))} aria-label="One BPM slower">
+          −
+        </button>
+        <input
+          id="pf-target-bpm"
+          className="input num pf-tempo-input"
+          inputMode="decimal"
+          value={text}
+          disabled={disabled}
+          onChange={(event) => setText(event.target.value)}
+          onBlur={() => commit(parseSettingInput('targetBpm', text))}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') commit(parseSettingInput('targetBpm', text))
+          }}
+          data-testid="perform-target-bpm"
+        />
+        <button type="button" className="btn btn-icon" disabled={disabled} onClick={() => commit(normalizeSetting('targetBpm', targetBpm + 1))} aria-label="One BPM faster">
+          +
+        </button>
+        <span className="pf-tempo-unit">BPM</span>
+      </div>
+      <span className="field-hint">
+        Every record is time-stretched to this tempo without changing its pitch, and the session sticks to it ({limits.min}–{limits.max}).
+      </span>
+    </div>
+  )
+}
+
+function Preparing() {
+  const detail = useSession((s) => s.statusDetail)
+  const progress = useSession((s) => s.startProgress)
+  const decks = useSession((s) => s.decks)
+  const records = useLibrary((s) => s.library.records)
+  return (
+    <div className="pf-preparing" role="status" data-testid="perform-preparing">
+      <span className="spinner" />
+      <h2>Getting the first records ready</h2>
+      <p className="muted">{detail ?? 'Preparing…'}</p>
+      <div className="progress pf-preparing-bar">
+        <span style={{ width: `${Math.round(progress * 100)}%` }} />
+      </div>
+      <ul className="pf-preparing-decks">
+        {Object.values(decks).map((deck) => (
+          <li key={deck.playId}>
+            <span className="truncate grow">{records.find((r) => r.id === deck.recordId)?.title ?? deck.recordId}</span>
+            <span className="num faint">{deck.status === 'preparing' ? `stretching ${Math.round(deck.progress * 100)}%` : deck.status}</span>
+            <div className="progress">
+              <span style={{ width: `${Math.round((deck.status === 'preparing' ? deck.progress : 1) * 100)}%` }} />
+            </div>
+          </li>
+        ))}
+      </ul>
+      <button type="button" className="btn" onClick={() => sessionActions.stop()}>
+        Cancel
+      </button>
+    </div>
+  )
+}
+
+/** Shown while nothing plays: choose the playlist and the tempo, see what is playable and why the rest is not, start. */
+export function Preflight() {
+  const status = useSession((s) => s.status)
+  const stoppedBeat = useSession((state) => state.beat)
+  const lastError = useSession((s) => s.lastError)
+  const lastSession = useSession((s) => s.session)
+  const library = useLibrary((s) => s.library)
+  const settings = useLibrary((s) => s.settings)
+  const navPlaylistId = useNav((s) => s.playlistId)
+  const go = useNav((s) => s.go)
+  useAnalysis((s) => s.revision)
+
+  const [chosen, setChosen] = useState<PlaylistId | null>(null)
+  const [loadedFor, setLoadedFor] = useState<PlaylistId | null>(null)
+  const [starting, setStarting] = useState(false)
+  // The job is shared with Library and Prepare, so one started there shows its progress here too.
+  const demoRunning = useDemoJob((s) => s.running)
+  const demoProgress = useDemoJob((s) => s.progress)
+  const demo = demoRunning ? (demoProgress ?? 'starting') : null
+
+  const coarse = useMemo(() => library.playlists.map((playlist) => summarisePlaylist(playlist, library.records, getAnalysisCached, false)), [library])
+  const selectedId = chosen && library.playlists.some((p) => p.id === chosen) ? chosen : defaultPlaylistId(coarse, navPlaylistId, settings.lastPlaylistId)
+  const selected = library.playlists.find((p) => p.id === selectedId)
+
+  // Whether a prepared record is really playable depends on its analysis: bring the chosen playlist's into memory.
+  useEffect(() => {
+    if (!selected) return
+    let cancelled = false
+    void loadAnalyses(selected.recordIds)
+      .catch(() => undefined)
+      .then(() => {
+        if (!cancelled) setLoadedFor(selected.id)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [selected])
+
+  const loaded = selected !== undefined && loadedFor === selected.id
+  const summary = selected ? summarisePlaylist(selected, library.records, getAnalysisCached, loaded) : null
+  const anyPlayable = coarse.some((s) => likelyPlayable(s) > 0)
+  const playable = summary ? likelyPlayable(summary) : 0
+
+  const start = async (): Promise<void> => {
+    if (!selected || starting) return
+    setStarting(true)
+    try {
+      // A failed start is reported by the session store (`lastError`), which this screen shows.
+      await sessionActions.start(selected.id)
+    } catch (error) {
+      toast.error(`The session could not start: ${errorMessage(error)}`)
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  const addDemo = async (): Promise<void> => {
+    const playlistId = await addDemoRecords()
+    if (playlistId) setChosen(playlistId)
+  }
+
+  if (status === 'preparing') {
+    return (
+      <div className="screen pf-pre" data-testid="perform-screen" data-state="preparing">
+        <Preparing />
+      </div>
+    )
+  }
+
+  // The planner stamps "Session stopped." with the beat of the entry before it; the store's beat is where the clock really was.
+  const lastBeat = Math.max(stoppedBeat, lastSession.log.length > 0 ? lastSession.log[lastSession.log.length - 1].masterBeat : 0)
+  return (
+    <div className="screen pf-pre" data-testid="perform-screen" data-state={status}>
+      <header className="screen-header">
+        <div className="grow">
+          <h1>Perform</h1>
+          <p className="muted">Choose a playlist and a tempo. Selector picks, stretches, aligns and blends the records; you play on top of it.</p>
+        </div>
+      </header>
+      <div className="pf-pre-body">
+        <section className="pf-pre-lists" aria-label="Playlists">
+          <h3 className="pf-h">Playlist</h3>
+          {library.playlists.length === 0 && <p className="pf-note">There are no playlists yet. Sync one from Connections, create one in the Library, or add the demo records.</p>}
+          <ul className="pf-pre-playlists">
+            {coarse.map((item) => {
+              const count = item.playlist.id === selectedId && summary ? likelyPlayable(summary) : likelyPlayable(item)
+              return (
+                <li key={item.playlist.id}>
+                  <button type="button" className={`pf-pre-playlist${item.playlist.id === selectedId ? ' is-selected' : ''}`} aria-pressed={item.playlist.id === selectedId} onClick={() => setChosen(item.playlist.id)} data-testid="perform-playlist">
+                    <ProviderIcon provider={item.playlist.provider} />
+                    <span className="truncate grow">{item.playlist.name}</span>
+                    <span className={`pill num ${count > 0 ? 'pill-prepared' : ''}`} title={`${count} of ${item.total} records can be played`}>
+                      {count} / {item.total} playable
+                    </span>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+          {!anyPlayable && (
+            <div className="pf-pre-demo">
+              <p className="pf-note">
+                Nothing in the library can be played yet: a record needs audio, a beat grid, labelled Drops and Breaks, a Prime Drop and your confirmation. To hear Selector right away, add six synthesized, fully prepared demo records.
+              </p>
+            </div>
+          )}
+          <button type="button" className={`btn ${anyPlayable ? '' : 'btn-primary'}`} onClick={() => void addDemo()} disabled={demo !== null} data-testid="perform-add-demo">
+            {demo === null ? 'Add demo records' : 'Creating the Demo Crate…'}
+          </button>
+          {demo !== null && (
+            <div className="pf-pre-demo-progress" role="status">
+              <div className="progress">
+                <span style={{ width: `${demo === 'starting' ? 2 : Math.round(demo.fraction * 100)}%` }} />
+              </div>
+              <span className="faint num">{demo === 'starting' ? 'starting…' : `${demo.index + 1}/${demo.total} · ${demo.title} · ${DEMO_STAGE[demo.stage]}`}</span>
+            </div>
+          )}
+        </section>
+
+        <section className="pf-pre-detail" aria-label="Session">
+          {(status === 'error' || lastError) && status !== 'stopped' && lastError && (
+            <p className="pf-note pf-note-danger" role="alert" data-testid="perform-error">
+              {lastError}
+            </p>
+          )}
+          {selected && summary ? (
+            <>
+              <h2 className="truncate">{selected.name}</h2>
+              <div className="pf-pre-counts">
+                <div>
+                  <strong className="num">{playable}</strong>
+                  <span>playable{!loaded && summary.unchecked > 0 ? ' (checking…)' : ''}</span>
+                </div>
+                <div>
+                  <strong className="num">{summary.prepared}</strong>
+                  <span>prepared</span>
+                </div>
+                <div>
+                  <strong className="num">{summary.total}</strong>
+                  <span>records</span>
+                </div>
+                <div title="README 9c: the most recently played share of the collection is not eligible for selection">
+                  <strong className="num">{Math.round(settings.recentExclusionRatio * 100)}%</strong>
+                  <span>recent excluded</span>
+                </div>
+                <div title="README 10: the next record is locked in this many beats before its transition starts">
+                  <strong className="num">{settings.lockLeadBeats}</strong>
+                  <span>beats lock lead</span>
+                </div>
+              </div>
+              {playable === 1 && <p className="pf-note pf-note-warn">Only one record is playable: it would be mixed into itself. Prepare more records for a real set.</p>}
+              <TempoField disabled={starting} />
+              <div className="pf-pre-actions">
+                <button type="button" className="btn btn-primary pf-start" onClick={() => void start()} disabled={playable === 0 || starting} data-testid="perform-start">
+                  {starting ? 'Starting…' : 'Start'}
+                </button>
+                {playable === 0 && <span className="pf-note">Nothing in this playlist can be played yet.</span>}
+              </div>
+
+              {summary.unplayable.length > 0 && (
+                <>
+                  <h3 className="pf-h">
+                    Not playable <span className="num">{summary.unplayable.length}</span>
+                  </h3>
+                  <ul className="pf-excluded pf-pre-unplayable">
+                    {summary.unplayable.map(({ record, reason }) => (
+                      <li key={record.id}>
+                        <span className="truncate">
+                          {record.title} <span className="faint">— {record.artists.join(', ') || 'Unknown artist'}</span>
+                        </span>
+                        <span className="pf-search-reason">{reason}</span>
+                        <button type="button" className="btn btn-sm btn-ghost" onClick={() => go(record.audio ? 'prepare' : 'library', { recordId: record.id, playlistId: selected.id })}>
+                          {record.audio ? 'Prepare' : 'Find audio'}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </>
+          ) : (
+            <div className="empty">
+              <h2>No playlist to play</h2>
+              <p>Add the demo records, or build a playlist in the Library and prepare its records.</p>
+            </div>
+          )}
+        </section>
+
+        {status === 'stopped' && lastSession.log.length > 0 && (
+          <section className="pf-pre-last" aria-label="Last session">
+            <p className="pf-note">
+              Last session stopped at bar <span className="num">{formatBarBeat(Math.max(0, lastBeat), 4)}</span> (<span className="num">{formatElapsed(lastBeat, lastSession.targetBpm)}</span>) after{' '}
+              {/* The plan keeps only its last few plays; the history counts every record that was replaced on the deck, plus the one playing at the stop. */}
+              <span className="num">{lastSession.history.length + 1}</span> {lastSession.history.length === 0 ? 'record' : 'records'} at <span className="num">{lastSession.targetBpm}</span> BPM.
+            </p>
+            <LogPanel />
+          </section>
+        )}
+      </div>
+    </div>
+  )
+}

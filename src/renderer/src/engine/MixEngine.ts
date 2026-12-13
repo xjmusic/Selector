@@ -1,0 +1,844 @@
+/**
+ * MixEngine — the sound of a session. It executes the plan made by core's
+ * SessionPlanner: decks are prepared (stretched to the session tempo), pinned
+ * to one master clock, and their band gains follow the planned transitions.
+ * Everything a human does on top (EQ, kills, filter, echo, fader, pitch,
+ * brake, scratch, loop roll) leaves that schedule untouched, so the automatic
+ * mix is still exactly in place when they let go (README 10).
+ *
+ * Decks are addressed by play id. The usual life of a play:
+ *
+ *   prepareDeck → scheduleDeck → applyTransition (in) → … → applyTransition (out)
+ *   → setPlayEnd → (ends by itself) or releaseDeck
+ */
+import { masterBeatOf, recordBeatOf } from '@core/timeline'
+import { BANDS } from '@shared/types'
+import type { Band, Play, PlayId, RecordAnalysis, SelectorRecord, Transition } from '@shared/types'
+import { loadRecordAudio, setDecodeSampleRate, type LoadedAudio } from '../audio/decode'
+import { getDspClient, isDspCancelled, type DspClient } from '../audio/dspClient'
+import { createClock, type MixClock } from './clock'
+import { DeckChannel, loadDeckWorklet } from './deckChannel'
+import { DECK_FADE_SEC, LOOP_ROLL_BEATS, MAX_PITCH_RATE, MIN_PITCH_RATE, type DeckEffect } from './deckCore'
+import type { DeckReport } from './deckProtocol'
+import {
+  EQ_MAX,
+  buildMasterBus,
+  echoTailSec,
+  filterFrequencies,
+  glide,
+  measureLimiterMakeup,
+  readMeter,
+  userGainFor,
+  type MasterBus,
+} from './graph'
+import { prepareDeckBuffer, prepareKey, type PreparedDeck } from './prepare'
+
+/** Shortest time between `start()` and master beat 0: room to get the first deck's start message to the audio thread. */
+export const MIN_START_LEAD_SEC = 0.15
+/** Automation changes take effect this far ahead of "now", so the audio thread has not rendered past them yet. */
+const AUTOMATION_LEAD_SEC = 0.012
+const STOP_FADE_SEC = 0.06
+/** Stretched records kept ready but not yet on a deck (the upcoming play and recently rerolled ones). */
+const MAX_PREPARED_ENTRIES = 3
+const MAX_PREPARED_BYTES = 700 * 1024 * 1024
+/** Level of the repeats during an echo out, whatever the echo knob says. */
+const ECHO_OUT_LEVEL = 0.9
+
+export type DeckControl = 'eq' | 'kill' | 'filter' | 'echo' | 'echoOut' | 'fader' | 'pitch' | 'brake' | 'scratch' | 'loopRoll'
+
+export type MixEngineEvent =
+  /** A human moved a control. `value` is the new setting (null = released). */
+  | { type: 'control'; playId: PlayId; control: DeckControl; band?: Band; value: number | boolean | null; masterBeat: number }
+  | { type: 'prepare-progress'; playId: PlayId; fraction: number }
+  | { type: 'deck-ready'; playId: PlayId }
+  /** `late`: the play's start was already behind the playhead, so it joined part-way through, in phase. */
+  | { type: 'deck-scheduled'; playId: PlayId; late: boolean }
+  /** The deck reached the end of its play and fell silent. */
+  | { type: 'deck-ended'; playId: PlayId }
+  | { type: 'deck-released'; playId: PlayId }
+  | { type: 'started'; targetBpm: number }
+  | { type: 'stopped' }
+  | { type: 'error'; playId?: PlayId; message: string }
+
+export type DeckStatus = 'preparing' | 'ready' | 'scheduled' | 'ended' | 'failed'
+
+export interface DeckUserState {
+  /** EQ knob per band, 0..EQ_MAX, 1 = unity. */
+  eq: Record<Band, number>
+  kill: Record<Band, boolean>
+  /** -1..1: low-pass sweep to the left, high-pass sweep to the right, 0 = bypass. */
+  filter: number
+  /** Echo level, 0..1. */
+  echo: number
+  echoOut: boolean
+  /** 0..1 */
+  fader: number
+  /** Momentary rate while held, else null. */
+  pitch: number | null
+  brake: boolean
+  scratching: boolean
+  /** Loop length in beats while held, else null. */
+  loopRoll: number | null
+}
+
+export interface DeckState {
+  playId: PlayId
+  recordId: string
+  status: DeckStatus
+  /** 0..1 while preparing. */
+  prepareProgress: number
+  error?: string
+  /** Record beat the untouched record is at right now (from the clock; exact). */
+  nominalRecordBeat: number
+  /** Record beat the read head is at; differs from nominal while an effect is held. */
+  positionRecordBeat: number
+  /** Whether the deck is inside its scheduled start..end window. */
+  audible: boolean
+  effect: DeckEffect
+  /** Read-head speed relative to normal; negative while scratching backwards. */
+  rate: number
+  user: DeckUserState
+  /** What the transition plan has each band at right now, 0..1. */
+  autoGain: Record<Band, number>
+  /** RMS level per band after both gains, linear; zeros unless requested with `meters`. */
+  meters: Record<Band, number>
+}
+
+export interface PrepareOptions {
+  onProgress?: (fraction: number) => void
+  /** Tempo to prepare for. Defaults to the running session's; required when preparing before `start`. */
+  targetBpm?: number
+}
+
+export interface MixEngineOptions {
+  /** Where decoded audio comes from; defaults to the library (custom protocol). */
+  loadAudio?: (record: SelectorRecord) => Promise<LoadedAudio>
+  dsp?: DspClient
+  /** Initial master gain, linear. */
+  masterGain?: number
+  contextOptions?: AudioContextOptions
+}
+
+/** One stretch in flight, possibly awaited by several plays. */
+interface PrepareJob {
+  promise: Promise<PreparedDeck>
+  abort: AbortController
+  users: number
+  progress: Set<(fraction: number) => void>
+}
+
+interface DeckSlot {
+  play: Play
+  record: SelectorRecord
+  analysis: RecordAnalysis | null
+  key: string
+  status: DeckStatus
+  progress: number
+  error?: string
+  abort: AbortController
+  ready: Promise<void>
+  prepared?: PreparedDeck
+  channel?: DeckChannel
+  user: DeckUserState
+  listeners: Set<(fraction: number) => void>
+  releaseTimer?: ReturnType<typeof setTimeout>
+  usedEcho: boolean
+}
+
+const defaultUser = (): DeckUserState => ({
+  eq: { low: 1, mid: 1, high: 1 },
+  kill: { low: false, mid: false, high: false },
+  filter: 0,
+  echo: 0,
+  echoOut: false,
+  fader: 1,
+  pitch: null,
+  brake: false,
+  scratching: false,
+  loopRoll: null,
+})
+
+const clamp = (value: number, lo: number, hi: number): number => (value < lo ? lo : value > hi ? hi : value)
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+const ZERO_BANDS: Record<Band, number> = { low: 0, mid: 0, high: 0 }
+
+export class MixEngine {
+  private context: AudioContext | null = null
+  private master: MasterBus | null = null
+  private initPromise: Promise<void> | null = null
+  private clock: MixClock | null = null
+  private masterGain: number
+  private readonly loadAudio: (record: SelectorRecord) => Promise<LoadedAudio>
+  private readonly dsp: DspClient
+  private readonly contextOptions: AudioContextOptions
+
+  private readonly slots = new Map<PlayId, DeckSlot>()
+  /** Prepared audio not yet handed to a deck, most recently used last. */
+  private readonly prepared = new Map<string, PreparedDeck>()
+  private readonly preparing = new Map<string, PrepareJob>()
+  private readonly incomingByPlay = new Map<PlayId, Transition>()
+  private readonly outgoingByPlay = new Map<PlayId, Transition>()
+  private readonly listeners = new Set<(event: MixEngineEvent) => void>()
+  private stopTimer: ReturnType<typeof setTimeout> | undefined
+
+  constructor(options: MixEngineOptions = {}) {
+    this.loadAudio = options.loadAudio ?? ((record) => loadRecordAudio(record.id, record.audio?.importedAt))
+    this.dsp = options.dsp ?? getDspClient()
+    this.masterGain = clamp(options.masterGain ?? 0.9, 0, 1)
+    this.contextOptions = options.contextOptions ?? { latencyHint: 'interactive' }
+  }
+
+  // --- lifecycle ----------------------------------------------------------------
+
+  /**
+   * Creates the AudioContext, loads the deck worklet and builds the master
+   * bus. Called by `prepareDeck` and `start`; safe to call any number of times.
+   */
+  init(): Promise<void> {
+    if (!this.initPromise) {
+      this.initPromise = (async () => {
+        const context = new AudioContext(this.contextOptions)
+        this.context = context
+        // Decode at the device rate so decks play the stretched audio sample for sample.
+        setDecodeSampleRate(context.sampleRate)
+        const [makeup] = await Promise.all([measureLimiterMakeup(context.sampleRate), loadDeckWorklet(context)])
+        this.master = buildMasterBus(context, { gain: this.masterGain, limiterMakeup: makeup, meter: true })
+      })().catch((error: unknown) => {
+        this.initPromise = null
+        const context = this.context
+        this.context = null
+        void context?.close().catch(() => undefined)
+        throw new Error(`The audio engine could not start: ${messageOf(error)}`)
+      })
+    }
+    return this.initPromise
+  }
+
+  get isRunning(): boolean {
+    return this.clock !== null
+  }
+
+  get targetBpm(): number | null {
+    return this.clock?.targetBpm ?? null
+  }
+
+  /** Sample rate of the output, once the context exists. */
+  get sampleRate(): number | null {
+    return this.context?.sampleRate ?? null
+  }
+
+  /**
+   * Starts the master clock: master beat 0 falls `leadSec` (at least
+   * MIN_START_LEAD_SEC) from now. Decks prepared beforehand must be scheduled
+   * after this call. Resolves to the context time of master beat 0.
+   */
+  async start(targetBpm: number, leadSec: number = MIN_START_LEAD_SEC): Promise<number> {
+    if (!(targetBpm > 0) || !Number.isFinite(targetBpm)) throw new Error(`Invalid target tempo: ${targetBpm} BPM.`)
+    await this.init()
+    const context = this.context as AudioContext
+    const master = this.master as MasterBus
+    if (this.stopTimer !== undefined) {
+      clearTimeout(this.stopTimer)
+      this.stopTimer = undefined
+    }
+    // A restart without a stop in between: what is on the decks belongs to the old session.
+    for (const [playId, slot] of [...this.slots]) if (slot.channel) this.releaseDeck(playId)
+    this.incomingByPlay.clear()
+    this.outgoingByPlay.clear()
+    if (context.state !== 'running') await context.resume()
+    const now = context.currentTime
+    master.gain.gain.cancelScheduledValues(now)
+    master.gain.gain.setValueAtTime(this.masterGain, now)
+    this.clock = createClock(targetBpm, now + Math.max(MIN_START_LEAD_SEC, leadSec))
+    this.emit({ type: 'started', targetBpm })
+    return this.clock.startTime
+  }
+
+  /** Fades the master out, releases every deck and stops the clock. Prepared audio is dropped. */
+  stop(): void {
+    const context = this.context
+    const master = this.master
+    if (!context || !master || !this.clock) {
+      this.releaseAll()
+      return
+    }
+    const now = context.currentTime
+    master.gain.gain.cancelScheduledValues(now)
+    master.gain.gain.setValueAtTime(master.gain.gain.value, now)
+    master.gain.gain.linearRampToValueAtTime(0, now + STOP_FADE_SEC)
+    // Decks fade themselves out in 5 ms, inside the master fade; nothing of this session survives into the next.
+    this.releaseAll()
+    this.clock = null
+    this.incomingByPlay.clear()
+    this.outgoingByPlay.clear()
+    this.stopTimer = setTimeout(
+      () => {
+        this.stopTimer = undefined
+        // Nothing is playing: let the device go idle until the next start.
+        void context.suspend().catch(() => undefined)
+      },
+      (STOP_FADE_SEC + 0.03) * 1000,
+    )
+    this.emit({ type: 'stopped' })
+  }
+
+  /** Stops, closes the AudioContext and frees everything. The engine can be started again afterwards. */
+  async dispose(): Promise<void> {
+    if (this.stopTimer !== undefined) clearTimeout(this.stopTimer)
+    this.stopTimer = undefined
+    this.clock = null
+    this.releaseAll()
+    this.prepared.clear()
+    this.incomingByPlay.clear()
+    this.outgoingByPlay.clear()
+    this.master?.dispose()
+    this.master = null
+    const context = this.context
+    this.context = null
+    this.initPromise = null
+    await context?.close().catch(() => undefined)
+  }
+
+  // --- clock --------------------------------------------------------------------
+
+  /** Master beat of the context's current time (what is being scheduled now); negative during the start lead, 0 when stopped. */
+  nowMasterBeat(): number {
+    if (!this.clock || !this.context) return 0
+    return this.clock.masterBeatAt(this.context.currentTime)
+  }
+
+  /**
+   * Master beat leaving the loudspeakers right now: the scheduling clock
+   * minus the output latency, interpolated between audio callbacks. Use this
+   * one to draw the playhead.
+   */
+  audibleMasterBeat(): number {
+    const { clock, context } = this
+    if (!clock || !context) return 0
+    const stamp = context.getOutputTimestamp()
+    if (!stamp.performanceTime || stamp.contextTime === undefined) return clock.masterBeatAt(context.currentTime)
+    return clock.masterBeatAt(stamp.contextTime + (performance.now() - stamp.performanceTime) / 1000)
+  }
+
+  /** Context time (seconds) of a master beat. Throws when the clock is not running. */
+  contextTimeOf(masterBeat: number): number {
+    if (!this.clock) throw new Error('The mix clock is not running.')
+    return this.clock.contextTimeOf(masterBeat)
+  }
+
+  setMasterGain(value: number): void {
+    this.masterGain = clamp(Number.isFinite(value) ? value : this.masterGain, 0, 1)
+    if (this.master && this.context && this.clock) glide(this.master.gain.gain, this.masterGain, this.context.currentTime)
+  }
+
+  /** RMS level of the master output after the limiter, linear. */
+  getMasterLevel(): number {
+    return this.master?.meter && this.clock ? readMeter(this.master.meter) : 0
+  }
+
+  // --- events -------------------------------------------------------------------
+
+  /** Subscribes to engine events (every human control change among them). Returns the unsubscribe function. */
+  subscribe(listener: (event: MixEngineEvent) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  private emit(event: MixEngineEvent): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(event)
+      } catch (error) {
+        console.error('MixEngine listener failed', error)
+      }
+    }
+  }
+
+  // --- preparing ----------------------------------------------------------------
+
+  /**
+   * Decodes the record and stretches the part of it this play can be heard in
+   * to the session tempo. Resolves when the deck is ready to be scheduled;
+   * rejects if preparation fails or the deck is released meanwhile. Calling it
+   * again for the same play returns the same work.
+   */
+  prepareDeck(play: Play, record: SelectorRecord, analysis: RecordAnalysis | null | undefined, options: PrepareOptions = {}): Promise<void> {
+    const targetBpm = options.targetBpm ?? this.clock?.targetBpm
+    if (targetBpm === undefined || !(targetBpm > 0)) {
+      return Promise.reject(new Error('prepareDeck needs a target tempo: pass targetBpm or start the engine first.'))
+    }
+    const key = prepareKey(record, play.startRecordBeat, targetBpm)
+    const existing = this.slots.get(play.id)
+    if (existing && existing.key === key && existing.status !== 'failed') {
+      existing.play = play
+      if (options.onProgress) {
+        if (existing.status === 'preparing') existing.listeners.add(options.onProgress)
+        else options.onProgress(1)
+      }
+      return existing.ready
+    }
+    if (existing) this.releaseDeck(play.id)
+
+    const slot: DeckSlot = {
+      play,
+      record,
+      analysis: analysis ?? null,
+      key,
+      status: 'preparing',
+      progress: 0,
+      abort: new AbortController(),
+      ready: Promise.resolve(),
+      user: defaultUser(),
+      listeners: new Set(options.onProgress ? [options.onProgress] : []),
+      usedEcho: false,
+    }
+    this.slots.set(play.id, slot)
+    const report = (fraction: number): void => {
+      if (this.slots.get(play.id) !== slot) return
+      slot.progress = fraction
+      for (const listener of slot.listeners) listener(fraction)
+      this.emit({ type: 'prepare-progress', playId: play.id, fraction })
+    }
+
+    slot.ready = this.obtainPrepared(key, record, play, targetBpm, slot.abort.signal, report).then(
+      (prepared) => {
+        if (this.slots.get(play.id) !== slot) throw new Error('The deck was released while it was being prepared.')
+        slot.prepared = prepared
+        slot.status = 'ready'
+        report(1)
+        slot.listeners.clear()
+        this.emit({ type: 'deck-ready', playId: play.id })
+      },
+      (error: unknown) => {
+        if (this.slots.get(play.id) === slot) {
+          slot.status = 'failed'
+          slot.error = messageOf(error)
+          slot.listeners.clear()
+          if (!isDspCancelled(error)) this.emit({ type: 'error', playId: play.id, message: `Could not prepare "${record.title}": ${slot.error}` })
+        }
+        throw error
+      },
+    )
+    // Callers may fire and forget; the failure is also reported as an event and in getDeckState.
+    slot.ready.catch(() => undefined)
+    return slot.ready
+  }
+
+  /** Shares one stretch between plays that need the same audio, and remembers finished ones. */
+  private obtainPrepared(
+    key: string,
+    record: SelectorRecord,
+    play: Play,
+    targetBpm: number,
+    signal: AbortSignal,
+    report: (fraction: number) => void,
+  ): Promise<PreparedDeck> {
+    const cached = this.prepared.get(key)
+    if (cached) {
+      // Re-insert so the map's order stays "least recently used first".
+      this.prepared.delete(key)
+      this.prepared.set(key, cached)
+      return Promise.resolve(cached)
+    }
+    let job = this.preparing.get(key)
+    if (!job) {
+      const abort = new AbortController()
+      const progress = new Set<(fraction: number) => void>()
+      const promise = (async (): Promise<PreparedDeck> => {
+        await this.init()
+        const audio = await this.loadAudio(record)
+        if (abort.signal.aborted) throw new DOMException('Preparation was cancelled.', 'AbortError')
+        for (const listener of progress) listener(0.15)
+        const prepared = await prepareDeckBuffer({
+          record,
+          play,
+          targetBpm,
+          audio,
+          stretch: (channels, sampleRate, ratio) =>
+            this.dsp.stretch(
+              { channels, sampleRate, ratio },
+              {
+                signal: abort.signal,
+                onProgress: (fraction) => {
+                  for (const listener of progress) listener(0.15 + 0.85 * fraction)
+                },
+              },
+            ),
+        })
+        this.remember(prepared)
+        return prepared
+      })()
+      const started: PrepareJob = { promise, abort, users: 0, progress }
+      job = started
+      void promise
+        .catch(() => undefined)
+        .finally(() => {
+          if (this.preparing.get(key) === started) this.preparing.delete(key)
+        })
+      this.preparing.set(key, job)
+    }
+    const shared = job
+    shared.users += 1
+    shared.progress.add(report)
+    signal.addEventListener(
+      'abort',
+      () => {
+        shared.progress.delete(report)
+        shared.users -= 1
+        // Only stop the stretch when nobody else is waiting for it. It is forgotten at once,
+        // so the same record asked for again (a reroll back) starts afresh instead of joining a doomed job.
+        if (shared.users <= 0) {
+          shared.abort.abort()
+          if (this.preparing.get(key) === shared) this.preparing.delete(key)
+        }
+      },
+      { once: true },
+    )
+    return shared.promise
+  }
+
+  private remember(prepared: PreparedDeck): void {
+    this.prepared.delete(prepared.key)
+    this.prepared.set(prepared.key, prepared)
+    const inUse = new Set<string>()
+    for (const slot of this.slots.values()) if (slot.status === 'ready' || slot.status === 'preparing') inUse.add(slot.key)
+    let bytes = 0
+    for (const entry of this.prepared.values()) bytes += entry.bytes
+    for (const [key, entry] of this.prepared) {
+      if (this.prepared.size <= MAX_PREPARED_ENTRIES && bytes <= MAX_PREPARED_BYTES) break
+      if (inUse.has(key)) continue
+      this.prepared.delete(key)
+      bytes -= entry.bytes
+    }
+  }
+
+  // --- scheduling ---------------------------------------------------------------
+
+  /**
+   * Puts a prepared play on a deck so that record beat b sounds on master beat
+   * masterBeatOf(play, b), to the sample. Waits for `prepareDeck` if it is
+   * still running. If the play's start is already behind the playhead the deck
+   * joins immediately at the position it would have reached, in phase.
+   */
+  async scheduleDeck(play: Play): Promise<void> {
+    const slot = this.slots.get(play.id)
+    if (!slot) throw new Error(`Play ${play.id} has not been prepared.`)
+    slot.play = play
+    await slot.ready
+    if (this.slots.get(play.id) !== slot) throw new Error(`Play ${play.id} was released before it could be scheduled.`)
+    if (slot.channel) {
+      slot.channel.play = slot.play
+      return
+    }
+    const { clock, context, master } = this
+    if (!clock || !context || !master) throw new Error('Start the engine before scheduling a deck.')
+    const prepared = slot.prepared
+    if (!prepared) throw new Error(`Play ${play.id} has no prepared audio.`)
+    if (prepared.targetBpm !== clock.targetBpm) {
+      throw new Error(`"${slot.record.title}" was prepared for ${prepared.targetBpm} BPM but the session runs at ${clock.targetBpm} BPM.`)
+    }
+
+    const channel = new DeckChannel(context, {
+      play: slot.play,
+      prepared,
+      analysis: slot.analysis,
+      clock,
+      meters: true,
+      onReport: (report) => this.onDeckReport(play.id, slot, report),
+    })
+    slot.channel = channel
+    slot.status = 'scheduled'
+    // The audio now belongs to the worklet; the main thread keeps no second copy.
+    this.prepared.delete(prepared.key)
+    delete slot.prepared
+    channel.graph.output.connect(master.input)
+    channel.incoming = this.incomingByPlay.get(play.id)
+    channel.outgoing = this.outgoingByPlay.get(play.id)
+    channel.applyAutomation(context.currentTime)
+    this.applyUserState(slot, context.currentTime)
+    void channel.load(prepared.channels)
+    channel.schedule()
+    const startBeat = masterBeatOf(slot.play, slot.play.startRecordBeat)
+    this.emit({ type: 'deck-scheduled', playId: play.id, late: startBeat < clock.masterBeatAt(context.currentTime) })
+  }
+
+  /** Tells the deck where its play now ends (the planner fixes this when the outgoing transition is known). */
+  setPlayEnd(play: Play): void {
+    const slot = this.slots.get(play.id)
+    if (!slot) return
+    slot.play = play
+    slot.channel?.setEnd(play)
+  }
+
+  /**
+   * Takes a deck out: a prepared-only deck is simply forgotten (its stretch is
+   * cancelled if nobody else needs it), a sounding one fades out over 5 ms and
+   * is freed once any echo tail has rung out.
+   */
+  releaseDeck(playId: PlayId): void {
+    const slot = this.slots.get(playId)
+    if (!slot) return
+    this.slots.delete(playId)
+    slot.abort.abort()
+    slot.listeners.clear()
+    if (slot.releaseTimer !== undefined) clearTimeout(slot.releaseTimer)
+    const channel = slot.channel
+    if (channel) {
+      channel.stopNow()
+      const tail = slot.usedEcho && this.clock ? echoTailSec(60 / this.clock.targetBpm) : 0
+      setTimeout(() => channel.dispose(), (DECK_FADE_SEC * 4 + tail) * 1000)
+    }
+    this.incomingByPlay.delete(playId)
+    this.outgoingByPlay.delete(playId)
+    this.emit({ type: 'deck-released', playId })
+  }
+
+  private releaseAll(): void {
+    for (const playId of [...this.slots.keys()]) this.releaseDeck(playId)
+    this.prepared.clear()
+  }
+
+  private onDeckReport(playId: PlayId, slot: DeckSlot, report: DeckReport): void {
+    if (report.type !== 'ended' || this.slots.get(playId) !== slot || slot.status === 'ended') return
+    slot.status = 'ended'
+    this.emit({ type: 'deck-ended', playId })
+    // The record is over; keep the graph only as long as an echo tail may still be ringing.
+    const tail = slot.usedEcho && this.clock ? echoTailSec(60 / this.clock.targetBpm) : 0
+    slot.releaseTimer = setTimeout(() => {
+      if (this.slots.get(playId) === slot) this.releaseDeck(playId)
+    }, (0.05 + tail) * 1000)
+  }
+
+  // --- transitions --------------------------------------------------------------
+
+  /**
+   * Sets (or replaces, after a reroll or a human edit) the transition between
+   * two plays. Both decks' band gains are re-scheduled from now on, without a
+   * jump: whatever is sounding at this instant is where the new plan picks up.
+   * A play with no incoming transition (the first record) has all bands at 1.
+   */
+  applyTransition(transition: Transition): void {
+    // A reroll replaces the upcoming play: the play that used to be brought in by this slot's transition no longer is.
+    const replaced = this.outgoingByPlay.get(transition.fromPlayId)
+    if (replaced && replaced.toPlayId !== transition.toPlayId && this.incomingByPlay.get(replaced.toPlayId)?.id === replaced.id) {
+      this.incomingByPlay.delete(replaced.toPlayId)
+    }
+    this.outgoingByPlay.set(transition.fromPlayId, transition)
+    this.incomingByPlay.set(transition.toPlayId, transition)
+    this.refreshAutomation(transition.fromPlayId)
+    this.refreshAutomation(transition.toPlayId)
+  }
+
+  /** Forgets the transition out of a play (its next record was withdrawn and nothing replaces it yet): the play stays at full level. */
+  clearOutgoingTransition(playId: PlayId): void {
+    const transition = this.outgoingByPlay.get(playId)
+    if (!transition) return
+    this.outgoingByPlay.delete(playId)
+    if (this.incomingByPlay.get(transition.toPlayId)?.id === transition.id) this.incomingByPlay.delete(transition.toPlayId)
+    this.refreshAutomation(playId)
+  }
+
+  private refreshAutomation(playId: PlayId): void {
+    const channel = this.slots.get(playId)?.channel
+    if (!channel || !this.context) return
+    channel.incoming = this.incomingByPlay.get(playId)
+    channel.outgoing = this.outgoingByPlay.get(playId)
+    channel.applyAutomation(this.context.currentTime + AUTOMATION_LEAD_SEC)
+  }
+
+  // --- live controls ------------------------------------------------------------
+
+  private control(playId: PlayId, control: DeckControl, value: number | boolean | null, apply: (slot: DeckSlot, time: number) => void, band?: Band): void {
+    const slot = this.slots.get(playId)
+    if (!slot) return
+    apply(slot, this.context?.currentTime ?? 0)
+    this.emit({ type: 'control', playId, control, ...(band ? { band } : {}), value, masterBeat: this.nowMasterBeat() })
+  }
+
+  /** EQ knob of one band: 0..EQ_MAX (1.5), 1 = unity. */
+  setEq(playId: PlayId, band: Band, value: number): void {
+    const next = clamp(Number.isFinite(value) ? value : 1, 0, EQ_MAX)
+    this.control(playId, 'eq', next, (slot, time) => {
+      slot.user.eq[band] = next
+      if (slot.channel) glide(slot.channel.graph.user[band].gain, userGainFor(next, slot.user.kill[band]), time)
+    }, band)
+  }
+
+  /** Kill switch of one band: a hard zero while on, the knob's value again when off. */
+  setKill(playId: PlayId, band: Band, on: boolean): void {
+    this.control(playId, 'kill', on, (slot, time) => {
+      slot.user.kill[band] = on
+      if (slot.channel) glide(slot.channel.graph.user[band].gain, userGainFor(slot.user.eq[band], on), time, 0.003)
+    }, band)
+  }
+
+  /** Filter knob, -1..1: low-pass sweep to the left, high-pass sweep to the right, centre = bypass. */
+  setFilter(playId: PlayId, value: number): void {
+    const next = clamp(Number.isFinite(value) ? value : 0, -1, 1)
+    this.control(playId, 'filter', next, (slot, time) => {
+      slot.user.filter = next
+      if (slot.channel) this.applyFilter(slot.channel, next, time)
+    })
+  }
+
+  /** Echo level, 0..1: how much of the tempo-synced feedback delay (a dotted eighth) is heard. */
+  setEcho(playId: PlayId, amount: number): void {
+    const next = clamp(Number.isFinite(amount) ? amount : 0, 0, 1)
+    this.control(playId, 'echo', next, (slot, time) => {
+      slot.user.echo = next
+      if (next > 0) slot.usedEcho = true
+      if (slot.channel) glide(slot.channel.graph.echoReturn.gain, slot.user.echoOut ? Math.max(next, ECHO_OUT_LEVEL) : next, time)
+    })
+  }
+
+  /** Echo out: while on, the direct signal is cut and only the repeats ring; off restores it. */
+  setEchoOut(playId: PlayId, on: boolean): void {
+    this.control(playId, 'echoOut', on, (slot, time) => {
+      slot.user.echoOut = on
+      if (on) slot.usedEcho = true
+      if (!slot.channel) return
+      const { graph } = slot.channel
+      if (on) {
+        // The delay line already holds the last beats: stop feeding it, cut the direct signal, and let it repeat.
+        glide(graph.echoInput.gain, 0, time, 0.003)
+        glide(graph.dry.gain, 0, time, 0.004)
+        glide(graph.echoReturn.gain, Math.max(slot.user.echo, ECHO_OUT_LEVEL), time, 0.003)
+      } else {
+        glide(graph.dry.gain, 1, time, 0.01)
+        glide(graph.echoInput.gain, 1, time, 0.01)
+        glide(graph.echoReturn.gain, slot.user.echo, time)
+      }
+    })
+  }
+
+  /** Channel fader, 0..1. */
+  setFader(playId: PlayId, value: number): void {
+    const next = clamp(Number.isFinite(value) ? value : 1, 0, 1)
+    this.control(playId, 'fader', next, (slot, time) => {
+      slot.user.fader = next
+      if (slot.channel) glide(slot.channel.graph.fader.gain, next, time)
+    })
+  }
+
+  /**
+   * Momentary pitch: `rate` below 1 dips, above 1 pushes (0.25..2); null lets
+   * go and the record is back where it would have been.
+   */
+  pitchDip(playId: PlayId, rate: number | null): void {
+    const next = rate === null || !Number.isFinite(rate) ? null : clamp(rate, MIN_PITCH_RATE, MAX_PITCH_RATE)
+    this.control(playId, 'pitch', next, (slot) => {
+      slot.user.pitch = next
+      slot.channel?.send({ type: 'pitch', rate: next })
+    })
+  }
+
+  /** Vinyl brake while on; off drops the record straight back into the mix. */
+  brake(playId: PlayId, on: boolean, seconds?: number): void {
+    this.control(playId, 'brake', on, (slot) => {
+      slot.user.brake = on
+      slot.channel?.send({ type: 'brake', on, ...(seconds !== undefined ? { seconds } : {}) })
+    })
+  }
+
+  /** The hand lands on the record. */
+  scratchStart(playId: PlayId): void {
+    this.control(playId, 'scratch', true, (slot) => {
+      slot.user.scratching = true
+      slot.channel?.send({ type: 'scratchStart' })
+    })
+  }
+
+  /** The hand moves the record by `deltaBeats` (negative = backwards). Not emitted as an event: it fires on every pointer move. */
+  scratchMove(playId: PlayId, deltaBeats: number): void {
+    const slot = this.slots.get(playId)
+    if (!slot?.channel || !slot.user.scratching || !Number.isFinite(deltaBeats)) return
+    slot.channel.send({ type: 'scratchMove', frames: deltaBeats * slot.channel.prepared.beatFrames })
+  }
+
+  /** The hand lifts: the record is back in the mix. */
+  scratchEnd(playId: PlayId): void {
+    this.control(playId, 'scratch', false, (slot) => {
+      slot.user.scratching = false
+      slot.channel?.send({ type: 'scratchEnd' })
+    })
+  }
+
+  /** Loop roll: repeats `beats` (1/8 … 4) from the moment it is engaged; null releases. */
+  loopRoll(playId: PlayId, beats: number | null): void {
+    const next = beats === null || !(beats > 0) ? null : clamp(beats, LOOP_ROLL_BEATS[0], LOOP_ROLL_BEATS[LOOP_ROLL_BEATS.length - 1])
+    this.control(playId, 'loopRoll', next, (slot) => {
+      slot.user.loopRoll = next
+      slot.channel?.send({ type: 'loop', beats: next })
+    })
+  }
+
+  private applyFilter(channel: DeckChannel, value: number, time: number): void {
+    const { lowpassHz, highpassHz } = filterFrequencies(value, channel.graph.filterLowpass.context.sampleRate)
+    glide(channel.graph.filterLowpass.frequency, lowpassHz, time, 0.015)
+    glide(channel.graph.filterHighpass.frequency, highpassHz, time, 0.015)
+  }
+
+  /** Knobs turned before the deck existed apply from its first sample. */
+  private applyUserState(slot: DeckSlot, time: number): void {
+    const channel = slot.channel
+    if (!channel) return
+    const { graph } = channel
+    for (const band of BANDS) graph.user[band].gain.setValueAtTime(userGainFor(slot.user.eq[band], slot.user.kill[band]), time)
+    graph.fader.gain.setValueAtTime(slot.user.fader, time)
+    graph.echoReturn.gain.setValueAtTime(slot.user.echoOut ? Math.max(slot.user.echo, ECHO_OUT_LEVEL) : slot.user.echo, time)
+    if (slot.user.echoOut) {
+      graph.dry.gain.setValueAtTime(0, time)
+      graph.echoInput.gain.setValueAtTime(0, time)
+    }
+    if (slot.user.filter !== 0) {
+      const { lowpassHz, highpassHz } = filterFrequencies(slot.user.filter, graph.filterLowpass.context.sampleRate)
+      graph.filterLowpass.frequency.setValueAtTime(lowpassHz, time)
+      graph.filterHighpass.frequency.setValueAtTime(highpassHz, time)
+    }
+  }
+
+  // --- state --------------------------------------------------------------------
+
+  /** Play ids of every deck the engine holds, in the order they were prepared. */
+  getDeckIds(): PlayId[] {
+    return [...this.slots.keys()]
+  }
+
+  /**
+   * Snapshot of one deck; cheap enough to call on every animation frame. Pass
+   * `meters: true` to also read the three band level meters.
+   */
+  getDeckState(playId: PlayId, options: { meters?: boolean } = {}): DeckState | undefined {
+    const slot = this.slots.get(playId)
+    if (!slot) return undefined
+    const { clock, context } = this
+    const channel = slot.channel
+    const now = context?.currentTime ?? 0
+    const nominalRecordBeat = clock ? recordBeatOf(slot.play, clock.masterBeatAt(now)) : slot.play.startRecordBeat
+    const reported = channel?.state
+    const effect = reported?.effect ?? 'none'
+    return {
+      playId,
+      recordId: slot.record.id,
+      status: slot.status,
+      prepareProgress: slot.status === 'preparing' ? slot.progress : 1,
+      ...(slot.error ? { error: slot.error } : {}),
+      nominalRecordBeat,
+      // Without an effect the read head is on the nominal position by construction; the clock is fresher than the last report.
+      positionRecordBeat: channel && reported && effect !== 'none' ? channel.recordBeatOfFrame(reported.positionFrame) : nominalRecordBeat,
+      audible: reported?.playing ?? false,
+      effect,
+      rate: reported?.rate ?? 1,
+      user: { ...slot.user, eq: { ...slot.user.eq }, kill: { ...slot.user.kill } },
+      autoGain: channel
+        ? { low: channel.autoGainAt('low', now), mid: channel.autoGainAt('mid', now), high: channel.autoGainAt('high', now) }
+        : { ...ZERO_BANDS },
+      meters:
+        options.meters && channel?.graph.meters
+          ? { low: readMeter(channel.graph.meters.low), mid: readMeter(channel.graph.meters.mid), high: readMeter(channel.graph.meters.high) }
+          : { ...ZERO_BANDS },
+    }
+  }
+}

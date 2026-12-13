@@ -1,0 +1,510 @@
+/* Library, Connections and Settings screens. */
+
+/* ---- Library ---------------------------------------------------------- */
+
+.library {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+}
+
+.playlists {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--surface-1);
+  border-right: 1px solid var(--border);
+}
+
+.playlists-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 68px;
+  padding: 0 var(--space-3) 0 var(--space-5);
+  border-bottom: 1px solid var(--border);
+}
+
+.playlists-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-3);
+}
+
+.playlists-hint {
+  padding: var(--space-4) var(--space-3);
+  font-size: var(--text-s);
+}
+
+.playlist-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-5) var(--space-3) var(--space-2);
+}
+
+.playlist-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  border-radius: var(--radius-s);
+}
+
+.playlist-item {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--space-3);
+  row-gap: 1px;
+  padding: var(--space-3);
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+}
+
+.playlists-scroll > .playlist-item {
+  width: 100%;
+}
+
+.playlist-item:hover,
+.playlist-row:hover {
+  background: var(--surface-3);
+}
+
+.playlist-item.is-selected,
+.playlist-row.is-selected {
+  background: var(--accent-dim);
+}
+
+.playlist-item.is-selected .playlist-name,
+.playlist-row.is-selected .playlist-name {
+  color: var(--text-1);
+}
+
+.playlist-row .playlist-item:hover,
+.playlist-row.is-selected .playlist-item {
+  background: transparent;
+}
+
+.playlist-name {
+  font-weight: 550;
+}
+
+.playlist-counts {
+  display: inline-flex;
+  gap: var(--space-3);
+  font-size: var(--text-xs);
+}
+
+.count-wanted {
+  color: var(--status-wanted);
+}
+
+.count-acquired {
+  color: var(--status-acquired);
+}
+
+.count-prepared {
+  color: var(--status-prepared);
+}
+
+.playlist-sync {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--text-3);
+}
+
+.playlist-sync .spinner {
+  width: 10px;
+  height: 10px;
+}
+
+.playlist-sync.is-error {
+  color: var(--danger);
+}
+
+.playlist-sync.is-busy {
+  color: var(--accent);
+}
+
+.library-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.library-filters {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-6);
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+
+.search {
+  position: relative;
+  width: 280px;
+  max-width: 100%;
+  color: var(--text-3);
+}
+
+.search svg {
+  position: absolute;
+  left: var(--space-3);
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.search .input {
+  padding-left: 30px;
+}
+
+.library-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+
+.library-body > .empty {
+  flex: 1;
+}
+
+.records-wrap {
+  flex: 1;
+}
+
+.records-table {
+  table-layout: fixed;
+  min-width: 700px;
+}
+
+/* Column 1 (title + artists) takes whatever the fixed columns leave. */
+.records-table th:nth-child(2) {
+  width: 168px;
+}
+
+.records-table th:nth-child(3) {
+  width: 68px;
+}
+
+.records-table th:nth-child(4) {
+  width: 52px;
+}
+
+.records-table th:nth-child(5) {
+  width: 158px;
+}
+
+.records-table th:nth-child(6) {
+  width: 84px;
+}
+
+.records-table th:nth-child(7) {
+  width: 184px;
+}
+
+.records-table td {
+  height: 46px;
+  padding-top: var(--space-2);
+  padding-bottom: var(--space-2);
+}
+
+.record-title {
+  font-weight: 550;
+}
+
+.record-artists {
+  font-size: var(--text-s);
+}
+
+.cell-actions > .row {
+  justify-content: flex-end;
+}
+
+.acquire {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.acquire-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.acquire-label {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-xs);
+  color: var(--accent);
+}
+
+.acquire .btn {
+  height: 18px;
+  padding: 0 var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: grid;
+  place-items: center;
+  background: var(--scrim);
+  /* Must not swallow the drag events the window listeners rely on. */
+  pointer-events: none;
+}
+
+.drop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-8);
+  border: 2px dashed var(--accent);
+  border-radius: var(--radius-l);
+  background: var(--surface-2);
+  color: var(--accent);
+  text-align: center;
+}
+
+.drop-card h2 {
+  color: var(--text-1);
+}
+
+/* ---- Workflow guide (empty library) ----------------------------------- */
+
+.guide {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-6);
+  padding: var(--space-7) var(--space-6);
+}
+
+.guide-intro {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.guide-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.guide-step {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-top: 2px solid var(--border-strong);
+  border-radius: var(--radius-m);
+}
+
+.guide-step p {
+  flex: 1;
+  font-size: var(--text-s);
+}
+
+.guide-index {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--surface-4);
+  color: var(--text-2);
+  font-weight: 700;
+}
+
+.guide-step.is-done {
+  border-top-color: var(--ok);
+}
+
+.guide-step.is-done .guide-index {
+  background: var(--ok-dim);
+  color: var(--ok);
+}
+
+/* ---- Connections ------------------------------------------------------ */
+
+.connection-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.redirect-uri {
+  display: block;
+  height: var(--control-h-sm);
+  line-height: var(--control-h-sm);
+  padding: 0 var(--space-3);
+}
+
+.instructions {
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-4);
+}
+
+.instructions summary {
+  cursor: pointer;
+  color: var(--text-2);
+  font-weight: 600;
+  border-radius: var(--radius-s);
+}
+
+.instructions summary:hover {
+  color: var(--text-1);
+}
+
+.instructions ol {
+  margin: var(--space-4) 0 0;
+  padding-left: var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  color: var(--text-2);
+  font-size: var(--text-s);
+  overflow-wrap: anywhere;
+}
+
+.instructions li::marker {
+  font-family: var(--font-mono);
+  color: var(--text-3);
+}
+
+.remote-filter {
+  width: 160px;
+  height: var(--control-h-sm);
+}
+
+.remote-list {
+  list-style: none;
+  margin: 0;
+  padding: var(--space-2) 0;
+  max-height: 380px;
+  overflow-y: auto;
+}
+
+.remote-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: 40px;
+  padding: var(--space-2) var(--space-5);
+}
+
+.remote-item:hover {
+  background: var(--surface-3);
+}
+
+.remote-name {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-4);
+  cursor: pointer;
+}
+
+.remote-name .faint {
+  font-size: var(--text-s);
+  flex: none;
+}
+
+.remote-status {
+  max-width: 40%;
+  font-size: var(--text-s);
+}
+
+/* ---- Settings --------------------------------------------------------- */
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-5);
+  align-items: start;
+  max-width: 1100px;
+}
+
+.setting-number {
+  width: 96px;
+  flex: none;
+}
+
+.setting .range {
+  max-width: 320px;
+}
+
+.setting-readout {
+  min-width: 120px;
+  color: var(--text-1);
+}
+
+.library-dir {
+  display: block;
+  padding: var(--space-3);
+  overflow-wrap: anywhere;
+}
+
+/* Narrow windows (the minimum is 1100×700): stack what was side by side. */
+@media (max-width: 1280px) {
+  :root {
+    --sidebar-w: 224px;
+  }
+
+  .connection-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .guide-steps {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .screen-header,
+  .library-filters {
+    padding-left: var(--space-5);
+    padding-right: var(--space-5);
+  }
+
+  .search {
+    width: 220px;
+  }
+
+  .records-table th,
+  .records-table td {
+    padding-left: var(--space-3);
+    padding-right: var(--space-3);
+  }
+
+  /* Where a record came from is the least needed column when space is short. */
+  .records-table th:nth-child(6),
+  .records-table td:nth-child(6) {
+    display: none;
+  }
+}

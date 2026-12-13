@@ -1,0 +1,129 @@
+/*
+ * Selector design tokens
+ * ======================
+ * Dark, high-contrast, dense but calm: built to be read in a dim room.
+ * Everything visual in the renderer is derived from the custom properties below;
+ * never hard-code a colour, size or font in a screen stylesheet or a canvas.
+ * (For canvas drawing read them with getComputedStyle(document.documentElement).)
+ *
+ * SURFACES   --surface-0 (window) < -1 (rail, sidebars) < -2 (panels, cards)
+ *            < -3 (inputs, raised rows) < -4 (hover / pressed).  --border, --border-strong.
+ * TEXT       --text-1 primary, --text-2 secondary, --text-3 hints/disabled, --text-on-accent.
+ * ACCENT     --accent (one accent only), --accent-hover, --accent-dim (tinted background),
+ *            --focus-ring (keyboard focus outline).
+ * BANDS      --band-low, --band-mid, --band-high (+ -dim variants for fills).
+ *            Use these EVERYWHERE a frequency band is shown: waveforms, EQ knobs,
+ *            kill switches, transition lanes, energy meters. Low is warm, high is cold.
+ * STATUS     --status-wanted, --status-acquired, --status-prepared (+ -dim) for the
+ *            record lifecycle; --ok, --warn, --danger (+ -dim) for feedback.
+ * MARKERS    --marker-drop, --marker-break, --marker-prime (the Prime Drop and, tinted,
+ *            the preprime/postprime breaks); --playhead for the point of playback.
+ * SPACE      --space-1 … --space-8 (2, 4, 8, 12, 16, 24, 32, 48 px).
+ * RADII      --radius-s (controls), --radius-m (panels), --radius-l (modals), --radius-pill.
+ * TYPE       --font-ui, --font-mono (all numbers: BPM, beats, bars, time, dB, keys);
+ *            --text-xs … --text-xl sizes. Add class .num for tabular mono numbers.
+ * MOTION     --ease, --dur-fast, --dur.
+ * LAYERS     --z-sticky, --z-menu, --z-modal, --z-toast.
+ *
+ * Component classes (components.css): .btn (+ .btn-primary, .btn-ghost, .btn-danger,
+ * .btn-sm, .btn-icon), .input, .select, .field (+ .field-label, .field-hint), .range,
+ * .switch, .table (+ .table-wrap), .tabs / .tab, .pill (+ .pill-wanted, -acquired,
+ * -prepared, -ok, -warn, -danger, -accent, -low, -mid, -high, -drop, -break, -prime),
+ * .panel (+ .panel-header, .panel-title, .panel-body), .toast, .modal, .menu, .progress,
+ * .empty, .kbd, .spinner. Layout helpers: .row, .col, .grow, .gap-*, .muted, .num.
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* Surfaces: near-black with a slight blue cast so pure-black video edges do not glow. */
+  --surface-0: #07080b;
+  --surface-1: #0c0e13;
+  --surface-2: #12151c;
+  --surface-3: #191d26;
+  --surface-4: #222733;
+  --border: #232834;
+  --border-strong: #353c4c;
+  --scrim: rgba(3, 4, 6, 0.72);
+
+  --text-1: #f1f3f7;
+  --text-2: #a4acbb;
+  --text-3: #6a7282;
+  --text-on-accent: #06110f;
+
+  --accent: #2ee6c0;
+  --accent-hover: #5cf0d1;
+  --accent-dim: rgba(46, 230, 192, 0.14);
+  --focus-ring: #7df5dc;
+
+  /* Frequency bands: warm → cold, low → high. */
+  --band-low: #ff5a4f;
+  --band-mid: #ffc23d;
+  --band-high: #4cc3ff;
+  --band-low-dim: rgba(255, 90, 79, 0.16);
+  --band-mid-dim: rgba(255, 194, 61, 0.16);
+  --band-high-dim: rgba(76, 195, 255, 0.16);
+
+  /* Record lifecycle. */
+  --status-wanted: #8f98a8;
+  --status-acquired: #f2a53a;
+  --status-prepared: #4fdc7c;
+  --status-wanted-dim: rgba(143, 152, 168, 0.16);
+  --status-acquired-dim: rgba(242, 165, 58, 0.16);
+  --status-prepared-dim: rgba(79, 220, 124, 0.16);
+
+  --ok: #4fdc7c;
+  --warn: #f2a53a;
+  --danger: #ff5468;
+  --ok-dim: rgba(79, 220, 124, 0.14);
+  --warn-dim: rgba(242, 165, 58, 0.14);
+  --danger-dim: rgba(255, 84, 104, 0.14);
+
+  /* Structure markers (README 8c, 8d). */
+  --marker-drop: #ff4fa3;
+  --marker-break: #9b8cff;
+  --marker-prime: #ffe14a;
+  --marker-drop-dim: rgba(255, 79, 163, 0.16);
+  --marker-break-dim: rgba(155, 140, 255, 0.16);
+  --marker-prime-dim: rgba(255, 225, 74, 0.16);
+  --playhead: #ffffff;
+
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --space-5: 16px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 48px;
+
+  --radius-s: 4px;
+  --radius-m: 8px;
+  --radius-l: 12px;
+  --radius-pill: 999px;
+
+  --font-ui: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
+
+  --text-xs: 11px;
+  --text-s: 12px;
+  --text-m: 13px;
+  --text-l: 16px;
+  --text-xl: 22px;
+
+  --control-h: 30px;
+  --control-h-sm: 24px;
+  --rail-w: 76px;
+  --sidebar-w: 268px;
+
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --dur-fast: 90ms;
+  --dur: 180ms;
+
+  --shadow-pop: 0 12px 40px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--border-strong);
+
+  --z-sticky: 10;
+  --z-menu: 100;
+  --z-modal: 200;
+  --z-toast: 300;
+}

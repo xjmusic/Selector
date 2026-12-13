@@ -1,0 +1,77 @@
+import { describe, expect, it } from 'vitest'
+import { canRedo, canUndo, commit, createHistory, redo, replacePresent, undo } from './history'
+
+describe('history', () => {
+  it('undoes and redoes', () => {
+    let h = createHistory('a')
+    expect(canUndo(h)).toBe(false)
+    h = commit(h, 'b')
+    h = commit(h, 'c')
+    expect(h.present).toBe('c')
+    h = undo(h)
+    expect(h.present).toBe('b')
+    expect(canRedo(h)).toBe(true)
+    h = redo(h)
+    expect(h.present).toBe('c')
+    expect(redo(h)).toBe(h)
+    expect(undo(undo(undo(h))).present).toBe('a')
+  })
+  it('a new edit discards the redo branch', () => {
+    let h = commit(commit(createHistory('a'), 'b'), 'c')
+    h = commit(undo(h), 'd')
+    expect(canRedo(h)).toBe(false)
+    expect(undo(h).present).toBe('b')
+  })
+  it('ignores a commit of the same value', () => {
+    const h = createHistory('a')
+    expect(commit(h, 'a')).toBe(h)
+  })
+  it('coalesces a gesture into one step', () => {
+    let h = createHistory('a')
+    h = commit(h, 'b1', { key: 'drag:1' })
+    h = commit(h, 'b2', { key: 'drag:1' })
+    h = commit(h, 'b3', { key: 'drag:1' })
+    expect(h.past).toEqual(['a'])
+    expect(undo(h).present).toBe('a')
+    h = commit(h, 'c1', { key: 'drag:2' })
+    expect(h.past).toEqual(['a', 'b3'])
+  })
+  it('a gesture that ends where it began leaves no step', () => {
+    const start = { v: 0 }
+    let h = createHistory(start)
+    h = commit(h, { v: 1 }, { key: 'drag:1' })
+    h = commit(h, start, { key: 'drag:1' })
+    expect(h.past).toEqual([])
+    expect(h.present).toBe(start)
+  })
+  it('same-key commits outside the time window are separate steps', () => {
+    let h = createHistory('a')
+    h = commit(h, 'b', { key: 'nudge', windowMs: 500, now: 1000 })
+    h = commit(h, 'c', { key: 'nudge', windowMs: 500, now: 1300 })
+    expect(h.past).toEqual(['a'])
+    h = commit(h, 'd', { key: 'nudge', windowMs: 500, now: 2000 })
+    expect(h.past).toEqual(['a', 'c'])
+  })
+  it('does not coalesce across an undo', () => {
+    let h = createHistory('a')
+    h = commit(h, 'b', { key: 'k' })
+    h = undo(h)
+    h = commit(h, 'c', { key: 'k' })
+    expect(h.past).toEqual(['a'])
+    expect(h.present).toBe('c')
+    h = commit(h, 'd', { key: 'k' })
+    expect(undo(h).present).toBe('a')
+  })
+  it('caps the number of steps', () => {
+    let h = createHistory(0)
+    for (let i = 1; i <= 10; i++) h = commit(h, i, { limit: 4 })
+    expect(h.past).toEqual([6, 7, 8, 9])
+  })
+  it('replaces the present without a step', () => {
+    let h = commit(createHistory('a'), 'b')
+    h = replacePresent(h, 'B')
+    expect(h.present).toBe('B')
+    expect(undo(h).present).toBe('a')
+    expect(redo(undo(h)).present).toBe('B')
+  })
+})

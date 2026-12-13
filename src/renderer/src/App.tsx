@@ -1,0 +1,119 @@
+import { useEffect, type ReactElement } from 'react'
+import { ErrorBoundary } from './components/ErrorBoundary'
+import { Icon, type IconName } from './components/Icon'
+import { Toasts } from './components/Toasts'
+import { PerformScreen } from './perform/PerformScreen'
+import { PrepareScreen } from './prepare/PrepareScreen'
+import { ConnectionsScreen } from './screens/connections/ConnectionsScreen'
+import { LibraryScreen } from './screens/library/LibraryScreen'
+import { SettingsScreen } from './screens/settings/SettingsScreen'
+import { useLibrary } from './state/library'
+import { useNav, type Screen } from './state/nav'
+
+const SCREENS: { id: Screen; label: string; icon: IconName; render: () => ReactElement }[] = [
+  { id: 'library', label: 'Library', icon: 'library', render: () => <LibraryScreen /> },
+  { id: 'connections', label: 'Connections', icon: 'connections', render: () => <ConnectionsScreen /> },
+  { id: 'prepare', label: 'Prepare', icon: 'prepare', render: () => <PrepareScreen /> },
+  { id: 'perform', label: 'Perform', icon: 'perform', render: () => <PerformScreen /> },
+  { id: 'settings', label: 'Settings', icon: 'settings', render: () => <SettingsScreen /> },
+]
+
+const isTyping = (target: EventTarget | null): boolean =>
+  target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
+
+function Rail() {
+  const screen = useNav((s) => s.screen)
+  const go = useNav((s) => s.go)
+  const version = useLibrary((s) => s.appInfo?.version)
+  const modifier = navigator.platform.toLowerCase().includes('mac') ? '⌘' : 'Ctrl+'
+  return (
+    <nav className="rail" aria-label="Main">
+      <div className="rail-brand" aria-hidden="true">
+        S
+      </div>
+      {SCREENS.map((item, index) => (
+        <button
+          key={item.id}
+          type="button"
+          className="rail-item"
+          aria-current={screen === item.id ? 'page' : undefined}
+          title={`${item.label} (${modifier}${index + 1})`}
+          onClick={() => go(item.id)}
+        >
+          <Icon name={item.icon} size={20} />
+          <span>{item.label}</span>
+        </button>
+      ))}
+      <span className="grow" />
+      {version && <span className="rail-version num">v{version}</span>}
+    </nav>
+  )
+}
+
+function Main() {
+  const screen = useNav((s) => s.screen)
+  const loaded = useLibrary((s) => s.loaded)
+  const loadError = useLibrary((s) => s.loadError)
+  const reload = useLibrary((s) => s.reload)
+
+  if (!loaded) {
+    return (
+      <div className="empty app-status" role="status">
+        <span className="spinner" />
+        <p>Opening your library…</p>
+      </div>
+    )
+  }
+  if (loadError) {
+    return (
+      <div className="empty app-status" role="alert">
+        <h2>Selector could not open your library</h2>
+        <p className="error-text">{loadError}</p>
+        <button type="button" className="btn btn-primary" onClick={() => void reload()}>
+          Try again
+        </button>
+      </div>
+    )
+  }
+  const active = SCREENS.find((s) => s.id === screen) ?? SCREENS[0]
+  return (
+    // Keyed so the boundary resets when the user moves to another screen.
+    <ErrorBoundary key={active.id} area={active.label}>
+      {active.render()}
+    </ErrorBoundary>
+  )
+}
+
+export function App() {
+  const init = useLibrary((s) => s.init)
+  useEffect(() => {
+    void init()
+  }, [init])
+
+  // Ctrl/Cmd+1…5 switch screens; ignored while typing so text fields keep their own shortcuts.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || isTyping(event.target)) return
+      const target = SCREENS[Number(event.key) - 1]
+      if (!target) return
+      event.preventDefault()
+      useNav.getState().go(target.id)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  return (
+    <div className="app" data-testid="app-root">
+      <ErrorBoundary area="Selector">
+        <Rail />
+        <main className="app-main">
+          <Main />
+        </main>
+        <Toasts />
+      </ErrorBoundary>
+    </div>
+  )
+}
+
+export default App

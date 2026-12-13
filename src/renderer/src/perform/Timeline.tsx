@@ -1,0 +1,385 @@
+import { useEffect, useMemo, useRef } from 'react'
+import { isUsableGrid } from '@core/grid'
+import { isUsableMeter } from '@core/structure'
+import { masterBeatOf } from '@core/timeline'
+import type { Band, Meter, PlayId } from '@shared/types'
+import { useAnalysis } from '../audio/analysisService'
+import type { DeckEffect } from '../engine/deckCore'
+import { deckLive, getPlayContext, sessionActions, sessionClock, sessionLock, sessionNow, useSession } from '../session/store'
+import { useLibrary } from '../state/library'
+import { toast } from '../state/toasts'
+import { drawTimeline, readPalette, type Palette, type PlayRole, type PlayScene, type TimelineLive, type TimelineScene } from './drawTimeline'
+import { onFrame } from './frame'
+import { dragPatch, editedBands, handlePoint, handlesOf, hitTestHandle, type Handle } from './handles'
+import { transitionsOf, userBandGains } from './mixModel'
+import { assignLanes, layoutTimeline, pxPerBeat, zoomByWheel, zoomStep, type LaneIndex, type TimelineLayout, type TimelineView } from './timelineMath'
+import { usePerformUi } from './uiStore'
+
+const FALLBACK_METER: Meter = { beatsPerBar: 4, beatUnit: 4, downbeatOffset: 0 }
+
+/** Lanes outlive the component: a record must be on the same deck lane when the human comes back to the screen. */
+let laneMemory = new Map<PlayId, LaneIndex>()
+
+export interface TimelineProbe {
+  /** Paints one frame now, without waiting for an animation frame (a hidden window gets none). */
+  paint(): void
+  view(): TimelineView
+  layout(): TimelineLayout
+  /** Every handle with its position in client coordinates. */
+  handles(): (Handle & { clientX: number; clientY: number })[]
+  /** Share of sampled canvas pixels that differ from the background. */
+  inkRatio(): number
+}
+
+declare global {
+  interface Window {
+    /** Test access to the live Perform screen, used by the 'perform' smoke check. */
+    __selectorPerform?: { timeline?: TimelineProbe }
+  }
+}
+
+function useScene(): TimelineScene {
+  const session = useSession((s) => s.session)
+  const holds = useSession((s) => s.holds)
+  const decks = useSession((s) => s.decks)
+  const status = useSession((s) => s.status)
+  const currentPlayId = useSession((s) => s.currentPlayId)
+  const upcomingPlayId = useSession((s) => s.upcomingPlayId)
+  const outgoingPlayId = useSession((s) => s.outgoingPlayId)
+  const records = useLibrary((s) => s.library.records)
+  const revision = useAnalysis((s) => s.revision)
+
+  return useMemo(() => {
+    laneMemory = assignLanes(
+      session.plays.map((p) => p.id),
+      laneMemory,
+    )
+    let beatsPerBar = 4
+    const plays: PlayScene[] = session.plays.map((play) => {
+      const context = getPlayContext(play.id)
+      const prep = context?.record?.prep
+      const meter = prep && isUsableMeter(prep.meter) ? prep.meter : FALLBACK_METER
+      const role: PlayRole = play.id === currentPlayId ? 'current' : play.id === upcomingPlayId ? 'upcoming' : play.id === outgoingPlayId ? 'outgoing' : 'past'
+      if (role === 'current') beatsPerBar = meter.beatsPerBar
+      const deck = decks[play.id]
+      const deckNote = deck?.status === 'preparing' ? `PREPARING ${Math.round(deck.progress * 100)}%` : deck?.status === 'failed' ? 'DECK FAILED' : undefined
+      return {
+        play,
+        lane: laneMemory.get(play.id) ?? 0,
+        title: context?.record ? `${context.record.title}${context.record.artists.length > 0 ? ` — ${context.record.artists.join(', ')}` : ''}` : 'Record removed from the library',
+        role,
+        grid: prep && isUsableGrid(prep.grid) ? prep.grid : null,
+        meter,
+        sections: context?.structure?.sections ?? [],
+        waveform: context?.waveform ?? null,
+        links: transitionsOf(play.id, session.transitions),
+        deckNote,
+      }
+    })
+    return { plays, transitions: session.transitions, holds, targetBpm: session.targetBpm, beatsPerBar, running: status === 'playing' }
+    // `records` and `revision` are what getPlayContext reads behind the store's back.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, holds, decks, status, currentPlayId, upcomingPlayId, outgoingPlayId, records, revision])
+}
+
+interface Pointer {
+  hoverId: string | null
+  drag: { id: string; downX: number; startBeat: number; refused: boolean } | null
+}
+
+export function Timeline() {
+  const scene = useScene()
+  const sceneRef = useRef(scene)
+  sceneRef.current = scene
+  const beatsVisible = usePerformUi((s) => s.beatsVisible)
+  const setBeatsVisible = usePerformUi((s) => s.setBeatsVisible)
+  const zoomRef = useRef(beatsVisible)
+  zoomRef.current = beatsVisible
+
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const size = useRef({ width: 1, height: 1, dpr: 1 })
+  const palette = useRef<Palette | null>(null)
+  const pointer = useRef<Pointer>({ hoverId: null, drag: null })
+  const lastLive = useRef<{ view: TimelineView; handles: Handle[] }>({ view: { width: 1, beatsVisible, nowBeat: 0 }, handles: [] })
+  const paintRef = useRef<() => void>(() => undefined)
+
+  paintRef.current = (): void => {
+    const canvas = canvasRef.current
+    const ctx = canvas?.getContext('2d')
+    if (!canvas || !ctx) return
+    const { width, height, dpr } = size.current
+    const current = sceneRef.current
+    const view: TimelineView = { width, beatsVisible: zoomRef.current, nowBeat: current.running ? sessionNow() : (lastLive.current.view.nowBeat ?? 0) }
+    const clockBeat = current.running ? sessionClock() : view.nowBeat
+    const handles: Handle[] = []
+    for (const transition of current.transitions) {
+      // Handles of transitions long gone would only cost hit-tests.
+      if (transition.endMasterBeat < view.nowBeat - view.beatsVisible) continue
+      handles.push(...handlesOf(transition, { clockBeat, held: Boolean(current.holds[transition.id]), stopped: !current.running }))
+    }
+    const userGains = new Map<PlayId, Record<Band, number>>()
+    const effects = new Map<PlayId, { effect: DeckEffect; masterBeat: number }>()
+    for (const { play } of current.plays) {
+      const deck = current.running ? deckLive(play.id) : undefined
+      if (!deck) continue
+      userGains.set(play.id, userBandGains(deck.user))
+      if (deck.effect !== 'none' && deck.status === 'scheduled') effects.set(play.id, { effect: deck.effect, masterBeat: masterBeatOf(play, deck.positionRecordBeat) })
+    }
+    const live: TimelineLive = {
+      lock: current.running ? sessionLock() : null,
+      handles,
+      userGains,
+      effects,
+      hoverId: pointer.current.hoverId,
+      dragId: pointer.current.drag?.id ?? null,
+    }
+    lastLive.current = { view, handles }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    drawTimeline(ctx, height, (palette.current ??= readPalette()), current, view, live)
+  }
+
+  // Size: the backing store follows the CSS box and the screen's pixel ratio.
+  useEffect(() => {
+    const wrap = wrapRef.current
+    const canvas = canvasRef.current
+    if (!wrap || !canvas) return
+    const measure = (): void => {
+      const dpr = window.devicePixelRatio || 1
+      const width = Math.max(1, Math.floor(wrap.clientWidth))
+      const height = Math.max(1, Math.floor(wrap.clientHeight))
+      canvas.width = Math.round(width * dpr)
+      canvas.height = Math.round(height * dpr)
+      canvas.style.width = `${width}px`
+      canvas.style.height = `${height}px`
+      size.current = { width, height, dpr }
+      paintRef.current()
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(wrap)
+    measure()
+    // Moving the window to a screen with another pixel ratio changes no box, so it needs its own trigger.
+    let query = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+    const onDpr = (): void => {
+      query.removeEventListener('change', onDpr)
+      query = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+      query.addEventListener('change', onDpr)
+      measure()
+    }
+    query.addEventListener('change', onDpr)
+    return () => {
+      observer.disconnect()
+      query.removeEventListener('change', onDpr)
+    }
+  }, [])
+
+  useEffect(() => onFrame(() => paintRef.current()), [])
+  // A change of plan or zoom is painted at once, also when no animation frame is coming (hidden window).
+  useEffect(() => paintRef.current(), [scene, beatsVisible])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    // React registers wheel listeners as passive; zooming must be able to stop the page from scrolling.
+    const onWheel = (event: WheelEvent): void => {
+      event.preventDefault()
+      setBeatsVisible(zoomByWheel(zoomRef.current, event.deltaY))
+    }
+    canvas.addEventListener('wheel', onWheel, { passive: false })
+    const probe: TimelineProbe = {
+      paint: () => paintRef.current(),
+      view: () => lastLive.current.view,
+      layout: () => layoutTimeline(size.current.height),
+      handles: () => {
+        const rect = canvas.getBoundingClientRect()
+        const layout = layoutTimeline(size.current.height)
+        return lastLive.current.handles.map((handle) => {
+          const point = handlePoint(handle, lastLive.current.view, layout)
+          return { ...handle, clientX: rect.left + point.x, clientY: rect.top + point.y }
+        })
+      },
+      inkRatio: () => {
+        const ctx = canvas.getContext('2d')
+        if (!ctx || canvas.width < 2 || canvas.height < 2) return 0
+        const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data
+        let ink = 0
+        let total = 0
+        for (let i = 0; i < data.length; i += 4 * 37) {
+          total++
+          // Anything clearly brighter than the near-black surfaces counts as drawn.
+          if (data[i] + data[i + 1] + data[i + 2] > 140) ink++
+        }
+        return total > 0 ? ink / total : 0
+      },
+    }
+    window.__selectorPerform = { ...window.__selectorPerform, timeline: probe }
+    return () => {
+      canvas.removeEventListener('wheel', onWheel)
+      if (window.__selectorPerform?.timeline === probe) window.__selectorPerform = { ...window.__selectorPerform, timeline: undefined }
+    }
+  }, [setBeatsVisible])
+
+  const localPoint = (event: React.PointerEvent<HTMLCanvasElement>): { x: number; y: number } => {
+    const rect = event.currentTarget.getBoundingClientRect()
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top }
+  }
+
+  const hit = (x: number, y: number): Handle | null => hitTestHandle(lastLive.current.handles, lastLive.current.view, layoutTimeline(size.current.height), x, y)
+
+  const applyDrag = (x: number, fine: boolean): void => {
+    const drag = pointer.current.drag
+    if (!drag) return
+    const handle = lastLive.current.handles.find((h) => h.id === drag.id)
+    const transition = handle && sceneRef.current.transitions.find((t) => t.id === handle.transitionId)
+    if (!handle || !transition) return
+    // Relative to where the corner was grabbed, in pixels: holding the pointer still holds the corner on its beat while the timeline scrolls on.
+    const target = drag.startBeat + (x - drag.downX) / pxPerBeat(lastLive.current.view)
+    const patch = dragPatch(transition, handle, target, { fine, clockBeat: sessionClock() })
+    if (!patch) return
+    const result = sessionActions.editMove(transition.id, handle.band, patch)
+    if (!result.ok && !drag.refused) {
+      drag.refused = true
+      toast.error(result.reason)
+    }
+  }
+
+  const endDrag = (event: React.PointerEvent<HTMLCanvasElement>): void => {
+    if (!pointer.current.drag) return
+    pointer.current.drag = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+    // A drag released outside the canvas gets no leave event afterwards, so the highlight is settled here.
+    const { x, y } = localPoint(event)
+    pointer.current.hoverId = hit(x, y)?.id ?? null
+    paintRef.current()
+  }
+
+  const onPointerDown = (event: React.PointerEvent<HTMLCanvasElement>): void => {
+    if (event.button !== 0) return
+    paintRef.current()
+    const { x, y } = localPoint(event)
+    const handle = hit(x, y)
+    if (!handle) return
+    event.preventDefault()
+    if (handle.disabled) {
+      toast.info(handle.reason ?? 'This point cannot be moved.')
+      return
+    }
+    pointer.current.drag = { id: handle.id, downX: x, startBeat: handle.beat, refused: false }
+    pointer.current.hoverId = handle.id
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    } catch {
+      // Capture is a convenience (the drag survives leaving the canvas); a pointer that cannot be captured still drags inside it.
+    }
+    paintRef.current()
+  }
+
+  const onPointerMove = (event: React.PointerEvent<HTMLCanvasElement>): void => {
+    const { x, y } = localPoint(event)
+    if (pointer.current.drag) {
+      applyDrag(x, event.shiftKey)
+      return
+    }
+    const handle = hit(x, y)
+    const id = handle?.id ?? null
+    event.currentTarget.style.cursor = handle ? (handle.disabled ? 'not-allowed' : 'ew-resize') : 'default'
+    if (id !== pointer.current.hoverId) {
+      pointer.current.hoverId = id
+      paintRef.current()
+    }
+  }
+
+  const onPointerLeave = (): void => {
+    if (pointer.current.drag || pointer.current.hoverId === null) return
+    pointer.current.hoverId = null
+    paintRef.current()
+  }
+
+  return (
+    <section className="pf-timeline" aria-label="Timeline">
+      <TimelineToolbar />
+      <div className="pf-timeline-canvas" ref={wrapRef}>
+        <canvas
+          ref={canvasRef}
+          data-testid="perform-timeline"
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onLostPointerCapture={endDrag}
+          onPointerLeave={onPointerLeave}
+        />
+      </div>
+    </section>
+  )
+}
+
+/** Zoom, and the state of the transition that can be edited right now with its "reset to auto". */
+function TimelineToolbar() {
+  const beatsVisible = usePerformUi((s) => s.beatsVisible)
+  const setBeatsVisible = usePerformUi((s) => s.setBeatsVisible)
+  const beat = useSession((s) => s.beat)
+  const transitions = useSession((s) => s.session.transitions)
+  const plays = useSession((s) => s.session.plays)
+  const holds = useSession((s) => s.holds)
+  const records = useLibrary((s) => s.library.records)
+
+  const transition = transitions.find((t) => t.endMasterBeat > beat)
+  const incoming = transition ? plays.find((p) => p.id === transition.toPlayId) : undefined
+  const title = incoming ? (records.find((r) => r.id === incoming.recordId)?.title ?? 'the next record') : null
+  const edited = transition ? editedBands(transition) : []
+  const held = transition ? Boolean(holds[transition.id]) : false
+  const started = transition ? beat >= transition.startMasterBeat : false
+
+  const reset = (): void => {
+    if (!transition) return
+    const result = sessionActions.resetMoves(transition.id)
+    if (!result.ok) toast.error(result.reason)
+  }
+
+  return (
+    <div className="pf-timeline-bar">
+      <span className="pf-eyebrow">Timeline</span>
+      <span className="pf-legend" aria-hidden="true">
+        <i className="pf-legend-out" /> outgoing fade <i className="pf-legend-in" /> incoming fade
+      </span>
+      <span className="grow" />
+      {transition && title ? (
+        <span className="pf-transition-state truncate" data-testid="perform-transition-state">
+          <span className="faint">{started ? 'Mixing into' : 'Next transition into'}</span> <strong>{title}</strong>
+          <span className="faint num"> · {Math.round(((transition.endMasterBeat - transition.startMasterBeat) / transition.beatsPerBar) * 10) / 10} bars</span>
+          {edited.length > 0 ? (
+            <span className="pill pill-accent">
+              {edited.length} band{edited.length === 1 ? '' : 's'} edited by hand
+            </span>
+          ) : (
+            <span className="pill">automatic</span>
+          )}
+        </span>
+      ) : (
+        <span className="faint">No transition planned yet</span>
+      )}
+      <button
+        type="button"
+        className="btn btn-sm"
+        onClick={reset}
+        disabled={!transition || edited.length === 0 || held}
+        title={held ? 'This transition was re-timed for a late deck and can no longer be edited.' : 'Discard the hand edits and restore the automatic choreography from the playhead on'}
+        data-testid="perform-reset-moves"
+      >
+        Reset to auto
+      </button>
+      <span className="pf-zoom">
+        <button type="button" className="btn btn-sm btn-icon" onClick={() => setBeatsVisible(zoomStep(beatsVisible, -1))} aria-label="Zoom out" title="Zoom out (−)">
+          −
+        </button>
+        <span className="num pf-zoom-value" title="Beats visible; scroll over the timeline to zoom">
+          {Math.round(beatsVisible)} beats
+        </span>
+        <button type="button" className="btn btn-sm btn-icon" onClick={() => setBeatsVisible(zoomStep(beatsVisible, 1))} aria-label="Zoom in" title="Zoom in (+)">
+          +
+        </button>
+      </span>
+    </div>
+  )
+}

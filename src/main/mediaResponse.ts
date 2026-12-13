@@ -1,0 +1,97 @@
+import { createReadStream, promises as fs } from 'node:fs'
+import { Readable } from 'node:stream'
+import { contentTypeOf } from './store/audioFiles'
+
+/** Inclusive byte range. */
+export interface ByteRange {
+  start: number
+  end: number
+}
+
+/**
+ * Parses a single-range HTTP Range header against a resource of `size` bytes.
+ * - `null`            no (usable) Range header: serve the whole resource
+ * - `'unsatisfiable'` syntactically valid but outside the resource: answer 416
+ * Multi-range requests are served whole, which RFC 9110 permits.
+ */
+export function parseRange(header: string | null, size: number): ByteRange | null | 'unsatisfiable' {
+  if (!header) return null
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim())
+  if (!match) return null
+  const [, first, last] = match
+  if (first === '' && last === '') return null
+  if (first === '') {
+    // Suffix form: the final N bytes.
+    const suffix = Number(last)
+    if (suffix === 0 || size === 0) return 'unsatisfiable'
+    return { start: Math.max(0, size - suffix), end: size - 1 }
+  }
+  const start = Number(first)
+  if (!Number.isSafeInteger(start) || start >= size) return 'unsatisfiable'
+  const end = last === '' ? size - 1 : Math.min(Number(last), size - 1)
+  if (!Number.isSafeInteger(end) || end < start) return null
+  return { start, end }
+}
+
+/** The part of LibraryStore the media protocol needs. */
+export interface AudioLocator {
+  audioPathOf(recordId: string): string | null
+}
+
+// The renderer is loaded from file:// (or the dev server), so every request to
+// this scheme is cross-origin and needs CORS headers to be readable by fetch().
+const BASE_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
+  // A record's audio can be replaced; never let Chromium serve the old file from cache.
+  'Cache-Control': 'no-store',
+}
+
+const plain = (status: number, message: string, extra: Record<string, string> = {}): Response =>
+  new Response(message, { status, headers: { ...BASE_HEADERS, 'Content-Type': 'text/plain; charset=utf-8', ...extra } })
+
+/**
+ * Answers `selector-media://audio/<recordId>`. The only thing taken from the
+ * URL is a record id, which is looked up in the library; the path served is
+ * the one the library holds for that record, so no URL can name a file.
+ */
+export async function serveAudio(request: Request, library: AudioLocator): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') return plain(405, 'Method not allowed', { Allow: 'GET, HEAD' })
+
+  let recordId: string
+  try {
+    const url = new URL(request.url)
+    const segments = url.pathname.split('/').filter((segment) => segment !== '')
+    if (url.hostname !== 'audio' || segments.length !== 1) return plain(404, 'Not found')
+    recordId = decodeURIComponent(segments[0])
+  } catch {
+    return plain(400, 'Bad request')
+  }
+
+  const filePath = library.audioPathOf(recordId)
+  if (!filePath) return plain(404, 'No audio for this record')
+  const stat = await fs.stat(filePath).catch(() => null)
+  if (!stat || !stat.isFile()) return plain(404, 'Audio file is missing from the library')
+
+  const size = stat.size
+  const range = parseRange(request.headers.get('range'), size)
+  if (range === 'unsatisfiable') return plain(416, 'Range not satisfiable', { 'Content-Range': `bytes */${size}` })
+
+  const start = range ? range.start : 0
+  const end = range ? range.end : size - 1
+  const length = size === 0 ? 0 : end - start + 1
+  const headers: Record<string, string> = {
+    ...BASE_HEADERS,
+    'Content-Type': contentTypeOf(filePath),
+    'Content-Length': String(length),
+    'Accept-Ranges': 'bytes',
+  }
+  if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`
+  const status = range ? 206 : 200
+  if (request.method === 'HEAD' || length === 0) return new Response(null, { status, headers })
+
+  const stream = createReadStream(filePath, { start, end })
+  // Node's and the DOM's ReadableStream types differ only nominally.
+  const body = Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>
+  return new Response(body, { status, headers })
+}
