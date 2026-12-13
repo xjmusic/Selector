@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from 'react'
 import {
+  chooseCueDevice,
   chooseOutputDevice,
   currentSinkId,
   describeOutputFacts,
@@ -123,6 +124,61 @@ export function OutputPicker({ compact = false }: { compact?: boolean }) {
           {supported ? describeOutputFacts(facts) : 'This system cannot route audio to a chosen device; the system default is used.'}
         </span>
       )}
+    </div>
+  )
+}
+
+/** Value of the "no cue output" option. */
+const NO_CUE = '\u0000none'
+
+/**
+ * A second output for listening on its own: Prepare's audition plays there,
+ * so a record can be checked in headphones while the set plays on the main
+ * output. Only devices other than the mix's own are offered.
+ */
+export function CueOutputPicker() {
+  const id = useId()
+  const devices = useOutputDevices((s) => s.devices)
+  const sinkId = useOutputDevices((s) => s.sinkId)
+  const cueChoice = useOutputDevices((s) => s.cueChoice)
+  const cueSinkId = useOutputDevices((s) => s.cueSinkId)
+  const cueMissing = useOutputDevices((s) => s.cueMissing)
+  const supported = useOutputDevices((s) => s.supported)
+  const others = devices.filter((device) => !device.isDefault && device.sinkId !== sinkId)
+  const choose = (value: string): void => {
+    if (value === MISSING) return
+    const device = value === NO_CUE ? null : (others.find((d) => d.sinkId === value) ?? null)
+    void attempt('Could not change the cue output', () => chooseCueDevice(device))
+  }
+  return (
+    <div className="field output-picker">
+      <label className="field-label" htmlFor={id}>
+        Cue output (Prepare)
+      </label>
+      <select
+        id={id}
+        className="select"
+        value={cueMissing ? MISSING : (cueSinkId ?? NO_CUE)}
+        disabled={!supported || (others.length === 0 && !cueChoice)}
+        onChange={(event) => choose(event.target.value)}
+        onFocus={() => void refreshOutputDevices()}
+        data-testid="cue-output-select"
+      >
+        <option value={NO_CUE}>None: Prepare plays on the output above</option>
+        {cueMissing && cueChoice && <option value={MISSING}>{cueChoice.label} (disconnected)</option>}
+        {others.map((device) => (
+          <option key={device.sinkId} value={device.sinkId}>
+            {device.label}
+          </option>
+        ))}
+      </select>
+      <span className="field-hint">
+        {others.length === 0 && !cueChoice
+          ? 'Only one output is connected. Plug in headphones on a second sound card to check records during a set.'
+          : cueMissing
+            ? `"${cueChoice?.label ?? 'The cue output'}" is not connected: Prepare is silent during a set until it is back.`
+            : 'With a cue output, Prepare plays there — also while a set is playing on the output above — so you can check the next record by ear without the floor hearing it.'}
+      </span>
     </div>
   )
 }

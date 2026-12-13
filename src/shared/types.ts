@@ -294,6 +294,12 @@ export interface Settings {
    * the label is kept as well and matched when the id is no longer known.
    */
   audioOutput?: AudioOutputChoice
+  /**
+   * A second output for listening on its own (headphones on another sound card): the Prepare audition plays
+   * there, so a record can be checked while a set plays on `audioOutput`. Absent: the audition shares the
+   * mix's output and stays silent during a set.
+   */
+  cueOutput?: AudioOutputChoice
 }
 
 export interface AudioOutputChoice {

@@ -45,6 +45,7 @@ import {
 } from './session'
 import { suggestFor, suggestedMarkers } from './suggestEdit'
 import { Transport } from './Transport'
+import { hasSeparateCue, useOutputDevices } from '../audio/outputDevices'
 import { auditionBlock } from './auditionGate'
 import { controlKeepsKey, modalIsOpen } from '../components/keyTarget'
 import { useSession } from '../session/store'
@@ -146,7 +147,7 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
   useEffect(() => {
     const created = new Workbench()
     // Gated from its first moment; the effect below follows the session from here on.
-    created.audition.setBlocked(auditionBlock(useSession.getState().status))
+    created.audition.setBlocked(auditionBlock(useSession.getState().status, hasSeparateCue(useOutputDevices.getState())))
     let current = true
     setBench(created)
     setAudio({ status: 'loading' })
@@ -166,7 +167,8 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
 
   // The session keeps playing while the human is here, on the output the audition would use: while it is
   // live (or starting) the audition is silenced, and one already playing stops when a session starts.
-  const auditionBlocked = auditionBlock(useSession((s) => s.status))
+  const separateCue = useOutputDevices(hasSeparateCue)
+  const auditionBlocked = auditionBlock(useSession((s) => s.status), separateCue)
   useEffect(() => {
     bench?.audition.setBlocked(auditionBlocked)
   }, [bench, auditionBlocked])
@@ -470,8 +472,18 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
         onNext={onNextUnprepared}
       />
 
-      {(analysing || job?.phase === 'error' || audio.status !== 'ready' || confirming || wasConfirmed || quick || saveState === 'error') && (
+      {(analysing || job?.phase === 'error' || audio.status !== 'ready' || confirming || wasConfirmed || quick || auditionBlocked !== null || saveState === 'error') && (
         <div className="prep-notices">
+          {auditionBlocked !== null && (
+            // Persistent and full width, not a toast or a clipped line: it explains why Play and Space do nothing while it is so.
+            <div className="prep-notice prep-notice-warn" role="status" data-testid="prepare-audition-blocked">
+              <Glyph name="alert" size={14} />
+              <span className="grow">{auditionBlocked}</span>
+              <button type="button" className="btn btn-sm" onClick={() => go('settings')}>
+                Choose a cue output
+              </button>
+            </div>
+          )}
           {quick && !confirming && (
             <div className="prep-notice prep-notice-warn" role="status" data-testid="prepare-quick-notice">
               <Glyph name="alert" size={14} />

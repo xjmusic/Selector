@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { describeOutputFacts, outputsOf, resolveSink, type DeviceInfoLike, type OutputDevice } from './outputDevices'
+import { auditionSinkOf, describeOutputFacts, hasSeparateCue, outputsOf, resolveSink, type DeviceInfoLike, type OutputDevice } from './outputDevices'
 
 const out = (deviceId: string, label: string): DeviceInfoLike => ({ kind: 'audiooutput', deviceId, label })
 
@@ -67,5 +67,15 @@ describe('describeOutputFacts', () => {
   it('does not invent a latency the device did not report, nor facts before the output is open', () => {
     expect(describeOutputFacts({ sampleRate: 96000, latencySec: 0 })).toBe('96 kHz · latency not reported by the device')
     expect(describeOutputFacts(null)).toMatch(/once the output is open/)
+  })
+})
+
+describe('the cue output', () => {
+  it('takes the audition off the mix output only when it is a different, connected device', () => {
+    expect(auditionSinkOf({ sinkId: 'main', cueSinkId: null })).toBe('main')
+    expect(auditionSinkOf({ sinkId: 'main', cueSinkId: 'hp' })).toBe('hp')
+    expect(hasSeparateCue({ sinkId: 'main', cueSinkId: 'hp' })).toBe(true)
+    expect(hasSeparateCue({ sinkId: 'main', cueSinkId: 'main' })).toBe(false)
+    expect(hasSeparateCue({ sinkId: '', cueSinkId: null })).toBe(false)
   })
 })

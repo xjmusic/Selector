@@ -157,7 +157,7 @@ export function WelcomeFlow() {
               ))}
             </ol>
             <p className="welcome-rights">
-              Keyboard and mouse only for now: there is no MIDI controller mapping and no headphone cue yet. Your files, your responsibility: import only audio you have the right to use.
+              Keyboard and mouse only for now: no MIDI controller mapping yet. Headphones on a second sound card can be a cue output for checking records in Prepare (Settings → Audio). Your files, your responsibility: import only audio you have the right to use.
             </p>
           </div>
         )}

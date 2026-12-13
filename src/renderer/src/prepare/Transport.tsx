@@ -91,9 +91,9 @@ export function Transport({ bench, facts, commands, snapToBar, canPlay }: Transp
       </button>
 
       {blocked !== null ? (
-        // Persistent, not a toast: it explains why Play and Space do nothing for as long as that is so.
-        <span className="grow truncate prep-audition-blocked" role="status" title={blocked} data-testid="prepare-audition-blocked">
-          {blocked}
+        // The whole reason is in the notice above the waveform; here only what it means for these buttons.
+        <span className="grow truncate prep-audition-blocked" title={blocked}>
+          Listening is off during the set
         </span>
       ) : (
         <span className="grow" />
