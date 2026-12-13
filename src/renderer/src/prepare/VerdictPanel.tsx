@@ -1,6 +1,7 @@
 import { formatBars } from '@core/format'
 import { barNumberOf, beatToSec } from '@core/grid'
 import { keyName } from '@core/harmony'
+import { STEADY_GRID_CONFIDENCE } from '@shared/grid'
 import { BANDS, type Band, type Preparation, type RecordAnalysis, type RecordStructure, type Section } from '@shared/types'
 import type { Commands } from './actions'
 import { ROLE_LABEL } from './draw'
@@ -63,15 +64,15 @@ export function VerdictPanel({ prep, structure, analysis, analysisCurrent, comma
   const detected = analysis?.suggestedGrid
 
   return (
-    <section className="prep-panel prep-verdict-panel" aria-label="Verdict">
+    <section className="prep-panel prep-verdict-panel" aria-label="Check">
       <header className="prep-panel-head">
-        <h3>Verdict</h3>
+        <h3 title="What XJ Selector makes of your grid and markers: whether the record can be confirmed, and how it will mix">Check</h3>
         {structure.valid ? (
-          <span className="pill pill-ok" data-testid="prepare-verdict">
-            <Glyph name="check" size={12} /> valid structure
+          <span className="pill pill-ok" data-testid="prepare-verdict" data-tutorial="prepare-verdict" title="A Prime Drop with a Break before and after it, all on the grid: nothing stands in the way of Confirm">
+            <Glyph name="check" size={12} /> ready to confirm
           </span>
         ) : (
-          <span className="pill pill-danger" data-testid="prepare-verdict">
+          <span className="pill pill-danger" data-testid="prepare-verdict" data-tutorial="prepare-verdict">
             {errors.length} to fix
           </span>
         )}
@@ -91,7 +92,7 @@ export function VerdictPanel({ prep, structure, analysis, analysisCurrent, comma
                   className={`prep-issue prep-issue-${issue.severity}`}
                   disabled={!issue.markerId}
                   onClick={() => issue.markerId && commands.jumpToMarker(issue.markerId)}
-                  title={issue.markerId ? 'Jump to this label' : undefined}
+                  title={issue.markerId ? 'Jump to this marker' : undefined}
                 >
                   <Glyph name="alert" size={13} />
                   <span>{issue.message}</span>
@@ -101,16 +102,31 @@ export function VerdictPanel({ prep, structure, analysis, analysisCurrent, comma
           </ul>
         )}
 
-        <h4 className="prep-subhead">Prime structure</h4>
+        <h4 className="prep-subhead" title="How this record enters and leaves a mix. A runway is the stretch of the record over which two records are blended.">
+          How it mixes
+        </h4>
         {prime ? (
           <div className="prep-runways">
-            <Runway title="Mix-in runway" beats={prime.mixInBeats} prep={prep} tone="prep-runway-in" hint="Preprime Break to Prime Drop: the previous record is mixed out over this stretch." />
-            <Runway title="Prime Drop" beats={prime.primeBeats} prep={prep} tone="prep-runway-prime" hint="Prime Drop to Postprime Break: always played solo." />
-            <Runway title="Mix-out runway" beats={prime.mixOutBeats} prep={prep} tone="prep-runway-out" hint="Audio after the Postprime Break: the next record is mixed in over this stretch." />
+            <Runway
+              title="Mix-in"
+              beats={prime.mixInBeats}
+              prep={prep}
+              tone="prep-runway-in"
+              hint="Mix-in runway (Preprime Break → Prime Drop): the room this record has to come in while the previous one is mixed out. Like the distance from your mix-in cue to the drop."
+            />
+            <Runway title="Plays solo" beats={prime.primeBeats} prep={prep} tone="prep-runway-prime" hint="Prime Drop → Postprime Break: your favourite part. Nothing is ever mixed over it." />
+            <Runway
+              title="Mix-out"
+              beats={prime.mixOutBeats}
+              prep={prep}
+              tone="prep-runway-out"
+              hint="Mix-out runway (Postprime Break → end of the audio): the room the next record has to come in over this one."
+            />
           </div>
         ) : (
           <p className="faint prep-verdict-note">
-            Appears once a Drop is the Prime Drop with a Break before and after it. Those two breaks become the Preprime and Postprime Breaks automatically.
+            Appears once you have marked your favourite part (the Prime Drop) and it has a Break before and after it. Those two become the Preprime and Postprime Breaks:
+            where this record is mixed in, and where the next one takes over.
           </p>
         )}
 
@@ -168,7 +184,7 @@ export function VerdictPanel({ prep, structure, analysis, analysisCurrent, comma
             </tbody>
           </table>
         ) : (
-          <p className="faint prep-verdict-note">No sections yet: they are the stretches between your labels.</p>
+          <p className="faint prep-verdict-note">No sections yet: they are the stretches between your markers.</p>
         )}
 
         <h4 className="prep-subhead">Insights</h4>
@@ -227,7 +243,7 @@ export function VerdictPanel({ prep, structure, analysis, analysisCurrent, comma
             <dt>Tempo</dt>
             <dd className="num">
               {grid ? `${grid.bpm.toFixed(2)} chosen` : 'none chosen'}
-              {detected ? ` · ${detected.bpm.toFixed(2)} detected (${Math.round(detected.confidence * 100)}% sure)` : ''}
+              {detected ? ` · ${detected.bpm.toFixed(2)} detected (${detected.confidence >= STEADY_GRID_CONFIDENCE ? 'steady' : 'check by ear'})` : ''}
             </dd>
           </dl>
         ) : (

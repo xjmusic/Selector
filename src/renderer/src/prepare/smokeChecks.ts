@@ -1,10 +1,12 @@
 /**
  * Smoke check for the Prepare screen: a record goes through the real
  * workflow — the session store, the editing reducers, autosave through the
- * bridge, "Confirm prepared" — and must come out `prepared`. Registered when
- * the screen module is loaded (App imports it at start-up).
+ * bridge, "Confirm prepared" — and must come out `prepared`. Then the short
+ * way, on the screen itself: suggested Drops and Breaks appear on a record
+ * with no markers, one press picks the Prime Drop, one confirms. Registered
+ * when the screen module is loaded (App imports it at start-up).
  */
-import { beatCountFor } from '@core/grid'
+import { beatCountFor, beatToSec } from '@core/grid'
 import { analyzeStructure } from '@core/structure'
 import type { RecordId, SelectorRecord } from '@shared/types'
 import { getAnalysisCached, getWaveformCached, loadWaveform } from '../audio/analysisService'
@@ -14,8 +16,8 @@ import { statusOf, useLibrary } from '../state/library'
 import { useNav } from '../state/nav'
 import { Audition } from './audition'
 import { clicksBetween } from './metronome'
-import { addMarker, deleteMarker, moveMarker, setGrid, setPrimeDrop } from './prepEdit'
-import { closeRecord, confirmPrepared, currentPrep, editPrep, flushSave, isDirty, openRecord, redoEdit, undoEdit, usePrepare } from './session'
+import { addMarker, deleteMarker, moveMarker, setGrid, setMarkerLabel, setPrimeDrop } from './prepEdit'
+import { closeRecord, confirmPrepared, currentPrep, editPrep, flushSave, isDirty, openRecord, redoEdit, setAutoNext, undoEdit, usePrepare } from './session'
 import { buildPyramid, sampleEnvelope } from './waveformLod'
 
 const recordOf = (recordId: RecordId): SelectorRecord | undefined => useLibrary.getState().library.records.find((r) => r.id === recordId)
@@ -40,12 +42,29 @@ registerSmokeCheck(
         { kind: 'outro', bars: 2 },
       ],
     }
+    // Long enough to have phrases: the suggestions work on 4-bar phrases and leave very short records alone.
+    const longSpec: DemoSpec = {
+      title: 'Smoke Suggest',
+      bpm: 128,
+      keyTonic: 2,
+      mode: 'minor',
+      seed: 23,
+      structure: [
+        { kind: 'intro', bars: 8 },
+        { kind: 'break', bars: 8 },
+        { kind: 'drop', bars: 16, prime: true },
+        { kind: 'break', bars: 8 },
+        { kind: 'drop', bars: 8 },
+        { kind: 'outro', bars: 8 },
+      ],
+    }
+    const autoNextBefore = usePrepare.getState().autoNext
     const nav = useNav.getState()
     const navBefore = { screen: nav.screen, recordId: nav.recordId }
     let playlistId: string | undefined
     const audition = new Audition()
     try {
-      playlistId = await createDemoRecords({ specs: [spec], playlistName: `Smoke prepare ${Date.now()}` })
+      playlistId = await createDemoRecords({ specs: [spec, longSpec], playlistName: `Smoke prepare ${Date.now()}` })
       const recordId = useLibrary.getState().library.playlists.find((p) => p.id === playlistId)?.recordIds[0]
       smokeAssert(recordId, 'the demo record was not created')
       const demo = recordOf(recordId)
@@ -180,7 +199,85 @@ registerSmokeCheck(
       send('pointerup', 150, 0)
       undoEdit()
       smokeAssert(firstBeat() === untouched, 'undo did not take the ruler drag back')
+
+      // --- the step strip tells the truth: all done on a prepared record, back to Confirm after an edit ---
+      const strip = (): HTMLElement | null => document.querySelector<HTMLElement>('[data-tutorial="prepare-steps"]')
+      const segments = (): string[] => [...document.querySelectorAll<HTMLElement>('[data-tutorial^="prepare-step-"]')].map((e) => `${e.dataset.tutorial}:${e.dataset.state}`)
+      await smokeWaitFor('the step strip to show a prepared record as done', () => strip()?.dataset.step === 'done')
+      smokeAssert(
+        segments().join(' ') === 'prepare-step-grid:done prepare-step-prime:done prepare-step-breaks:done prepare-step-confirm:done',
+        `the step strip of a prepared record reads "${segments().join(' ')}"`,
+      )
+      for (const anchor of ['prepare-play', 'prepare-click', 'prepare-grid', 'prepare-detail', 'prepare-markers', 'prepare-verdict', 'prepare-confirm', 'prepare-next']) {
+        smokeAssert(document.querySelector(`[data-tutorial="${anchor}"]`), `the tutorial anchor "${anchor}" is missing from the Prepare screen`)
+      }
+      editPrep((prep) => setMarkerLabel(prep, prep.markers[0].id, 'smoke'))
+      await smokeWaitFor('an edit to bring the strip back to Confirm', () => strip()?.dataset.step === 'confirm')
+      smokeAssert(segments()[3] === 'prepare-step-confirm:current', `after an edit the strip reads "${segments().join(' ')}"`)
+      undoEdit()
+      smokeAssert(await flushSave(), `the draft could not be saved: ${usePrepare.getState().saveError}`)
+
+      // --- the short way: suggestions on a record with no markers, pick the Prime Drop, confirm ---
+      const longId = useLibrary.getState().library.playlists.find((p) => p.id === playlistId)?.recordIds[1]
+      smokeAssert(longId, 'the second demo record was not created')
+      const long = recordOf(longId)
+      const longGrid = long?.prep.grid
+      const longPrimeBeat = long?.prep.markers.find((m) => m.id === long.prep.primeDropMarkerId)?.beat
+      smokeAssert(long?.audio && longGrid && long.prep.meter && longPrimeBeat !== undefined, 'the second demo record has no grid or Prime Drop')
+      // As it would arrive from a download: a grid, and nothing marked.
+      await api.savePrep(longId, { grid: longGrid, meter: long.prep.meter, markers: [], confirmed: false })
+      await smokeWaitFor('the unmarked record to reach the library', () => {
+        const record = recordOf(longId)
+        return record !== undefined && statusOf(record) === 'acquired' && record.prep.markers.length === 0
+      })
+      setAutoNext(false)
+      useNav.getState().go('prepare', { recordId: longId })
+      const rows = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('[data-testid="prepare-markers"] tbody tr')]
+      await smokeWaitFor('suggested Drops and Breaks to be placed on the record with no markers', () => usePrepare.getState().recordId === longId && rows().length >= 3, 30000)
+      smokeAssert(rows().every((row) => row.dataset.suggested === 'true'), 'a placed suggestion is not marked as suggested')
+      smokeAssert(document.querySelector('[data-testid="prepare-suggest-bar"]'), 'nothing on the screen says the markers are suggestions')
+      smokeAssert(currentPrep().primeDropMarkerId === undefined && !currentPrep().confirmed, 'the suggestions chose a Prime Drop or confirmed the record: only the human may')
+      smokeAssert(
+        currentPrep().markers.some((m) => m.kind === 'drop' && m.beat === longPrimeBeat),
+        `no Drop was suggested on the true drop (beat ${longPrimeBeat}): ${currentPrep().markers.map((m) => `${m.kind}@${m.beat}`).join(' ')}`,
+      )
+      smokeAssert(strip()?.dataset.step === 'grid', `a fresh record starts at step "${strip()?.dataset.step}", expected the grid`)
+      const press = (testId: string): void => {
+        const button = document.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)
+        smokeAssert(button && !button.disabled, `the button "${testId}" is missing or disabled`)
+        button.click()
+      }
+      press('prepare-grid-ok')
+      await smokeWaitFor('the strip to move on to the favourite part', () => strip()?.dataset.step === 'prime')
+      // The needle drop: one click on the overview strip, a few bars into the favourite drop.
+      await smokeWaitFor('the audio of the second record to be ready', () => !document.querySelector<HTMLButtonElement>('[data-testid="prepare-play"]')?.disabled, 20000)
+      const overview = document.querySelector<HTMLCanvasElement>('[data-testid="prepare-overview-canvas"]')
+      smokeAssert(overview && long.audio.durationSec, 'the overview strip is missing')
+      const targetSec = beatToSec(longGrid, longPrimeBeat + 4 * long.prep.meter.beatsPerBar)
+      const box = overview.getBoundingClientRect()
+      const point = { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, clientX: box.left + (targetSec / long.audio.durationSec) * box.width, clientY: box.top + box.height / 2 }
+      overview.dispatchEvent(new PointerEvent('pointerdown', { ...point, buttons: 1 }))
+      overview.dispatchEvent(new PointerEvent('pointerup', { ...point, buttons: 0 }))
+      press('prepare-pick-prime')
+      const picked = currentPrep()
+      const pickedPrime = picked.markers.find((m) => m.id === picked.primeDropMarkerId)
+      smokeAssert(pickedPrime?.beat === longPrimeBeat, `a click on the overview and "This is my favourite part" chose beat ${pickedPrime?.beat}, expected ${longPrimeBeat}`)
+      smokeAssert(!pickedPrime.suggested, 'the Prime Drop the human chose is still marked as a suggestion')
+      await smokeWaitFor('the Preprime and Postprime Breaks to be shown at once', () => {
+        const text = rows().map((row) => row.textContent ?? '').join(' ')
+        return /Preprime/i.test(text) && /Postprime/i.test(text)
+      })
+      await smokeWaitFor('the strip to reach Confirm', () => strip()?.dataset.step === 'confirm')
+      smokeAssert(recordOf(longId) && statusOf(recordOf(longId) as SelectorRecord) === 'acquired', 'the record became prepared without Confirm')
+      press('prepare-confirm')
+      await smokeWaitFor('the record to be prepared after Confirm', () => {
+        const record = recordOf(longId)
+        return record !== undefined && statusOf(record) === 'prepared'
+      }, 20000)
+      smokeAssert(recordOf(longId)?.prep.markers.every((m) => !m.suggested), 'a confirmed record still carries markers flagged as suggestions')
+      await smokeWaitFor('the strip to show the record as done', () => strip()?.dataset.step === 'done')
     } finally {
+      setAutoNext(autoNextBefore)
       audition.dispose()
       useNav.getState().go(navBefore.screen, { recordId: navBefore.recordId })
       await flushSave().catch(() => false)

@@ -4,7 +4,7 @@ import type { Marker, MarkerId, Preparation, SectionRole } from '@shared/types'
 import type { Commands } from './actions'
 import { formatBarBeat, formatTime } from './gridMath'
 import { Glyph } from './icons'
-import { DEFAULT_METER, deleteMarker, setMarkerLabel, setPrimeDrop, toggleMarkerKind } from './prepEdit'
+import { DEFAULT_METER, acceptMarker, deleteMarker, setMarkerLabel, toggleMarkerKind } from './prepEdit'
 import { editPrep, selectMarker } from './session'
 
 interface MarkersPanelProps {
@@ -14,10 +14,23 @@ interface MarkersPanelProps {
   /** Labels the validator rejected (off the end, duplicate beat…), by id. */
   flagged: ReadonlySet<MarkerId>
   commands: Commands
+  /** Labels still flagged as suggestions. */
+  suggestedCount: number
+  /** What the last suggestion said about itself (little contrast, a break it had to place by rule…). */
+  suggestionNotes: readonly string[]
+  /** False while there is no analysis of the grid in use to suggest from. */
+  canSuggest: boolean
+  /** Why not, for the button's tooltip. */
+  suggestWait: string | null
+  onSuggest(): void
+  onClear(): void
 }
 
+/** The vocabulary in one line, for someone who knows cue points and not these words yet. */
+const LEGEND = 'Break: where another record can mix in or out. Drop: a main section. Prime Drop: your favourite one, like a cue at the drop; it always plays alone.'
+
 const ROLE_PILL: Partial<Record<SectionRole, { className: string; text: string; title: string }>> = {
-  'prime-drop': { className: 'pill pill-prime', text: 'Prime Drop', title: 'The signature drop: always played solo' },
+  'prime-drop': { className: 'pill pill-prime', text: 'Prime Drop', title: 'Your favourite part of the record: always played solo, nothing is mixed over it' },
   'preprime-break': { className: 'pill prep-pill-derived', text: 'Preprime', title: 'The break before the Prime Drop: where this record is mixed in. Derived, never set by hand.' },
   'postprime-break': { className: 'pill prep-pill-derived', text: 'Postprime', title: 'The break after the Prime Drop: where the next record is mixed in. Derived, never set by hand.' },
 }
@@ -30,9 +43,9 @@ function LabelInput({ marker }: { marker: Marker }) {
     <input
       className="input prep-label-input"
       value={text}
-      placeholder="label"
+      placeholder="name"
       maxLength={60}
-      aria-label="Label text"
+      aria-label="Marker name"
       onClick={(event) => event.stopPropagation()}
       onChange={(event) => setText(event.target.value)}
       onBlur={commit}
@@ -47,8 +60,8 @@ function LabelInput({ marker }: { marker: Marker }) {
   )
 }
 
-/** The labels as a table, mirroring the flags on the canvas (README 8c, 8d). */
-export function MarkersPanel({ prep, roles, selectedMarkerId, flagged, commands }: MarkersPanelProps) {
+/** The Drops and Breaks as a table, mirroring the flags on the canvas (README 8c, 8d). */
+export function MarkersPanel({ prep, roles, selectedMarkerId, flagged, commands, suggestedCount, suggestionNotes, canSuggest, suggestWait, onSuggest, onClear }: MarkersPanelProps) {
   const meter = prep.meter ?? DEFAULT_METER
   const grid = prep.grid
   const selectedRow = useRef<HTMLTableRowElement>(null)
@@ -58,27 +71,49 @@ export function MarkersPanel({ prep, roles, selectedMarkerId, flagged, commands 
 
   const drops = prep.markers.filter((m) => m.kind === 'drop').length
   return (
-    <section className="prep-panel prep-markers-panel" aria-label="Labels">
+    <section className="prep-panel prep-markers-panel" aria-label="Markers" data-tutorial="prepare-markers">
       <header className="prep-panel-head">
-        <h3>Labels</h3>
-        <span className="num faint">
+        <h3 title={LEGEND}>Markers</h3>
+        <span className="num faint prep-markers-count">
           {drops} drop{drops === 1 ? '' : 's'} · {prep.markers.length - drops} break{prep.markers.length - drops === 1 ? '' : 's'}
         </span>
         <span className="grow" />
-        <button type="button" className="btn btn-sm prep-add-drop" onClick={() => commands.addLabel('drop')} title="Label the beat under the playhead as a Drop (D)">
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={!canSuggest}
+          onClick={onSuggest}
+          data-testid="prepare-suggest"
+          title={suggestWait ?? 'Suggest Drops and Breaks from the analysis. Markers you have set or changed yourself are kept.'}
+        >
+          {suggestedCount > 0 ? 'Suggest again' : 'Suggest'}
+        </button>
+        <button type="button" className="btn btn-sm prep-add-drop" onClick={() => commands.addLabel('drop')} title="Mark the beat under the playhead as a Drop (D)">
           + Drop <span className="kbd">D</span>
         </button>
-        <button type="button" className="btn btn-sm prep-add-break" onClick={() => commands.addLabel('break')} title="Label the beat under the playhead as a Break (B)">
+        <button type="button" className="btn btn-sm prep-add-break" onClick={() => commands.addLabel('break')} title="Mark the beat under the playhead as a Break (B)">
           + Break <span className="kbd">B</span>
         </button>
       </header>
+      {suggestedCount > 0 && (
+        <div className="prep-suggest-bar" role="status" data-testid="prepare-suggest-bar">
+          <span className="prep-suggested-mark" aria-hidden="true" />
+          <span className="grow truncate" title={['Suggested markers are a draft: drag, relabel or delete them. They become yours when you touch them, or all at once when you confirm the record.', ...suggestionNotes].join(' ')}>
+            <strong>{suggestedCount} suggested</strong> — a draft to check by ear.{suggestionNotes.length > 0 ? ` ${suggestionNotes[0]}` : ''}
+          </span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onClear} data-testid="prepare-clear-suggestions" title="Remove the markers that are still only suggested. Yours stay.">
+            Clear suggestions
+          </button>
+        </div>
+      )}
       <div className="prep-panel-body prep-panel-flush">
         {prep.markers.length === 0 ? (
           <div className="prep-panel-empty">
-            <p>No labels yet.</p>
+            <p>No markers yet.</p>
+            <p className="faint">{LEGEND}</p>
             <p className="faint">
-              Play the record and press <span className="kbd">D</span> on the first beat of each main section and <span className="kbd">B</span> on the first beat of each
-              break — about a dozen in all. Then select the signature drop and press <span className="kbd">P</span>.
+              Play to the part you would play this record for and press <span className="kbd">P</span>: that is all it takes. Or mark by hand: <span className="kbd">D</span> on the
+              first beat of each main section, <span className="kbd">B</span> on the first beat of each break.
             </p>
           </div>
         ) : (
@@ -89,7 +124,7 @@ export function MarkersPanel({ prep, roles, selectedMarkerId, flagged, commands 
               <col className="prep-col-time" />
               <col className="prep-col-kind" />
               <col className="prep-col-role" />
-              <col />
+              <col className="prep-col-name" />
               <col className="prep-col-actions" />
             </colgroup>
             <thead>
@@ -99,7 +134,7 @@ export function MarkersPanel({ prep, roles, selectedMarkerId, flagged, commands 
                 <th className="cell-num">Time</th>
                 <th>Kind</th>
                 <th>Role</th>
-                <th>Label</th>
+                <th className="prep-col-name">Name</th>
                 <th aria-label="Actions" />
               </tr>
             </thead>
@@ -113,7 +148,8 @@ export function MarkersPanel({ prep, roles, selectedMarkerId, flagged, commands 
                   <tr
                     key={marker.id}
                     ref={selected ? selectedRow : undefined}
-                    className={`${selected ? 'is-selected' : ''} ${flagged.has(marker.id) ? 'is-flagged' : ''}`}
+                    className={`${selected ? 'is-selected' : ''} ${flagged.has(marker.id) ? 'is-flagged' : ''} ${marker.suggested ? 'is-suggested' : ''}`}
+                    data-suggested={marker.suggested ? 'true' : undefined}
                     onClick={() => commands.jumpToMarker(marker.id)}
                   >
                     <td className="cell-num">{formatBarBeat(meter, marker.beat)}</td>
@@ -135,27 +171,45 @@ export function MarkersPanel({ prep, roles, selectedMarkerId, flagged, commands 
                     </td>
                     <td>
                       {pill ? (
-                        <span className={pill.className} title={pill.title}>
+                        <span className={pill.className} title={marker.suggested ? `${pill.title} This one is still a suggestion: check it by ear.` : pill.title}>
                           {pill.text}
+                          {marker.suggested ? '?' : ''}
+                        </span>
+                      ) : marker.suggested ? (
+                        <span className="pill prep-pill-suggested" title="Suggested by XJ Selector, not checked by you yet. Touch it (drag, relabel, keep) and it is yours.">
+                          suggested
                         </span>
                       ) : (
                         <span className="faint">—</span>
                       )}
                     </td>
-                    <td>
+                    <td className="prep-col-name">
                       <LabelInput marker={marker} />
                     </td>
                     <td className="prep-row-actions">
+                      {marker.suggested && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm btn-icon"
+                          title="Keep this suggestion as it is"
+                          aria-label="Keep this suggestion"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            editPrep((current) => acceptMarker(current, marker.id))
+                          }}
+                        >
+                          <Glyph name="check" size={14} />
+                        </button>
+                      )}
                       {marker.kind === 'drop' && (
                         <button
                           type="button"
                           className={`btn btn-ghost btn-sm btn-icon ${isPrime ? 'prep-prime-on' : ''}`}
-                          title={isPrime ? 'This is the Prime Drop' : 'Set as Prime Drop (P)'}
+                          title={isPrime ? 'This is the Prime Drop' : 'This is my favourite part: make it the Prime Drop (P)'}
                           aria-pressed={isPrime}
                           onClick={(event) => {
                             event.stopPropagation()
-                            selectMarker(marker.id)
-                            editPrep((current) => setPrimeDrop(current, marker.id))
+                            commands.makePrime(marker.id)
                           }}
                         >
                           <Glyph name={isPrime ? 'starFilled' : 'star'} size={14} />
@@ -164,7 +218,7 @@ export function MarkersPanel({ prep, roles, selectedMarkerId, flagged, commands 
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm btn-icon"
-                        title="Delete this label (Del)"
+                        title="Delete this marker (Del)"
                         onClick={(event) => {
                           event.stopPropagation()
                           editPrep((current) => deleteMarker(current, marker.id))

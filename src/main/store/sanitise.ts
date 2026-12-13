@@ -70,6 +70,8 @@ function sanitiseMarker(input: unknown, index: number): Marker {
     beat: asInteger(marker.beat, `${name}.beat`, { min: 0, max: 1_000_000 }),
     kind: asOneOf(marker.kind, `${name}.kind`, ['drop', 'break'] as const),
     ...(label ? { label } : {}),
+    // Anything but a literal true means "the human's own label", which is also what older libraries hold.
+    ...(marker.suggested === true ? { suggested: true } : {}),
   }
 }
 

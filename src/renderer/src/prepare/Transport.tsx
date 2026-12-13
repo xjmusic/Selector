@@ -55,6 +55,7 @@ export function Transport({ bench, facts, commands, snapToBar, canPlay }: Transp
         title={blocked ?? (canPlay ? 'Play / pause the original audio (Space)' : 'Decoding the audio…')}
         aria-label={playing ? 'Pause' : 'Play'}
         data-testid="prepare-play"
+        data-tutorial="prepare-play"
       >
         <Glyph name={playing ? 'pause' : 'play'} size={16} />
       </button>
@@ -67,6 +68,7 @@ export function Transport({ bench, facts, commands, snapToBar, canPlay }: Transp
           aria-pressed={clickOn}
           onClick={() => bench.audition.setClick(!clickOn)}
           title="Click on every grid beat, accented on bar lines (C)"
+          data-tutorial="prepare-click"
         >
           <Glyph name="metronome" size={14} /> Click
         </button>
@@ -97,9 +99,9 @@ export function Transport({ bench, facts, commands, snapToBar, canPlay }: Transp
         <span className="grow" />
       )}
 
-      <div className="prep-transport-group" title="What new and dragged labels snap to (S). Hold Shift while dragging for the other one.">
+      <div className="prep-transport-group" title="What new and dragged markers snap to (S). Hold Shift while dragging for the other one.">
         <span className="faint prep-transport-caption">Snap</span>
-        <div className="prep-seg" role="group" aria-label="Snap labels to">
+        <div className="prep-seg" role="group" aria-label="Snap markers to">
           <button type="button" className={`btn btn-sm prep-toggle ${snapToBar ? '' : 'is-on'}`} aria-pressed={!snapToBar} onClick={() => setSnapToBar(false)}>
             Beat
           </button>

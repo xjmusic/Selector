@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { MAX_BPM, MIN_BPM } from '@core/grid'
+import { STEADY_GRID_CONFIDENCE } from '@shared/grid'
 import type { BeatGrid, Preparation, RecordAnalysis } from '@shared/types'
 import type { Commands } from './actions'
 import { nudgeBpm, roundBpm, sameGrid, shiftGrid } from './gridMath'
@@ -74,16 +75,35 @@ export function GridPanel({ prep, analysis, commands, tapSignal }: GridPanelProp
   }
   const tapped = tapBpm(taps)
   const usingDetected = detected !== null && sameGrid(grid, detected)
+  // Confidence is how well the tempo holds across the record; said in words, because "83% sure" reads as a guess.
+  const confidence = analysis?.suggestedGrid?.confidence ?? 0
+  const steady = confidence >= STEADY_GRID_CONFIDENCE
+  const held = Math.round(confidence * 100)
 
   return (
-    <section className="prep-panel prep-grid-panel" aria-label="Grid and meter">
+    <section className="prep-panel prep-grid-panel" aria-label="Grid and meter" data-tutorial="prepare-grid">
       <header className="prep-panel-head">
         <h3>Beat grid</h3>
-        {grid && usingDetected && !prep.confirmed && (
-          <span className="pill pill-warn" title="This grid came from the detector. Check it by ear, to the end of the record.">
-            detected · unchecked
-          </span>
-        )}
+        {grid &&
+          usingDetected &&
+          !prep.confirmed &&
+          (steady ? (
+            <span
+              className="pill pill-ok"
+              data-testid="prepare-grid-trust"
+              title={`The detected tempo holds from the first beat to the last (${held}% of the record's rhythmic stretches sit on this grid). Give it a listen with the click, then move on.`}
+            >
+              Steady tempo · locked
+            </span>
+          ) : (
+            <span
+              className="pill pill-warn"
+              data-testid="prepare-grid-trust"
+              title={`The detected tempo does not hold everywhere (${held}% of the record's rhythmic stretches sit on this grid): the tempo may drift, or the BPM may be slightly off. Listen with the click, to the end of the record.`}
+            >
+              Check this grid
+            </span>
+          ))}
       </header>
       <div className="prep-panel-body prep-tools">
         <div className="prep-tool-row">
@@ -108,10 +128,10 @@ export function GridPanel({ prep, analysis, commands, tapSignal }: GridPanelProp
             }}
           />
           <div className="prep-seg">
-            <button type="button" className="btn btn-sm" disabled={!grid} onClick={() => editPrep((current) => scaleTempo(current, 0.5))} title="Halve the tempo (labels stay on their audio)">
+            <button type="button" className="btn btn-sm" disabled={!grid} onClick={() => editPrep((current) => scaleTempo(current, 0.5))} title="Halve the tempo (markers stay on their audio)">
               ÷2
             </button>
-            <button type="button" className="btn btn-sm" disabled={!grid} onClick={() => editPrep((current) => scaleTempo(current, 2))} title="Double the tempo (labels stay on their audio)">
+            <button type="button" className="btn btn-sm" disabled={!grid} onClick={() => editPrep((current) => scaleTempo(current, 2))} title="Double the tempo (markers stay on their audio)">
               ×2
             </button>
           </div>
@@ -149,7 +169,7 @@ export function GridPanel({ prep, analysis, commands, tapSignal }: GridPanelProp
           <button type="button" className="btn btn-sm" disabled={!grid} onClick={commands.alignBeatHere} title="Shift the grid so the nearest beat line sits on the playhead">
             Beat here
           </button>
-          <button type="button" className="btn btn-sm" disabled={!grid} onClick={commands.setFirstBeatHere} title="Make the playhead beat 0 of the record (labels keep their place in the audio)">
+          <button type="button" className="btn btn-sm" disabled={!grid} onClick={commands.setFirstBeatHere} title="Make the playhead beat 0 of the record (markers keep their place in the audio)">
             First beat here
           </button>
         </div>
@@ -158,7 +178,7 @@ export function GridPanel({ prep, analysis, commands, tapSignal }: GridPanelProp
           {detected && analysis?.suggestedGrid ? (
             <>
               <span className="num prep-tool-value">
-                {detected.bpm.toFixed(2)} <span className="faint">· {Math.round(analysis.suggestedGrid.confidence * 100)}% sure</span>
+                {detected.bpm.toFixed(2)} <span className={steady ? 'prep-ok' : 'prep-warn'}>· {steady ? 'steady' : 'check by ear'}</span>
               </span>
               <button
                 type="button"
