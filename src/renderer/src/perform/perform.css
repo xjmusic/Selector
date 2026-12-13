@@ -1530,8 +1530,30 @@
 
 .pf-pre-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-4);
+  gap: var(--space-3) var(--space-4);
+  /* Stays at the foot of the visible part of the card while the rest scrolls: Start is never below the fold. */
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin: 0 calc(-1 * var(--space-6));
+  padding: var(--space-3) var(--space-6);
+  background: var(--surface-2);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.pf-pre-actions-quick {
+  margin-left: auto;
+}
+
+.pf-pre-opener {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 420px;
 }
 
 /* Tempo and output side by side while there is room: both are checked before Start, neither is a step of its own. */

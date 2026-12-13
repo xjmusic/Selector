@@ -208,6 +208,8 @@ export interface PrimeView {
   progress: number
   /** Nothing more will happen: every record is either ready or could not be loaded. */
   settled: boolean
+  /** The record the session will open with, so it can be named and drawn again before Start. */
+  firstRecordId: RecordId | null
 }
 
 /** A deck by play id, or by its role in the mix right now. */
@@ -498,12 +500,12 @@ export class SessionController {
    * the same playlist at the same tempo is left alone, anything else replaces
    * what was primed. Does nothing while a session is starting or playing.
    */
-  async prime(playlistId: PlaylistId): Promise<void> {
+  async prime(playlistId: PlaylistId, avoidFirst?: RecordId): Promise<void> {
     if (this.busy()) return
     const settings = { ...this.deps.getSettings() }
     const bpm = settings.targetBpm
     if (!(bpm > 0) || !Number.isFinite(bpm)) return
-    if (this.primed && this.primed.playlistId === playlistId && this.primed.bpm === bpm) return
+    if (avoidFirst === undefined && this.primed && this.primed.playlistId === playlistId && this.primed.bpm === bpm) return
     this.cancelPrime()
     const token = ++this.primeToken
     const playlist = this.deps.getLibrary().playlists.find((p) => p.id === playlistId)
@@ -512,18 +514,28 @@ export class SessionController {
     await this.deps.loadAnalyses(this.analysableIds(playlist.recordIds)).catch(() => undefined)
     if (token !== this.primeToken || this.busy()) return
 
-    const tape: number[] = []
-    const planner = new SessionPlanner({
-      settings,
-      rng: () => {
-        const value = this.rng()
-        tape.push(value)
-        return value
-      },
-      getLibrary: () => this.deps.getLibrary(),
-      getAnalysis: this.lookupAnalysis,
-    })
-    if (!planner.start(playlistId).ok) return
+    // A new opener was asked for: draw again (a few times at most) until the draw lands on another record.
+    const OPENER_DRAWS = 12
+    let tape: number[] = []
+    let planner: SessionPlanner | undefined
+    for (let draw = 0; draw < (avoidFirst === undefined ? 1 : OPENER_DRAWS); draw++) {
+      const drawn: number[] = []
+      const candidate = new SessionPlanner({
+        settings,
+        rng: () => {
+          const value = this.rng()
+          drawn.push(value)
+          return value
+        },
+        getLibrary: () => this.deps.getLibrary(),
+        getAnalysis: this.lookupAnalysis,
+      })
+      if (!candidate.start(playlistId).ok) return
+      tape = drawn
+      planner = candidate
+      if (candidate.getCurrentPlay()?.recordId !== avoidFirst) break
+    }
+    if (!planner) return
     const library = this.deps.getLibrary()
     const primed: Primed = { playlistId, bpm, tape, decks: [] }
     this.primed = primed
@@ -558,6 +570,16 @@ export class SessionController {
     this.publish()
   }
 
+  /**
+   * Draws another opening record before Start (README 9b keeps the opener random; this is a reroll of that draw)
+   * and loads it in place of the one primed.
+   */
+  async rerollOpener(playlistId: PlaylistId): Promise<void> {
+    const previous = this.primed?.playlistId === playlistId ? this.primed.decks[0]?.play.recordId : undefined
+    this.cancelPrime()
+    await this.prime(playlistId, previous)
+  }
+
   /** Lets go of what `prime` loaded (the human left pre-flight, or chose another playlist or tempo). */
   cancelPrime(): void {
     this.primeToken += 1
@@ -583,8 +605,18 @@ export class SessionController {
     const ready = primed.decks.filter((deck) => deck.state === 'ready').length
     const progress = primed.decks.reduce((sum, deck) => sum + (deck.state === 'loading' ? deck.progress : 1), 0) / total
     const settled = primed.decks.every((deck) => deck.state !== 'loading')
-    if (previous && previous.playlistId === primed.playlistId && previous.total === total && previous.ready === ready && previous.progress === progress && previous.settled === settled) return previous
-    return { playlistId: primed.playlistId, total, ready, progress, settled }
+    const firstRecordId = primed.decks[0]?.play.recordId ?? null
+    if (
+      previous &&
+      previous.playlistId === primed.playlistId &&
+      previous.total === total &&
+      previous.ready === ready &&
+      previous.progress === progress &&
+      previous.settled === settled &&
+      previous.firstRecordId === firstRecordId
+    )
+      return previous
+    return { playlistId: primed.playlistId, total, ready, progress, settled, firstRecordId }
   }
 
   // --- lifecycle ------------------------------------------------------------------

@@ -407,8 +407,17 @@ export function selectNext(input: SelectionInput): SelectionDecision {
     return scored
   }
   const candidates = pool.map(score)
-  // Stable sort: equal totals keep playlist order, so the result never depends on engine quirks.
-  candidates.sort((a, b) => b.total - a.total)
+  // A record already heard this session is a last resort while any candidate has not been: a pro set does not bring
+  // the opener back after three records because it happens to score well. Within each group the best score leads;
+  // the sort is stable, so equal totals keep playlist order and the result never depends on engine quirks.
+  const playedThisSession = (c: CandidateScore): number => (playsAgo.has(c.recordId) ? 1 : 0)
+  candidates.sort((a, b) => playedThisSession(a) - playedThisSession(b) || b.total - a.total)
+  const unplayedCount = candidates.filter((c) => !playsAgo.has(c.recordId)).length
+  if (outgoing && unplayedCount > 0 && unplayedCount < candidates.length) {
+    rationale.push(
+      `${plural(candidates.length - unplayedCount, 'record')} already played this session ${candidates.length - unplayedCount === 1 ? 'comes' : 'come'} after the ${plural(unplayedCount, 'record')} not played yet.`,
+    )
+  }
 
   const forcedManual = input.mode === 'manual' && input.forced !== undefined
   const mode: SelectionMode = forcedManual ? 'manual' : outgoing ? (input.mode === 'manual' ? 'auto' : input.mode) : 'first-random'
@@ -439,7 +448,7 @@ export function selectNext(input: SelectionInput): SelectionDecision {
       found = score(entry)
       found.notes.push('Outside the machine’s candidates; included by manual override.')
       candidates.push(found)
-      candidates.sort((a, b) => b.total - a.total)
+      candidates.sort((a, b) => playedThisSession(a) - playedThisSession(b) || b.total - a.total)
     }
     chosen = found
     rationale.push(
@@ -448,9 +457,12 @@ export function selectNext(input: SelectionInput): SelectionDecision {
         : `Manual override: ${title(forcedId)}${outgoingContext ? `, which is also the machine's choice (score ${formatScore(chosen.total)})` : ''}.`,
     )
   } else if (mode === 'first-random') {
-    // README 9b: the opening record is drawn uniformly; there is nothing to match it against.
-    chosen = candidates[randomIndex(rng, candidates.length)]
-    rationale.push(`First record: ${title(chosen.recordId)}, drawn at random from ${plural(candidates.length, 'candidate')}.`)
+    // README 9b: the opening record is drawn at random; there is nothing to match it against. The draw is from the
+    // strongest openers there are: records a human has checked by ear and that play near their own tempo. The first
+    // thing the floor hears should not be an unheard record stretched as far as the limit allows.
+    const opener = openerPool(candidates, (id) => eligible.get(id), input.targetBpm, input.avoid)
+    chosen = opener.pool[randomIndex(rng, opener.pool.length)]
+    rationale.push(`First record: ${title(chosen.recordId)}, drawn at random from ${plural(opener.pool.length, 'candidate')}${opener.why}.`)
   } else if (mode === 'reroll') {
     const avoid = new Set(input.avoid ?? [])
     const fresh = candidates.filter((c) => !avoid.has(c.recordId))
@@ -493,6 +505,40 @@ export function selectNext(input: SelectionInput): SelectionDecision {
     candidates,
     rationale,
   }
+}
+
+/** An opener within this stretch of its own tempo sounds like itself. */
+export const OPENER_MAX_STRETCH = 0.06
+
+/**
+ * The records the opening draw is made from: checked by ear and within OPENER_MAX_STRETCH when there are any, else
+ * the closest thing to that, else every candidate. `avoid` (an opener being rerolled) is left out while anything
+ * else remains.
+ */
+export function openerPool(
+  candidates: readonly CandidateScore[],
+  entryOf: (id: RecordId) => EligibleRecord | undefined,
+  targetBpm: number | undefined,
+  avoid: readonly RecordId[] = [],
+): { pool: CandidateScore[]; why: string } {
+  const skipped = new Set(avoid)
+  const base = candidates.filter((c) => !skipped.has(c.recordId)).length > 0 ? candidates.filter((c) => !skipped.has(c.recordId)) : [...candidates]
+  const heard = (c: CandidateScore): boolean => !entryOf(c.recordId)?.record.prep.quick
+  const gentle = (c: CandidateScore): boolean => {
+    const bpm = entryOf(c.recordId)?.record.prep.grid?.bpm
+    return !targetBpm || !bpm || Math.abs(stretchOf(bpm, targetBpm)) <= OPENER_MAX_STRETCH + 1e-9
+  }
+  const limit = `±${Math.round(OPENER_MAX_STRETCH * 100)}%`
+  const tiers: { keep: (c: CandidateScore) => boolean; why: string }[] = [
+    { keep: (c) => heard(c) && gentle(c), why: ` checked by ear and within ${limit} of their own tempo` },
+    { keep: heard, why: ' checked by ear' },
+    { keep: gentle, why: ` within ${limit} of their own tempo` },
+  ]
+  for (const tier of tiers) {
+    const pool = base.filter(tier.keep)
+    if (pool.length > 0) return { pool, why: pool.length < candidates.length ? tier.why : '' }
+  }
+  return { pool: base, why: '' }
 }
 
 export interface TempoSuggestion {

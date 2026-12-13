@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { suggestTargetBpm, tempoExclusion } from '@core/selection'
+import { DEFAULT_SETTINGS } from '@shared/types'
 import type { PlaylistId, SelectorRecord } from '@shared/types'
 import { getAnalysisCached, loadAnalyses, useAnalysis } from '../audio/analysisService'
 import { DEMO_STAGE_LABEL as DEMO_STAGE, addDemoRecords, useDemoJob } from '../audio/demoJob'
@@ -17,6 +18,9 @@ import { LogPanel } from './LogPanel'
 import { deckLoadingWords, defaultPlaylistId, likelyPlayable, primeWords, summarisePlaylist } from './preflightModel'
 import { formatBarBeat, formatElapsed } from './timelineMath'
 
+/** Below this many playable records a set starts repeating within minutes, so more records are offered beside Start. */
+const FEW_PLAYABLE = 8
+
 /** Beats as bars of 4/4, the unit a DJ counts a lead-in with. */
 const barsOfBeats = (beats: number): string => {
   const bars = beats / 4
@@ -24,7 +28,7 @@ const barsOfBeats = (beats: number): string => {
 }
 
 /** README 9a: the tempo is chosen before playback and the session sticks to it. */
-function TempoField({ disabled, bpms }: { disabled: boolean; bpms: readonly number[] }) {
+function TempoField({ disabled, bpms, autoAdopt }: { disabled: boolean; bpms: readonly number[]; autoAdopt: boolean }) {
   const targetBpm = useLibrary((s) => s.settings.targetBpm)
   const maxStretchPercent = useLibrary((s) => s.settings.maxStretchPercent)
   const limitsOfTempo = SETTING_LIMITS.targetBpm
@@ -32,6 +36,14 @@ function TempoField({ disabled, bpms }: { disabled: boolean; bpms: readonly numb
   const [text, setText] = useState(String(targetBpm))
   useEffect(() => setText(String(targetBpm)), [targetBpm])
   const limits = SETTING_LIMITS.targetBpm
+  // Before the first set the tempo is still the factory 126, which nobody chose: take the playlist's own suggestion
+  // instead of making the human notice "Use 128". Once a set has been played, or the tempo was set, it stands.
+  const [adopted, setAdopted] = useState<number | null>(null)
+  useEffect(() => {
+    if (!autoAdopt || disabled || adopted !== null || !suggestion || suggestion.bpm === targetBpm) return
+    setAdopted(suggestion.bpm)
+    void attempt('Could not set the target tempo', () => window.selector.settings.set({ targetBpm: suggestion.bpm }))
+  }, [autoAdopt, disabled, adopted, suggestion, targetBpm])
 
   const commit = (value: number | null): void => {
     if (value === null) {
@@ -68,6 +80,15 @@ function TempoField({ disabled, bpms }: { disabled: boolean; bpms: readonly numb
         </button>
         <span className="pf-tempo-unit">BPM</span>
       </div>
+      {adopted !== null && adopted === targetBpm && suggestion && (
+        <span className="field-hint" data-testid="perform-tempo-adopted">
+          Set to <span className="num">{adopted}</span> BPM, the tempo that fits this playlist best: it brings{' '}
+          <span className="num">
+            {suggestion.fits} of {suggestion.total}
+          </span>{' '}
+          records within ±<span className="num">{maxStretchPercent}%</span>.
+        </span>
+      )}
       {suggestion && suggestion.bpm !== targetBpm && (
         <div className="pf-tempo-suggest" data-testid="perform-tempo-suggestion">
           <span>
@@ -368,10 +389,11 @@ export function Preflight() {
               {playable === 1 && <p className="pf-note pf-note-warn">Only one record is playable: it would be mixed into itself. Prepare more records for a real set.</p>}
               {playable === 2 && <p className="pf-note pf-note-warn">Two records will alternate. Prepare a third and XJ Selector starts choosing.</p>}
               <div className="pf-pre-setup">
-                <TempoField disabled={starting} bpms={tempos} />
+                <TempoField disabled={starting} bpms={tempos} autoAdopt={loaded && !settings.lastPlaylistId && settings.targetBpm === DEFAULT_SETTINGS.targetBpm} />
                 <OutputPicker compact />
               </div>
-              <div className="pf-pre-actions">
+              {/* Sticky at the foot of the card: the guide says "press Start", so Start is on screen at every window size. */}
+              <div className="pf-pre-actions" data-testid="perform-actions">
                 <button type="button" className="btn btn-primary pf-start" onClick={() => void start()} disabled={playable === 0 || starting} data-testid="perform-start" data-tutorial="perform-start">
                   {starting ? 'Starting…' : 'Start'}
                 </button>
@@ -379,12 +401,38 @@ export function Preflight() {
                 {playable > 0 && primedHere && (
                   <div className="pf-pre-loading" role="status" data-testid="perform-primed" data-settled={primedHere.settled ? 'true' : 'false'}>
                     <span className={primedHere.settled && primedHere.ready === primedHere.total ? 'pf-pre-loading-ready' : 'faint'}>{primeWords(primedHere)}</span>
+                    {primedHere.firstRecordId && (
+                      <span className="pf-pre-opener">
+                        <span className="faint">Opens with</span>{' '}
+                        <span className="truncate" data-testid="perform-opener">
+                          {library.records.find((r) => r.id === primedHere.firstRecordId)?.title ?? 'a record'}
+                        </span>
+                        {playable > 1 && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            disabled={starting || !primedHere.settled}
+                            title="Draw another opening record (still at random, from your checked records nearest the tempo)"
+                            onClick={() => selected && void sessionActions.rerollOpener(selected.id)}
+                            data-testid="perform-reroll-opener"
+                          >
+                            Another opener
+                          </button>
+                        )}
+                      </span>
+                    )}
                     {!primedHere.settled && (
                       <div className="progress">
                         <span style={{ width: `${Math.round(primedHere.progress * 100)}%` }} />
                       </div>
                     )}
                   </div>
+                )}
+                {/* A short crate repeats itself within minutes: the one-click way to more records stays beside Start. */}
+                {quickPlan && quickPlan.ready.length > 0 && playable < FEW_PLAYABLE && !quickProgress && (
+                  <button type="button" className="btn btn-sm pf-pre-actions-quick" disabled={starting} onClick={() => setQuickAsk(true)} data-testid="perform-quick-accept-footer">
+                    + Accept suggestions for {quickPlan.ready.length} more
+                  </button>
                 )}
               </div>
               <details className="pf-pre-advanced" data-testid="perform-advanced">
