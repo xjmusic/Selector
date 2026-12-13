@@ -130,7 +130,7 @@ export function prepareStepCopy(step: PrepareStepId | null, input: PrepareStepIn
       const firstError = structure.issues.find((issue) => issue.severity === 'error')
       if (firstError) return { help: firstError.message }
       return {
-        help: 'The Breaks around your Prime Drop are suggested — check them by ear: the one before is where this record comes in, the one after is where the next one takes over. A Break is any part with less going on than the Drop, not only a breakdown (in hip-hop, often a verse). Drag one if it is off.',
+        help: 'Suggested Breaks: check them by ear. Before the Prime Drop is where this record comes in, after it where the next takes over. A Break is any part with less going on (in hip-hop, often a verse).',
         action: 'Breaks sound right',
       }
     }

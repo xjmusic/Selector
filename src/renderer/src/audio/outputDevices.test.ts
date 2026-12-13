@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { auditionSinkOf, describeOutputFacts, hasSeparateCue, outputsOf, resolveSink, type DeviceInfoLike, type OutputDevice } from './outputDevices'
+import { auditionSinkOf, cueCandidates, describeOutputFacts, hasSeparateCue, outputsOf, resolveSink, type DeviceInfoLike, type OutputDevice } from './outputDevices'
 
 const out = (deviceId: string, label: string): DeviceInfoLike => ({ kind: 'audiooutput', deviceId, label })
 
@@ -77,5 +77,13 @@ describe('the cue output', () => {
     expect(hasSeparateCue({ sinkId: 'main', cueSinkId: 'hp' })).toBe(true)
     expect(hasSeparateCue({ sinkId: 'main', cueSinkId: 'main' })).toBe(false)
     expect(hasSeparateCue({ sinkId: '', cueSinkId: null })).toBe(false)
+  })
+})
+
+describe('cueCandidates', () => {
+  it('never offers the device the mix plays on, also when the mix follows the system default', () => {
+    const devices = outputsOf([out('default', 'Default - Speakers (Realtek)'), out('a', 'Speakers (Realtek)'), out('b', 'Headphones (USB DJ Interface)')])
+    expect(cueCandidates(devices, '').map((d) => d.label)).toEqual(['Headphones (USB DJ Interface)'])
+    expect(cueCandidates(devices, 'b').map((d) => d.label)).toEqual(['Speakers (Realtek)'])
   })
 })

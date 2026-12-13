@@ -235,6 +235,14 @@ export function SettingsScreen() {
                 display={`${Math.round(settings.recentExclusionRatio * 100)}%`}
                 onCommit={(recentExclusionRatio) => void save({ recentExclusionRatio })}
               />
+              <SliderField
+                setting="maxStretchPercent"
+                label="Stretch limit"
+                hint="Records whose tempo is further than this from the session tempo are not picked automatically (you can still pick one by hand). Past about 8% a time-stretch starts to colour the sound. The default is 10%."
+                value={settings.maxStretchPercent}
+                display={`±${settings.maxStretchPercent}%`}
+                onCommit={(maxStretchPercent) => void save({ maxStretchPercent })}
+              />
             </div>
           </section>
 

@@ -146,6 +146,16 @@ export function hasSeparateCue(state: Pick<OutputStore, 'sinkId' | 'cueSinkId'>)
   return state.cueSinkId !== null && state.cueSinkId !== state.sinkId
 }
 
+/**
+ * The devices that can be a cue output: every real device except the one the mix plays on. When the mix follows
+ * the system default, the device the default currently routes to is the mix's too, and is left out as well.
+ */
+export function cueCandidates(devices: readonly OutputDevice[], mainSinkId: string): OutputDevice[] {
+  const main = devices.find((device) => device.sinkId === mainSinkId)
+  const routed = main?.isDefault ? main.label.slice(SYSTEM_DEFAULT_LABEL.length).trim().replace(/^\((.*)\)$/, '$1') : ''
+  return devices.filter((device) => !device.isDefault && device.sinkId !== mainSinkId && (routed === '' || device.label !== routed))
+}
+
 /** The sink the Prepare audition should open on now. */
 export function currentAuditionSinkId(): string {
   return auditionSinkOf(useOutputDevices.getState())

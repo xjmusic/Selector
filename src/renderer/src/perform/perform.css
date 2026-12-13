@@ -351,6 +351,16 @@
   min-height: 32px;
   padding: var(--space-2) var(--space-4);
   border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+
+/* In a narrow panel the chips give way (with their full text as a tooltip) rather than run off its edge. */
+.pf-panel-head > .pill {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Sections keep their height and the panel scrolls: a shrinking flex child with its own overflow collapses to nothing. */

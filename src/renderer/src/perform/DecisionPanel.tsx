@@ -144,8 +144,13 @@ export function DecisionPanel() {
           </span>
         )}
         {upcoming && lock && (
-          <span className={`pill num ${locked ? 'pill-warn' : ''}`} data-testid="perform-lock-chip" data-tutorial="perform-lock" title="README 10: the choice of record can change until there is no longer enough time before it starts">
-            {locked ? `LOCKED · starts in ${lock.beatsUntilStart}` : `locks in ${lock.beatsUntilLock} beats · ${lock.secondsUntilLock}s`}
+          <span
+            className={`pill num ${locked ? 'pill-warn' : ''}`}
+            data-testid="perform-lock-chip"
+            data-tutorial="perform-lock"
+            title={`${locked ? `Locked: the transition starts in ${lock.beatsUntilStart} beats.` : `Locks in ${lock.beatsUntilLock} beats (${lock.secondsUntilLock} s).`} The choice of record can change until there is no longer enough time before it starts (README 10).`}
+          >
+            {locked ? `LOCKED · starts in ${lock.beatsUntilStart}` : `locks in ${lock.secondsUntilLock}s · ${lock.beatsUntilLock} beats`}
           </span>
         )}
       </header>

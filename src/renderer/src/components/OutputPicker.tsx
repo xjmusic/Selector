@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 import {
   chooseCueDevice,
+  cueCandidates,
   chooseOutputDevice,
   currentSinkId,
   describeOutputFacts,
@@ -144,7 +145,7 @@ export function CueOutputPicker() {
   const cueSinkId = useOutputDevices((s) => s.cueSinkId)
   const cueMissing = useOutputDevices((s) => s.cueMissing)
   const supported = useOutputDevices((s) => s.supported)
-  const others = devices.filter((device) => !device.isDefault && device.sinkId !== sinkId)
+  const others = cueCandidates(devices, sinkId)
   const choose = (value: string): void => {
     if (value === MISSING) return
     const device = value === NO_CUE ? null : (others.find((d) => d.sinkId === value) ?? null)
