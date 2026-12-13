@@ -160,7 +160,16 @@ async function start(): Promise<void> {
     })
   })
 
-  installAppMenu({ revealLibrary: () => void shell.openPath(library.libraryDir) })
+  // The menu only asks: the renderer owns the import (target playlist, progress, summary), as for its own buttons.
+  const menuCommand = (command: 'import-files' | 'import-folder'): void => {
+    showMainWindow()
+    broadcast({ type: 'menu-command', command })
+  }
+  installAppMenu({
+    revealLibrary: () => void shell.openPath(library.libraryDir),
+    importFiles: () => menuCommand('import-files'),
+    importFolder: () => menuCommand('import-folder'),
+  })
   started = true
   openMainWindow()
   reportRecovery(library)

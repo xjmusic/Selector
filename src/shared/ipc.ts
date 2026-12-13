@@ -10,6 +10,8 @@ import type {
   AcquireStatus,
   ConnectionProvider,
   ConnectionsState,
+  ImportProgress,
+  ImportResult,
   KeptDownloadInfo,
   LibrarySnapshot,
   Playlist,
@@ -33,6 +35,31 @@ export const EVENT_CHANNEL = 'selector:event'
 export const MEDIA_SCHEME = 'selector-media'
 export const audioUrl = (recordId: RecordId, cacheBust?: string): string =>
   `${MEDIA_SCHEME}://audio/${encodeURIComponent(recordId)}${cacheBust ? `?v=${encodeURIComponent(cacheBust)}` : ''}`
+
+/**
+ * Cover art of a record, taken from its audio file's tags at import:
+ * `selector-media://art/<recordId>`. `version` only makes the URL change when the art does.
+ */
+export const artworkUrl = (recordId: RecordId, version?: string): string =>
+  `${MEDIA_SCHEME}://art/${encodeURIComponent(recordId)}${version ? `?v=${encodeURIComponent(version)}` : ''}`
+
+/** Most files one import takes; the rest are reported as skipped. A bound, not a target: every file is copied. */
+export const MAX_IMPORT_FILES = 5000
+
+/** Something chosen in the application menu that the renderer carries out. */
+export type MenuCommand = 'import-files' | 'import-folder'
+
+export interface ImportOptions {
+  /** Chosen by the renderer so progress events and `cancelImport` can refer to the import before it resolves. */
+  importId: string
+  /**
+   * The local playlist everything goes into. Without it each top-level folder
+   * becomes (or reuses) a local playlist of its own name, and loose files go to "Imports".
+   */
+  playlistId?: PlaylistId
+  /** Which picker to show when `paths` is null. */
+  pick?: 'files' | 'folder'
+}
 
 /** Largest audio file `library.importBuffer` accepts: far above any real track, far below what would exhaust memory. */
 export const MAX_IMPORT_BUFFER_BYTES = 512 * 1024 * 1024
@@ -64,6 +91,8 @@ export type AppEvent =
   | { type: 'settings-changed'; settings: Settings }
   | { type: 'sync-progress'; progress: SyncProgress }
   | { type: 'acquire-status'; status: AcquireStatus }
+  | { type: 'import-progress'; progress: ImportProgress }
+  | { type: 'menu-command'; command: MenuCommand }
 
 export interface AppInfo {
   version: string
@@ -127,6 +156,16 @@ export interface SelectorApi {
      */
     importFiles(playlistId: PlaylistId, filePaths?: string[]): Promise<SelectorRecord[]>
     /**
+     * Imports the user's own music: `paths` may mix files and folders (folders
+     * are walked recursively); null shows the picker named by `options.pick` and
+     * resolves to null if it is cancelled. Never rejects because of a file: what
+     * could not be imported is listed in the result with the reason. Progress
+     * arrives as `import-progress` events carrying `options.importId`.
+     */
+    importPaths(paths: string[] | null, options: ImportOptions): Promise<ImportResult | null>
+    /** Stops a running import. What was already copied is kept. */
+    cancelImport(importId: string): Promise<void>
+    /**
      * Creates one record in a local playlist from audio bytes produced inside the
      * app (the synthesized demo records). `fileName` must carry an audio extension.
      */
@@ -174,6 +213,11 @@ export interface SelectorApi {
     saveAnalysis(recordId: RecordId, analysis: RecordAnalysis, audioImportedAt?: string): Promise<SelectorRecord>
     getWaveform(recordId: RecordId): Promise<WaveformData | null>
     saveWaveform(recordId: RecordId, waveform: WaveformData, audioImportedAt?: string): Promise<void>
+    /**
+     * Remembers that the automatic analysis of the record's current audio failed
+     * (`message`), or forgets it (null) so the record is tried again.
+     */
+    setAnalysisFailure(recordId: RecordId, message: string | null, audioImportedAt?: string): Promise<SelectorRecord>
   }
 
   connections: {
@@ -234,6 +278,8 @@ export const API_SHAPE = {
     'addToPlaylist',
     'removeFromPlaylist',
     'importFiles',
+    'importPaths',
+    'cancelImport',
     'importBuffer',
     'attachAudio',
     'listKeptDownloads',
@@ -247,6 +293,7 @@ export const API_SHAPE = {
     'saveAnalysis',
     'getWaveform',
     'saveWaveform',
+    'setAnalysisFailure',
   ],
   connections: ['get', 'configure', 'connect', 'disconnect'],
   playlists: ['listRemote', 'setSync', 'syncNow'],

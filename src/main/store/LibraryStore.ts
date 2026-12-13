@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { promises as fs } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { MEDIA_SCHEME } from '@shared/ipc'
 import type {
   LibrarySnapshot,
   Playlist,
@@ -46,6 +47,7 @@ const LIBRARY_FILE = 'library.json'
 const RECORDS_DIR = 'records'
 const ANALYSIS_FILE = 'analysis.json'
 const WAVEFORM_FILE = 'waveform.bin'
+const MAX_FAILURE_MESSAGE = 1000
 const MAX_NAME = 200
 
 /** How the library on disk was found when it was opened. */
@@ -96,6 +98,30 @@ export interface LibrarySweep {
   orphanFolders: number
   /** Temp files of interrupted writes and audio staged but never installed. */
   tempFiles: number
+}
+
+/** A record whose audio (and cover, if any) is already in its folder, waiting to be entered in library.json. */
+export interface StagedImport {
+  record: SelectorRecord
+  /** An existing local playlist by id, or a local playlist by name that is reused or created with the commit. */
+  target: { playlistId: PlaylistId } | { playlistName: string }
+}
+
+/** A record already in the library that an import met again: it only joins the target playlist. */
+export interface ImportLink {
+  recordId: RecordId
+  target: StagedImport['target']
+}
+
+export interface ImportCommit {
+  /** Records now in the library. */
+  committed: RecordId[]
+  /** Staged records that could not be entered because their playlist is gone; their folders were removed. */
+  dropped: RecordId[]
+  /** Existing records that were (or already were) in the target playlist. */
+  linked: RecordId[]
+  /** Playlists that received something, in order of first use. */
+  playlistIds: PlaylistId[]
 }
 
 export type RecordPatch = Partial<Pick<SelectorRecord, 'title' | 'artists' | 'album'>>
@@ -187,7 +213,8 @@ const LEGACY_ANALYSIS_KEY = /^\d+:/
  *   "acquired" and be analysed again.
  * - A record with an analysis but no `key` (the list views read the musical
  *   key from the record, older builds only wrote it into analysis.json) gets
- *   it from its analysis.json.
+ *   it from its analysis.json. The same goes for `detectedBpm` (new in v0.1.1)
+ *   of a record that has no grid of its own yet.
  *
  * Runs on every open and finds nothing to do after the first: the first step
  * is a string test per record, the second reads a file only for a record that
@@ -201,12 +228,21 @@ async function migrateLegacy(lib: LibraryFile, dir: string): Promise<boolean> {
       record.analysisKey = `v${record.analysisKey}`
       changed = true
     }
-    if (record.key || !record.analysisKey || !record.audio) continue
+    if (!record.analysisKey || !record.audio) continue
+    // The detected tempo is only shown for a record that has no grid of its own yet, so only those are looked up.
+    const lacksBpm = record.detectedBpm === undefined && !record.prep.grid
+    if (record.key && !lacksBpm) continue
     try {
       const text = await fs.readFile(join(dir, RECORDS_DIR, asId(record.id, 'recordId'), ANALYSIS_FILE), 'utf8')
-      const { key } = sanitiseAnalysis(JSON.parse(text), record.id)
-      record.key = { tonic: key.tonic, mode: key.mode, camelot: key.camelot }
-      changed = true
+      const { key, suggestedGrid } = sanitiseAnalysis(JSON.parse(text), record.id)
+      if (!record.key) {
+        record.key = { tonic: key.tonic, mode: key.mode, camelot: key.camelot }
+        changed = true
+      }
+      if (lacksBpm && suggestedGrid && suggestedGrid.bpm > 0) {
+        record.detectedBpm = suggestedGrid.bpm
+        changed = true
+      }
     } catch {
       // No readable analysis: nothing to take the key from.
     }
@@ -361,6 +397,42 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
     } catch {
       return null
     }
+  }
+
+  /**
+   * Absolute path of the cover art stored with the record, or null. Like
+   * `audioPathOf`, the only thing a caller supplies is a record id: the file
+   * name comes from the library and may not lead out of the record's folder.
+   */
+  artworkPathOf(recordId: RecordId): string | null {
+    const record = this.state.records.find((r) => r.id === recordId)
+    const fileName = record?.artworkFile
+    if (!record || typeof fileName !== 'string' || !isCoverFileName(fileName)) return null
+    try {
+      return join(this.recordDirOf(record.id), fileName)
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * What is needed to recognise a file that is already in the library:
+   * the content keys of records that have one, and, for records imported
+   * before content keys existed, their size and audio path so a key can be
+   * computed for the few whose size matches a candidate.
+   */
+  importIndex(): { byKey: Map<string, RecordId>; unkeyed: { recordId: RecordId; sizeBytes: number; path: string }[] } {
+    const byKey = new Map<string, RecordId>()
+    const unkeyed: { recordId: RecordId; sizeBytes: number; path: string }[] = []
+    for (const record of this.state.records) {
+      if (!record.audio) continue
+      if (record.audio.contentKey) byKey.set(record.audio.contentKey, record.id)
+      else {
+        const path = this.audioPathOf(record.id)
+        if (path) unkeyed.push({ recordId: record.id, sizeBytes: record.audio.sizeBytes, path })
+      }
+    }
+    return { byKey, unkeyed }
   }
 
   /** Resolves once every mutation queued so far has been written. */
@@ -669,6 +741,72 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
   }
 
   /**
+   * Enters a batch of imported records in the library with ONE write: a large
+   * import commits a few dozen files at a time, so rows appear as they are
+   * copied without rewriting library.json (and re-sending the whole library to
+   * the window) once per file. Playlists named by `playlistName` are reused
+   * (by name, ignoring case) or created in the same write, so an import in
+   * which nothing succeeds leaves no empty playlist behind.
+   *
+   * A staged record whose playlist has been deleted in the meantime is not
+   * entered; its folder is removed and its id returned in `dropped`.
+   */
+  async commitImports(staged: readonly StagedImport[], links: readonly ImportLink[] = []): Promise<ImportCommit> {
+    if (staged.length === 0 && links.length === 0) return { committed: [], dropped: [], linked: [], playlistIds: [] }
+    const droppedDirs: string[] = []
+    const result = await this.mutate((tx) => {
+      const commit: ImportCommit = { committed: [], dropped: [], linked: [], playlistIds: [] }
+      const byName = new Map<string, Playlist>()
+      const resolveTarget = (target: StagedImport['target']): Playlist | undefined => {
+        if ('playlistId' in target) {
+          const playlist = tx.lib.playlists.find((p) => p.id === target.playlistId)
+          return playlist?.provider === 'local' ? playlist : undefined
+        }
+        const name = cleanName(target.playlistName, 'Playlist name') || 'Imports'
+        const key = name.toLowerCase()
+        let playlist = byName.get(key) ?? tx.lib.playlists.find((p) => p.provider === 'local' && p.name.toLowerCase() === key)
+        if (!playlist) {
+          playlist = { id: randomUUID(), provider: 'local', name, recordIds: [], syncEnabled: false }
+          tx.lib.playlists.push(playlist)
+        }
+        byName.set(key, playlist)
+        return playlist
+      }
+      const used = (playlist: Playlist): void => {
+        if (!commit.playlistIds.includes(playlist.id)) commit.playlistIds.push(playlist.id)
+      }
+      for (const { record, target } of staged) {
+        const playlist = resolveTarget(target)
+        if (!playlist) {
+          commit.dropped.push(record.id)
+          droppedDirs.push(this.recordDirOf(record.id))
+          continue
+        }
+        for (const source of record.sources) if (source.provider === 'local') source.playlistIds = [playlist.id]
+        tx.lib.records.push(record)
+        playlist.recordIds.push(record.id)
+        commit.committed.push(record.id)
+        used(playlist)
+      }
+      for (const { recordId, target } of links) {
+        const record = tx.lib.records.find((r) => r.id === recordId)
+        const playlist = record && resolveTarget(target)
+        if (!record || !playlist) continue
+        commit.linked.push(recordId)
+        used(playlist)
+        if (playlist.recordIds.includes(recordId)) continue
+        playlist.recordIds.push(recordId)
+        const local = record.sources.find((source) => source.provider === 'local')
+        if (local && !local.playlistIds.includes(playlist.id)) local.playlistIds.push(playlist.id)
+        touch(record)
+      }
+      return commit
+    })
+    await Promise.all(droppedDirs.map((dir) => removeQuietly(dir)))
+    return result
+  }
+
+  /**
    * One new record in the given local playlist from audio bytes made inside the
    * app (the synthesized demo records). The file is complete on disk before the
    * record that refers to it exists, and is removed again if the commit fails.
@@ -785,9 +923,11 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
         // human must look at the grid again before the record may be played.
         delete record.analysisKey
         delete record.key
+        const cover = forgetDerivedFromAudio(record)
         record.prep.confirmed = false
         touch(record)
         tx.afterCommit(async () => {
+          if (cover) await removeQuietly(join(dir, cover))
           if (previous && previous !== finalName && basename(previous) === previous) await removeQuietly(join(dir, previous))
           await removeQuietly(join(dir, ANALYSIS_FILE))
           await removeQuietly(join(dir, WAVEFORM_FILE))
@@ -813,9 +953,11 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
       delete record.audio
       delete record.analysisKey
       delete record.key
+      const cover = forgetDerivedFromAudio(record)
       record.prep.confirmed = false
       touch(record)
       tx.afterCommit(async () => {
+        if (cover) await removeQuietly(join(dir, cover))
         if (fileName && basename(fileName) === fileName) await removeQuietly(join(dir, fileName))
         await removeQuietly(join(dir, ANALYSIS_FILE))
         await removeQuietly(join(dir, WAVEFORM_FILE))
@@ -925,6 +1067,32 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
       await writeFileAtomic(join(this.recordDirOf(recordId), ANALYSIS_FILE), JSON.stringify(cleaned))
       record.analysisKey = `v${cleaned.version}:${cleaned.gridKey}`
       record.key = { tonic: cleaned.key.tonic, mode: cleaned.key.mode, camelot: cleaned.key.camelot }
+      // The tempo the analysis found by itself, whatever grid it was then computed against.
+      if (cleaned.suggestedGrid && cleaned.suggestedGrid.bpm > 0) record.detectedBpm = cleaned.suggestedGrid.bpm
+      delete record.analysisError
+      touch(record)
+      return record
+    })
+  }
+
+  /**
+   * Remembers (or, with null, forgets) that the automatic analysis of the
+   * record's current audio failed, so the Library can mark the record after a
+   * restart instead of trying the same file again on every launch. Tied to the
+   * audio file: a failure reported for a file that has since been replaced is refused.
+   */
+  async setAnalysisFailure(recordId: RecordId, message: unknown, audioImportedAt?: unknown): Promise<SelectorRecord> {
+    const text = message === null || message === undefined ? null : asString(message, 'message', { max: 20_000 }).trim().slice(0, MAX_FAILURE_MESSAGE)
+    const expected = expectedAudio(audioImportedAt)
+    return this.mutate(({ lib }) => {
+      const record = requireRecord(lib, recordId)
+      if (text === null || text === '') {
+        delete record.analysisError
+      } else {
+        if (!record.audio) throw new ValidationError('This record has no audio file')
+        requireSameAudio(record.audio, expected)
+        record.analysisError = { message: text, audioImportedAt: record.audio.importedAt }
+      }
       touch(record)
       return record
     })
@@ -1079,6 +1247,26 @@ async function copyDownloads(sourceDir: string, targetDir: string, created: stri
       await fs.copyFile(sidecarPathOf(from), sidecarPathOf(to))
     }
   }
+}
+
+/** The only names cover art is ever stored under (see the importer); anything else in library.json is not served. */
+export const isCoverFileName = (fileName: string): boolean => /^cover\.(jpg|png|webp|gif)$/.test(fileName)
+
+/**
+ * A record's audio is going away or being replaced: everything that was read
+ * from or computed for the old file goes with it. Returns the cover file to
+ * delete after the commit, if the record had one of its own.
+ */
+function forgetDerivedFromAudio(record: SelectorRecord): string | undefined {
+  delete record.detectedBpm
+  delete record.analysisError
+  delete record.tagHints
+  const cover = record.artworkFile
+  if (cover === undefined) return undefined
+  delete record.artworkFile
+  // Only the URL that pointed at that file; artwork reported by a streaming service stays.
+  if (record.artworkUrl?.startsWith(`${MEDIA_SCHEME}:`)) delete record.artworkUrl
+  return isCoverFileName(cover) ? cover : undefined
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

@@ -5,9 +5,12 @@ import { promises as fs } from 'node:fs'
 import type { MainContext, NamespaceHandlers } from './context'
 import { pathExists } from './store/atomicFile'
 import { dismissKeptDownloadsOf, downloadsDirOf, forgetKeptDownload, isKeptDownload, listKeptDownloads } from './store/keptDownloads'
-import { ValidationError, asArray, asId, asObject, asString, asStringArray } from './validate'
+import { Importer } from './importer'
+import { ValidationError, asArray, asId, asObject, asOneOf, asString, asStringArray } from './validate'
 
 const MAX_IMPORT_FILES = 2000
+/** Entries one drop may name (each may be a folder holding thousands of files; that bound is the importer's). */
+const MAX_IMPORT_SOURCES = 10_000
 /** More than any playlist holds; a bound so a broken caller cannot send an endless list. */
 const MAX_PLAYLIST_EDIT = 10_000
 const AUDIO_FILTERS = [{ name: 'Audio', extensions: [...AUDIO_EXTENSIONS] }]
@@ -15,9 +18,10 @@ const AUDIO_FILTERS = [{ name: 'Audio', extensions: [...AUDIO_EXTENSIONS] }]
 /**
  * The `library` namespace. Ids are checked for shape here and for existence by
  * the store. File paths normally come from the pickers shown here; paths sent
- * by the renderer (drag and drop) are accepted only as sources to copy from,
- * and the store insists on an absolute path to an existing, non-empty file
- * with an audio extension. The renderer can never name a destination path.
+ * by the renderer (drag and drop) are accepted only as sources to copy from
+ * (files, or folders to search for audio files), and only what has an audio
+ * extension and audio content is ever copied. The renderer can never name a
+ * destination path.
  */
 export function createLibraryHandlers(ctx: MainContext): NamespaceHandlers<'library'> {
   const { library, settings } = ctx
@@ -40,6 +44,14 @@ export function createLibraryHandlers(ctx: MainContext): NamespaceHandlers<'libr
   }
 
   const sourcePath = (value: unknown, name: string): string => asString(value, name, { max: 4096 })
+
+  const importer = new Importer(library, (progress) => ctx.broadcast({ type: 'import-progress', progress }))
+  /** Ids are made by the renderer (it needs one before the call resolves); only their shape matters here. */
+  const importId = (value: unknown): string => {
+    const id = asString(value, 'importId', { max: 64 })
+    if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new ValidationError('importId must be letters, digits, "-" or "_"')
+    return id
+  }
 
   /** A non-empty list of ids of records that exist, without repeats. */
   const recordIds = (value: unknown): string[] => {
@@ -114,6 +126,34 @@ export function createLibraryHandlers(ctx: MainContext): NamespaceHandlers<'libr
       return library.importFiles(target, paths)
     },
 
+    importPaths: async (given, rawOptions) => {
+      const options = asObject(rawOptions, 'options')
+      const id = importId(options.importId)
+      let target: string | undefined
+      if (options.playlistId !== undefined && options.playlistId !== null) {
+        target = playlistId(options.playlistId)
+        if (library.getPlaylist(target)?.provider !== 'local') throw new ValidationError('Files can only be imported into a local playlist')
+      }
+      let paths: string[]
+      if (given === undefined || given === null) {
+        const pick = options.pick === undefined ? 'files' : asOneOf(options.pick, 'options.pick', ['files', 'folder'] as const)
+        // One dialog cannot offer files and folders together on Windows and Linux, hence two entries in the UI.
+        const picked = await showOpenDialog(
+          pick === 'folder'
+            ? { title: 'Add a folder of music', properties: ['openDirectory', 'multiSelections'] }
+            : { title: 'Add music files', filters: AUDIO_FILTERS, properties: ['openFile', 'multiSelections'] },
+        )
+        if (picked.canceled || picked.filePaths.length === 0) return null
+        paths = picked.filePaths
+      } else {
+        paths = asStringArray(given, 'paths', { max: 4096 }, MAX_IMPORT_SOURCES)
+      }
+      return importer.run(paths, { importId: id, ...(target ? { playlistId: target } : {}) })
+    },
+    cancelImport: async (id) => {
+      importer.cancel(importId(id))
+    },
+
     // The file object is validated field by field in the store (sanitiseBufferImport), like prep and analysis.
     importBuffer: (id, file) => library.importBuffer(playlistId(id), file),
 
@@ -159,5 +199,6 @@ export function createLibraryHandlers(ctx: MainContext): NamespaceHandlers<'libr
     saveAnalysis: (id, analysis, audioImportedAt) => library.saveAnalysis(recordId(id), analysis, audioImportedAt),
     getWaveform: (id) => library.getWaveform(recordId(id)),
     saveWaveform: (id, waveform, audioImportedAt) => library.saveWaveform(recordId(id), waveform, audioImportedAt),
+    setAnalysisFailure: (id, message, audioImportedAt) => library.setAnalysisFailure(recordId(id), message, audioImportedAt),
   }
 }
