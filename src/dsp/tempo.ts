@@ -461,19 +461,50 @@ function gridSteadiness(peaks: Peaks, bpm: number, phase: number): number {
 
 const NO_GRID: GridSuggestion = { bpm: 120, firstBeatSec: 0, confidence: 0 }
 
+/**
+ * Ratios at which a periodicity is a different reading of the same pulse: half
+ * and double time, and the 2:3 and 3:4 lattices a broken beat folds onto (drum &
+ * bass at 174 reads as 116 when its snares are taken for beats).
+ */
+const RELATED_TEMPO_RATIOS = [1, 2, 0.5, 1.5, 2 / 3, 4 / 3, 0.75]
+/** How close a hint must be to one of those readings of the detected tempo to choose it. */
+const HINT_TOLERANCE = 0.03
+
+/**
+ * The reading of `coarse` that a hint (the file's tag) names, or `coarse`
+ * itself. The audio decides that there is a pulse and its lattice; the tag only
+ * settles which of the related readings is the beat, which the audio alone
+ * cannot (README 8a: the detected grid is a starting point the human checks).
+ */
+export function chooseReading(coarse: number, hintBpm: number | undefined): number {
+  if (hintBpm === undefined || !Number.isFinite(hintBpm) || hintBpm < MIN_BPM || hintBpm > MAX_BPM) return coarse
+  for (const ratio of RELATED_TEMPO_RATIOS) {
+    if (Math.abs(hintBpm / (coarse * ratio) - 1) <= HINT_TOLERANCE) return ratio === 1 ? coarse : hintBpm
+  }
+  return coarse
+}
+
+export interface DetectGridOptions {
+  /** A tempo from the file's tags: breaks a tie between related readings of the pulse (see `chooseReading`). */
+  hintBpm?: number
+  /** The tempo is known (the human typed it): only the phase is found, on the attacks of the record. */
+  fixedBpm?: number
+}
+
 /** Detects the constant-tempo beat grid of a record. */
-export function detectGrid(mono: Float32Array, sampleRate: number): GridSuggestion {
+export function detectGrid(mono: Float32Array, sampleRate: number, options: DetectGridOptions = {}): GridSuggestion {
   const onset = onsetEnvelope(mono, sampleRate)
   if (onset.envelope.length < onset.frameRate * 4) return { ...NO_GRID }
 
   const detrended = detrend(onset.envelope, Math.round(onset.frameRate * 0.25))
-  const coarse = coarseTempo(detrended, onset.frameRate)
+  const fixed = options.fixedBpm !== undefined && Number.isFinite(options.fixedBpm) && options.fixedBpm > 0 ? options.fixedBpm : undefined
+  const coarse = fixed ?? chooseReading(coarseTempo(detrended, onset.frameRate), options.hintBpm)
   if (coarse <= 0) return { ...NO_GRID }
 
   const peaks = pickPeaks(detrended, onset.frameRate, onset.timeOffsetSec)
-  if (peaks.times.length < 8) return { ...NO_GRID }
+  if (peaks.times.length < 8) return fixed ? { ...NO_GRID, bpm: fixed } : { ...NO_GRID }
 
-  const bpm = refineTempo(peaks, coarse)
+  const bpm = fixed ?? refineTempo(peaks, coarse)
   const period = 60 / bpm
   const fold = foldScore(peaks, bpm, new Float64Array(FOLD_BINS), true)
 

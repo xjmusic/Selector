@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { synthesizeDemoTrack } from './synth'
 import { STEADY_GRID_CONFIDENCE } from '@shared/grid'
-import { MAX_BPM, MIN_BPM, detectGrid, onsetEnvelope } from './tempo'
+import { MAX_BPM, MIN_BPM, chooseReading, detectGrid, onsetEnvelope } from './tempo'
 import { resampleLinear, seededRandom, toMono } from './util'
 
 /** Signed distance between two beat phases, seconds, wrapped to half a beat. */
@@ -122,5 +122,32 @@ describe('onsetEnvelope', () => {
       }
     }
     expect(max).toBeGreaterThan(0)
+  })
+})
+
+describe('detectGrid with what is known beforehand', () => {
+  it('takes the reading of the pulse a tag names, and ignores a tag that names no reading of it', () => {
+    // The 2:3 lattice: drum & bass at 174 read as 116 from its snares.
+    expect(chooseReading(116, 174)).toBe(174)
+    expect(chooseReading(87, 174)).toBe(174)
+    expect(chooseReading(124, 124.2)).toBe(124)
+    expect(chooseReading(124, 100)).toBe(124)
+    expect(chooseReading(124, undefined)).toBe(124)
+  })
+
+  it('a tag at half time moves the grid to it; the phase still comes from the audio', () => {
+    const track = synthesizeDemoTrack({ bpm: 174, bars: 32, keyTonic: 9, mode: 'minor', seed: 17, firstBeatSec: 0.12 })
+    const mono = toMono(track.channels)
+    expect(detectGrid(mono, track.sampleRate).bpm).toBeCloseTo(174, 1)
+    const hinted = detectGrid(mono, track.sampleRate, { hintBpm: 87 })
+    expect(Math.abs(hinted.bpm - 87)).toBeLessThan(0.05)
+    expect(Math.abs(phaseError(hinted.firstBeatSec, 0.12, hinted.bpm))).toBeLessThan(0.01)
+  })
+
+  it('finds the phase for a tempo the human typed', () => {
+    const track = synthesizeDemoTrack({ bpm: 126, bars: 24, keyTonic: 4, mode: 'minor', seed: 23, firstBeatSec: 0.173 })
+    const grid = detectGrid(toMono(track.channels), track.sampleRate, { fixedBpm: 126 })
+    expect(grid.bpm).toBe(126)
+    expect(Math.abs(phaseError(grid.firstBeatSec, 0.173, 126))).toBeLessThan(0.01)
   })
 })

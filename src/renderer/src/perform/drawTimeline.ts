@@ -122,6 +122,15 @@ export interface TimelineLive {
 const BAND_LABEL: Record<Band, string> = { low: 'LOW', mid: 'MID', high: 'HIGH' }
 const AUTO_ORDER: readonly Band[] = ['high', 'mid', 'low']
 const GUTTER_W = 40
+/** Under the LOW lane and in its colour, "MATCH" reads as the low match; the pointer gets the long version. */
+const LOW_MATCH_LABEL = 'MATCH'
+/** What the strip under the transition shows, for the pointer that hovers its label. */
+export const LOW_MATCH_TITLE =
+  'Low match: how alike the two records’ bass patterns are, bar by bar (1.00 = the same kick and bass rhythm). The lows are swapped where it is highest.'
+/** True when (x, y) is over the label of the low-match strip. */
+export function overLowMatchLabel(layout: TimelineLayout, x: number, y: number): boolean {
+  return x < GUTTER_W && y >= layout.similarity.y && y < layout.similarity.y + layout.similarity.h
+}
 /** Average advance of a flag character (700 9.5px UI font), for fitting a label to its section. */
 const FLAG_CHAR_W = 6
 
@@ -607,9 +616,15 @@ function drawGutter(ctx: Ctx, palette: Palette, layout: TimelineLayout): void {
   }
   const strip = layout.similarity
   fillRectA(ctx, palette.surface0, 0.82, 0, strip.y, GUTTER_W, strip.h)
-  ctx.font = `700 8.5px ${palette.fontUi}`
-  ctx.fillStyle = palette.text3
-  ctx.fillText('LOW SIM', 3, strip.y + strip.h / 2 + 0.5)
+  // "Low match": how alike the two records' bass patterns are, bar by bar. Shrunk to fit the gutter rather than cut.
+  let size = 8.5
+  ctx.font = `700 ${size}px ${palette.fontUi}`
+  while (size > 6 && ctx.measureText(LOW_MATCH_LABEL).width > GUTTER_W - 4) {
+    size -= 0.5
+    ctx.font = `700 ${size}px ${palette.fontUi}`
+  }
+  ctx.fillStyle = palette.band.low
+  ctx.fillText(LOW_MATCH_LABEL, 3, strip.y + strip.h / 2 + 0.5)
   ctx.font = `700 9px ${palette.fontUi}`
   ctx.fillStyle = palette.text3
   layout.lanes.forEach((lane, index) => {

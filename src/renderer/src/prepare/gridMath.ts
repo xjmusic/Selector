@@ -101,6 +101,14 @@ export function formatBarBeat(meter: Meter, beat: number): string {
   return `${position.bar}.${position.beat}`
 }
 
+/**
+ * The playhead readout. Before the first beat of the grid there is no bar to
+ * be in: "0.4" there read like a position inside the record, so it says "—".
+ */
+export function playheadLabel(meter: Meter, beat: number): string {
+  return beat < 0 ? '—' : formatBarBeat(meter, beat)
+}
+
 /** m:ss.mmm, for positions where a millisecond matters. */
 export function formatTime(sec: number): string {
   const sign = sec < 0 ? '-' : ''

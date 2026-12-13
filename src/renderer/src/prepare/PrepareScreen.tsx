@@ -7,7 +7,7 @@ import { analyzeRecordNow, ensureAnalyzed, getAnalysisCached, getWaveformCached,
 import type { DemoProgress } from '../audio/demo'
 import { StatusPill } from '../components/badges'
 import { ConfirmDialog } from '../components/Modal'
-import { statusOf, useLibrary } from '../state/library'
+import { statusOf, tagBpmHintOf, useLibrary } from '../state/library'
 import { useNav } from '../state/nav'
 import { errorMessage, toast } from '../state/toasts'
 import { createCommands, type Commands, type Facts } from './actions'
@@ -31,6 +31,7 @@ import {
   confirmPrepared,
   flushSave,
   isDirty,
+  markBreaksChecked,
   markGridChecked,
   openRecord,
   placeSuggestions,
@@ -44,6 +45,7 @@ import {
 } from './session'
 import { suggestFor, suggestedMarkers } from './suggestEdit'
 import { Transport } from './Transport'
+import { hasSeparateCue, useOutputDevices } from '../audio/outputDevices'
 import { auditionBlock } from './auditionGate'
 import { controlKeepsKey, modalIsOpen } from '../components/keyTarget'
 import { useSession } from '../session/store'
@@ -121,6 +123,7 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
   const confirming = usePrepare((s) => s.confirming)
   const confirmStage = usePrepare((s) => s.confirmStage)
   const gridChecked = usePrepare((s) => s.gridChecked)
+  const breaksChecked = usePrepare((s) => s.breaksChecked)
   const meterIsHumans = usePrepare((s) => s.meterIsHumans)
   const suggestionsPlaced = usePrepare((s) => s.suggestionsPlaced)
   const suggestionNotes = usePrepare((s) => s.suggestionNotes)
@@ -144,7 +147,7 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
   useEffect(() => {
     const created = new Workbench()
     // Gated from its first moment; the effect below follows the session from here on.
-    created.audition.setBlocked(auditionBlock(useSession.getState().status))
+    created.audition.setBlocked(auditionBlock(useSession.getState().status, hasSeparateCue(useOutputDevices.getState())))
     let current = true
     setBench(created)
     setAudio({ status: 'loading' })
@@ -164,7 +167,8 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
 
   // The session keeps playing while the human is here, on the output the audition would use: while it is
   // live (or starting) the audition is silenced, and one already playing stops when a session starts.
-  const auditionBlocked = auditionBlock(useSession((s) => s.status))
+  const separateCue = useOutputDevices(hasSeparateCue)
+  const auditionBlocked = auditionBlock(useSession((s) => s.status), separateCue)
   useEffect(() => {
     bench?.audition.setBlocked(auditionBlocked)
   }, [bench, auditionBlocked])
@@ -220,7 +224,7 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
   const suggestedCount = useMemo(() => suggestedMarkers(prep).length, [prep])
 
   const facts = useRef<Facts>({ grid, meter, beatCount, durationSec })
-  facts.current = { grid, meter, beatCount, durationSec }
+  facts.current = { grid, meter, beatCount, durationSec, candidateBeats: proposal?.primeCandidates.map((c) => c.beat) ?? [] }
   const scene = useRef<SceneData>({
     durationSec,
     pyramid,
@@ -258,7 +262,9 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
   const commands = useMemo<Commands | null>(() => (bench ? createCommands(bench, () => facts.current) : null), [bench])
 
   const status = statusOf(record)
-  const isPrepared = status === 'prepared' && prep.confirmed && !dirty
+  // A record accepted from its suggestions plays, but is not done here until somebody has listened and confirmed.
+  const quick = prep.confirmed && prep.quick === true
+  const isPrepared = status === 'prepared' && prep.confirmed && !quick && !dirty
   const canConfirm = structure.valid && !confirming && !isPrepared
   const nextRef = useRef(onNextUnprepared)
   nextRef.current = onNextUnprepared
@@ -279,7 +285,7 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
 
   // The four steps, from real state (prepareSteps.ts). Published so the tutorial can follow along.
   const analysing = job !== undefined && job.phase !== 'done' && job.phase !== 'error'
-  const stepInput: PrepareStepInput = { prep, structure, isPrepared, gridChecked, analysing, audioReady: audio.status === 'ready' }
+  const stepInput: PrepareStepInput = { prep, structure, isPrepared, gridChecked, breaksChecked, analysing, audioReady: audio.status === 'ready' }
   const steps = prepareSteps(stepInput)
   const step = currentPrepareStep(steps)
   const stepCopy = prepareStepCopy(step, stepInput, suggestedCount, meter.beatsPerBar)
@@ -307,7 +313,11 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
     if (!commands || !stepCopy.action || audio.status === 'error') return
     if (step === 'grid') markGridChecked()
     else if (step === 'prime') commands.markPrime()
-    else if (step === 'breaks') commands.addLabel('break')
+    else if (step === 'breaks') {
+      // With both Breaks in place the step asks to hear them; without, its button adds the missing one.
+      if (structure.prime && structure.valid) markBreaksChecked()
+      else commands.addLabel('break')
+    }
     else if (step === 'confirm') confirmRef.current()
   }
   const stepActionRef = useRef(stepAction)
@@ -462,8 +472,24 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
         onNext={onNextUnprepared}
       />
 
-      {(analysing || job?.phase === 'error' || audio.status !== 'ready' || confirming || wasConfirmed || saveState === 'error') && (
+      {(analysing || job?.phase === 'error' || audio.status !== 'ready' || confirming || wasConfirmed || quick || auditionBlocked !== null || saveState === 'error') && (
         <div className="prep-notices">
+          {auditionBlocked !== null && (
+            // Persistent and full width, not a toast or a clipped line: it explains why Play and Space do nothing while it is so.
+            <div className="prep-notice prep-notice-warn" role="status" data-testid="prepare-audition-blocked">
+              <Glyph name="alert" size={14} />
+              <span className="grow">{auditionBlocked}</span>
+              <button type="button" className="btn btn-sm" onClick={() => go('settings')}>
+                Choose a cue output
+              </button>
+            </div>
+          )}
+          {quick && !confirming && (
+            <div className="prep-notice prep-notice-warn" role="status" data-testid="prepare-quick-notice">
+              <Glyph name="alert" size={14} />
+              <span>Accepted from its suggestions without being heard: it already plays in sets. Go through the steps by ear and Confirm, and it is marked as checked.</span>
+            </div>
+          )}
           {confirming && (
             <div className="prep-notice" role="status">
               <span className="spinner prep-spinner-sm" />
@@ -548,7 +574,7 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
           </div>
           <Transport bench={bench} facts={facts} commands={commands} snapToBar={snapToBar} canPlay={audio.status === 'ready'} />
           <div className={`prep-panels ${wide ? 'is-wide' : ''}`}>
-            <GridPanel prep={prep} analysis={analysis} commands={commands} tapSignal={tapSignal} />
+            <GridPanel prep={prep} analysis={analysis} commands={commands} tapSignal={tapSignal} recordId={record.id} tagBpm={tagBpmHintOf({ ...record, prep })} />
             {!wide && (
               <div className="prep-tabbed">
                 <div className="tabs prep-tabs" role="tablist">

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { secToBeat } from '@core/grid'
 import type { Commands, Facts } from './actions'
-import { formatBarBeat, formatTime } from './gridMath'
+import { formatTime, playheadLabel } from './gridMath'
 import { Glyph } from './icons'
 import { setSnapToBar } from './session'
 import type { Workbench } from './workbench'
@@ -24,7 +24,7 @@ function PositionReadout({ bench, facts }: { bench: Workbench; facts: RefObject<
       const sec = bench.audition.audiblePosition()
       const { grid, meter, durationSec } = facts.current
       // The epsilon keeps a playhead parked exactly on a beat from reading as the beat before it.
-      const position = grid ? formatBarBeat(meter, Math.floor(secToBeat(grid, sec) + 1e-6)) : '–.–'
+      const position = grid ? playheadLabel(meter, Math.floor(secToBeat(grid, sec) + 1e-6)) : '–.–'
       if (barBeat.current && barBeat.current.textContent !== position) barBeat.current.textContent = position
       const clock = `${formatTime(sec)} / ${formatTime(durationSec)}`
       if (time.current && time.current.textContent !== clock) time.current.textContent = clock
@@ -91,9 +91,9 @@ export function Transport({ bench, facts, commands, snapToBar, canPlay }: Transp
       </button>
 
       {blocked !== null ? (
-        // Persistent, not a toast: it explains why Play and Space do nothing for as long as that is so.
-        <span className="grow truncate prep-audition-blocked" role="status" title={blocked} data-testid="prepare-audition-blocked">
-          {blocked}
+        // The whole reason is in the notice above the waveform; here only what it means for these buttons.
+        <span className="grow truncate prep-audition-blocked" title={blocked}>
+          Listening is off during the set
         </span>
       ) : (
         <span className="grow" />

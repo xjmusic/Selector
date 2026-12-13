@@ -15,7 +15,7 @@ import { engageEchoOut, performDeckAction } from './deckActions'
 import { readPalette, type Palette } from './drawTimeline'
 import { onFrame } from './frame'
 import { ECHO_RANGE, EQ_RANGE, FADER_RANGE, FILTER_RANGE, eqLabel, filterLabel, formatDb, meterFraction, percentLabel } from './knobMath'
-import { ROLE_LABEL, beatsLeft, deckPosition, formatHz, formatStretch, harmonicRelation, stretchPercent } from './mixModel'
+import { ROLE_LABEL, beatsLeft, deckPosition, formatHz, formatStretch, harmonicRelation, isHardStretch, stretchPercent } from './mixModel'
 import { markerFacts, markerLabels, recordFacts, sectionLabel, withLabel } from './recordFacts'
 import { PITCH_DIP_RATE, PITCH_PUSH_RATE, ROLL_BEATS, ROLL_LABELS } from './shortcuts'
 import { columnMapping, peakOf } from './waveCols'
@@ -40,9 +40,11 @@ interface DeckStripProps {
   otherPlayId: PlayId | null
   /** Name of the strip ('A', 'B', …) the play keeps for its whole life. */
   slot: string
+  /** The performance keys (Q W E, A S D F, 1–6) act on this deck without Shift. */
+  keys?: boolean
 }
 
-export function DeckStrip({ playId, role, otherPlayId, slot }: DeckStripProps) {
+export function DeckStrip({ playId, role, otherPlayId, slot, keys = false }: DeckStripProps) {
   const context = usePlayContext(playId)
   const other = usePlayContext(otherPlayId)
   const deck = useSession((s) => s.decks[playId])
@@ -127,6 +129,11 @@ export function DeckStrip({ playId, role, otherPlayId, slot }: DeckStripProps) {
           {slot}
         </span>
         <span className={`pf-role pf-role-${role}`}>{ROLE_CHIP[role]}</span>
+        {keys && (
+          <span className="pill pf-keys-chip" title="The keyboard (Q W E kills, A S D F, 1–6 rolls) plays this deck: the one whose bass you hear. Hold Shift for the other deck." data-testid="perform-keys-deck">
+            KEYS
+          </span>
+        )}
         <div className="grow">
           <div className="pf-deck-title truncate" title={record?.title}>
             {record?.title ?? 'Record removed from the library'}
@@ -137,6 +144,11 @@ export function DeckStrip({ playId, role, otherPlayId, slot }: DeckStripProps) {
             {playlistName ? ` · ${playlistName}` : ''}
           </div>
         </div>
+        {record?.prep.confirmed && record.prep.quick && (
+          <span className="pill pill-warn" title="Prepared from the suggested Drops and Breaks without being opened. Check it by ear in Prepare when there is a moment." data-testid="perform-deck-quick">
+            not heard
+          </span>
+        )}
         <span className="pf-fx num" ref={fxRef} />
         {deck?.status === 'preparing' && (
           <span className="pill pill-warn num" title="Decoding and time-stretching to the session tempo">
@@ -157,10 +169,19 @@ export function DeckStrip({ playId, role, otherPlayId, slot }: DeckStripProps) {
       </header>
 
       <dl className="pf-facts">
-        <div title="Original tempo → session tempo, and the pitch-preserving time-stretch that gets it there (README 9a)">
+        <div
+          title={
+            grid && isHardStretch(stretch)
+              ? `Stretched ${formatStretch(stretch)} to reach ${targetBpm} BPM: far enough to colour the sound. The machine only picks records within the stretch limit in Settings; this one was picked by hand or the limit is wide.`
+              : 'Original tempo → session tempo, and the pitch-preserving time-stretch that gets it there (README 9a)'
+          }
+        >
           <dt>Tempo</dt>
           <dd className="num">
-            {grid ? grid.bpm.toFixed(2) : '–'} → {targetBpm} <em>{grid ? formatStretch(stretch) : ''}</em>
+            {grid ? grid.bpm.toFixed(2) : '–'} → {targetBpm}{' '}
+            <em className={grid && isHardStretch(stretch) ? 'pf-stretch-hard' : undefined} data-testid="perform-deck-stretch">
+              {grid ? formatStretch(stretch) : ''}
+            </em>
           </dd>
         </div>
         <div title={analysis ? `Key confidence ${Math.round(analysis.key.confidence * 100)}%` : undefined}>

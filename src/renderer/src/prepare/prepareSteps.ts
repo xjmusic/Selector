@@ -30,10 +30,15 @@ export interface PrepareStepInput {
   /** Status prepared, confirmed, and nothing unsaved. */
   isPrepared: boolean
   /**
-   * The human has dealt with the grid in this sitting: listened to it with the click, changed it, said
-   * "Grid sounds right", or moved on to the labels. Not stored: choosing a Prime Drop stands in for it later.
+   * The human has checked the grid in this sitting since it last changed: listened to it with the click, or
+   * said "Grid sounds right". Not stored: a confirmation by hand stands in for it later.
    */
   gridChecked: boolean
+  /**
+   * The human said "Breaks sound right" in this sitting. Breaks they placed or moved themselves need no such
+   * word; suggested ones do, or the step would tick itself before anybody listened.
+   */
+  breaksChecked?: boolean
   /** The analysis is still running: no detected grid, no suggestions yet. */
   analysing: boolean
   /** The audio is decoded and can be played. */
@@ -48,15 +53,29 @@ export interface PrepareStep {
 const hasError = (structure: RecordStructure, test: (code: string) => boolean): boolean =>
   structure.issues.some((issue) => issue.severity === 'error' && test(issue.code))
 
+/** True when a record was signed off by a human who had it open, not accepted from its suggestions unheard. */
+const confirmedByHand = (prep: Preparation): boolean => prep.confirmed && !prep.quick
+
+/**
+ * The suggested Breaks either side of the Prime Drop that nobody has handled yet. The edges of the
+ * record stand in for a Break when there is none, and there is nothing to check there.
+ */
+export function unheardBreaks(prep: Preparation, structure: RecordStructure): number {
+  const prime = structure.prime
+  if (!prime) return 0
+  return [prime.preprimeBreakBeat, prime.postprimeBreakBeat].filter((beat) => prep.markers.some((m) => m.kind === 'break' && m.beat === beat && m.suggested)).length
+}
+
 export function prepareSteps(input: PrepareStepInput): PrepareStep[] {
   const { prep, structure, isPrepared, gridChecked } = input
   const gridValid = isUsableGrid(prep.grid) && !hasError(structure, (code) => code.startsWith('grid.') || code.startsWith('meter.'))
   const primeChosen = prep.primeDropMarkerId !== undefined && !hasError(structure, (code) => code === 'prime.missing' || code === 'prime.notDrop')
+  const breaksHeard = input.breaksChecked === true || confirmedByHand(prep) || unheardBreaks(prep, structure) === 0
   return [
-    // A Prime Drop or a confirmation can only have come after the grid: on reopening, they stand in for the check.
-    { id: 'grid', done: gridValid && (gridChecked || prep.primeDropMarkerId !== undefined || prep.confirmed) },
+    // Only listening (or saying so) checks a grid; a confirmation by hand in an earlier sitting stands in on reopening.
+    { id: 'grid', done: gridValid && (gridChecked || confirmedByHand(prep)) },
     { id: 'prime', done: primeChosen },
-    { id: 'breaks', done: structure.prime !== undefined && structure.valid },
+    { id: 'breaks', done: structure.prime !== undefined && structure.valid && breaksHeard },
     { id: 'confirm', done: isPrepared },
   ]
 }
@@ -109,7 +128,11 @@ export function prepareStepCopy(step: PrepareStepId | null, input: PrepareStepIn
         return { help: 'Add a Break after the Prime Drop: press B where it lets go. This is where the next record joins.', action: 'Break here', shortcut: 'B' }
       }
       const firstError = structure.issues.find((issue) => issue.severity === 'error')
-      return { help: firstError ? firstError.message : 'The Break before your Prime Drop is where this record comes in; the Break after it is where the next one takes over. Drag them if they are off (B adds one).' }
+      if (firstError) return { help: firstError.message }
+      return {
+        help: 'Suggested Breaks: check them by ear. Before the Prime Drop is where this record comes in, after it where the next takes over. A Break is any part with less going on (in hip-hop, often a verse).',
+        action: 'Breaks sound right',
+      }
     }
     case 'confirm': {
       const prime = structure.prime

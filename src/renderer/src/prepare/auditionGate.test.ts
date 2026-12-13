@@ -8,6 +8,11 @@ describe('auditionBlock', () => {
     expect(auditionBlock('preparing')).toBe(AUDITION_BLOCKED_NOTICE)
   })
 
+  it('lets it play during a set when it has a cue output of its own', () => {
+    expect(auditionBlock('playing', true)).toBeNull()
+    expect(auditionBlock('preparing', true)).toBeNull()
+  })
+
   it('lets it play otherwise', () => {
     expect(auditionBlock('idle')).toBeNull()
     expect(auditionBlock('stopped')).toBeNull()

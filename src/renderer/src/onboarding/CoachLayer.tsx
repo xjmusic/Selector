@@ -5,6 +5,9 @@ import type { Coach, VirtualAnchorId } from './model'
 import { placeCallout, type Box, type Placement } from './placement'
 import { collapseCallout, useOnboarding } from './store'
 
+/** Targets larger than this (px²) are panels rather than controls, and are not kept clear of. */
+const KEEP_CLEAR_MAX_AREA = 160 * 60
+
 /** The ring sits this far outside its target, so the target's own outline stays visible. */
 const RING_GAP = 4
 /** DOM anchors are re-measured at least this often: a target can move without anything the observers see (a sibling's text growing). */
@@ -162,7 +165,13 @@ function Callout({ anchor, text, side, onCollapse }: { anchor: Box; text: string
     const size = { w: element.offsetWidth, h: element.offsetHeight }
     // Hidden (a dialog is open): nothing to measure; tried again when the anchor next moves.
     if (size.w === 0 || size.h === 0) return
-    setPlacement(placeCallout(anchor, size, { w: window.innerWidth, h: window.innerHeight }, side))
+    // The other tutorial targets in view that are controls (a button, a toggle; not whole panels, which a tip
+    // cannot avoid anyway): the tip should not sit on the control the next step points at.
+    const keepClear = [...document.querySelectorAll<HTMLElement>('[data-tutorial]')]
+      .map((target) => target.getBoundingClientRect())
+      .filter((box) => box.width > 0 && box.height > 0 && box.width * box.height <= KEEP_CLEAR_MAX_AREA && !(Math.abs(box.x - anchor.x) < 1 && Math.abs(box.y - anchor.y) < 1))
+      .map((box) => ({ x: box.x, y: box.y, w: box.width, h: box.height }))
+    setPlacement(placeCallout(anchor, size, { w: window.innerWidth, h: window.innerHeight }, side, keepClear))
     setMeasuredFor(signature)
     // `signature` covers anchor, text and side.
     // eslint-disable-next-line react-hooks/exhaustive-deps

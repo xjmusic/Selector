@@ -113,11 +113,65 @@ interface OutputStore {
   supported: boolean
   /** True once devices have been listed at least once. */
   listed: boolean
+  /** The cue output the human chose for listening on its own (Settings.cueOutput); null = none. */
+  cueChoice: AudioOutputChoice | null
+  /** The cue output in use: null when none is chosen or it is not connected. */
+  cueSinkId: string | null
+  /** A cue output is chosen but not connected. */
+  cueMissing: boolean
 }
 
-export const useOutputDevices = create<OutputStore>(() => ({ devices: [], choice: null, sinkId: '', missing: false, supported: true, listed: false }))
+export const useOutputDevices = create<OutputStore>(() => ({
+  devices: [],
+  choice: null,
+  sinkId: '',
+  missing: false,
+  supported: true,
+  listed: false,
+  cueChoice: null,
+  cueSinkId: null,
+  cueMissing: false,
+}))
+
+/**
+ * Where the Prepare audition plays: the cue output when one is chosen and connected, else the mix's output.
+ * Pure, so the gate and the audition agree.
+ */
+export function auditionSinkOf(state: Pick<OutputStore, 'sinkId' | 'cueSinkId'>): string {
+  return state.cueSinkId ?? state.sinkId
+}
+
+/** True when the audition has an output of its own, apart from the mix: it may then play during a set. */
+export function hasSeparateCue(state: Pick<OutputStore, 'sinkId' | 'cueSinkId'>): boolean {
+  return state.cueSinkId !== null && state.cueSinkId !== state.sinkId
+}
+
+/**
+ * The devices that can be a cue output: every real device except the one the mix plays on. When the mix follows
+ * the system default, the device the default currently routes to is the mix's too, and is left out as well.
+ */
+export function cueCandidates(devices: readonly OutputDevice[], mainSinkId: string): OutputDevice[] {
+  const main = devices.find((device) => device.sinkId === mainSinkId)
+  const routed = main?.isDefault ? main.label.slice(SYSTEM_DEFAULT_LABEL.length).trim().replace(/^\((.*)\)$/, '$1') : ''
+  return devices.filter((device) => !device.isDefault && device.sinkId !== mainSinkId && (routed === '' || device.label !== routed))
+}
+
+/** The sink the Prepare audition should open on now. */
+export function currentAuditionSinkId(): string {
+  return auditionSinkOf(useOutputDevices.getState())
+}
 
 const sinks = new Set<OutputSink>()
+/** Things that play on the audition's output (the cue, else the main one); told whenever that changes. */
+const auditionSinks = new Set<OutputSink>()
+
+/** Registers something that plays on the audition output. Returns the unregister function. */
+export function registerAuditionSink(sink: OutputSink): () => void {
+  auditionSinks.add(sink)
+  return () => {
+    auditionSinks.delete(sink)
+  }
+}
 let started = false
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
 let refreshing: Promise<void> | null = null
@@ -163,7 +217,17 @@ async function refreshNow(choice: AudioOutputChoice | null): Promise<void> {
   const devices = outputsOf(infos)
   const previous = useOutputDevices.getState()
   const resolved = resolveSink(choice ?? undefined, devices)
-  useOutputDevices.setState({ devices, choice, sinkId: resolved.sinkId, missing: resolved.missing, listed: true })
+  const cueChoice = previous.cueChoice
+  const cue = cueChoice ? resolveSink(cueChoice, devices) : null
+  const cueSinkId = cue && !cue.missing ? cue.sinkId : null
+  useOutputDevices.setState({ devices, choice, sinkId: resolved.sinkId, missing: resolved.missing, listed: true, cueSinkId, cueMissing: cue?.missing ?? false })
+  if (cue?.rewrite) void window.selector.settings.set({ cueOutput: cue.rewrite }).catch(() => undefined)
+  const auditionBefore = auditionSinkOf(previous)
+  const auditionNow = auditionSinkOf({ sinkId: resolved.sinkId, cueSinkId })
+  if (auditionNow !== auditionBefore || !previous.listed) {
+    const label = devices.find((device) => device.sinkId === auditionNow)?.label ?? SYSTEM_DEFAULT_LABEL
+    await Promise.all([...auditionSinks].map((sink) => sink.setSink(auditionNow, label).catch((error: unknown) => console.warn('[output] the audition refused the device', error))))
+  }
 
   if (resolved.rewrite) {
     // Found under a new id: remember it, so the next launch matches without the detour.
@@ -220,8 +284,11 @@ export function startOutputDevices(subscribeSettings: (listener: (settings: Sett
   useOutputDevices.setState({ supported: typeof AudioContext !== 'undefined' && 'setSinkId' in AudioContext.prototype })
   subscribeSettings((settings) => {
     const next = settings.audioOutput ?? null
+    const cue = settings.cueOutput ?? null
     const current = useOutputDevices.getState()
-    if (current.listed && current.choice?.deviceId === next?.deviceId && current.choice?.label === next?.label) return
+    const sameCue = current.cueChoice?.deviceId === cue?.deviceId && current.cueChoice?.label === cue?.label
+    if (current.listed && sameCue && current.choice?.deviceId === next?.deviceId && current.choice?.label === next?.label) return
+    useOutputDevices.setState({ cueChoice: cue })
     void refreshOutputDevices(next)
   })
   mediaDevices()?.addEventListener('devicechange', () => {
@@ -239,6 +306,17 @@ export async function chooseOutputDevice(device: OutputDevice | null): Promise<v
   // Routed at once; the saved setting then arrives as a settings-changed event that changes nothing more.
   await refreshOutputDevices(choice)
   await window.selector.settings.set({ audioOutput: choice as AudioOutputChoice | undefined })
+}
+
+/**
+ * Chooses the cue output (null or the entry of the mix's own output = no separate cue) and saves it.
+ * Choosing the device the mix plays on would put the audition on top of the set, so it means "none".
+ */
+export async function chooseCueDevice(device: OutputDevice | null): Promise<void> {
+  const choice: AudioOutputChoice | null = device && !device.isDefault && device.sinkId !== useOutputDevices.getState().sinkId ? { deviceId: device.sinkId, label: device.label } : null
+  useOutputDevices.setState({ cueChoice: choice })
+  await refreshOutputDevices()
+  await window.selector.settings.set({ cueOutput: choice as AudioOutputChoice | undefined })
 }
 
 /** `AudioContextOptions.sinkId` is newer than the DOM typings this project compiles against. */

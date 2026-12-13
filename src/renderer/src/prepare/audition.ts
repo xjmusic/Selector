@@ -9,7 +9,7 @@
  * The transport position doubles as the workbench's edit cursor, so it exists
  * (and can be moved) before the audio has finished decoding.
  */
-import { contextOptionsFor, currentSinkId, moveContextTo, registerOutputSink } from '../audio/outputDevices'
+import { contextOptionsFor, currentAuditionSinkId, moveContextTo, registerAuditionSink } from '../audio/outputDevices'
 import type { BeatGrid, Meter, RecordId } from '@shared/types'
 import { loadRecordAudio } from '../audio/decode'
 import { clicksBetween } from './metronome'
@@ -171,9 +171,9 @@ export class Audition {
 
   private ensureContext(): AudioContext {
     if (!this.context) {
-      // The audition plays through the same output as the mix (Settings → Audio), and follows it when it changes.
-      const context = new AudioContext(contextOptionsFor(currentSinkId()))
-      this.unregisterSink = registerOutputSink({
+      // The audition plays on the cue output when there is one (Settings → Audio), else on the mix's; it follows either.
+      const context = new AudioContext(contextOptionsFor(currentAuditionSinkId()))
+      this.unregisterSink = registerAuditionSink({
         setSink: async (sinkId) => {
           if (this.context === context) await moveContextTo(context, sinkId)
         },

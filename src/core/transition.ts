@@ -11,6 +11,7 @@ import { BANDS } from '@shared/types'
 import type { Band, BandMove, Play, RecordAnalysis, Transition, TransitionId } from '@shared/types'
 import { clamp, formatBars, formatBeats, formatScore } from './format'
 import { BARS_PER_PHRASE } from './grid'
+import { camelotOf, describeCamelotMove, harmonicCompatibility } from './harmony'
 import { barSimilarity } from './similarity'
 import { audioEndMasterBeat, primeDropMasterBeat } from './timeline'
 
@@ -28,6 +29,16 @@ const MAX_HIGH_FADE_BARS = 8
  * sits in the tail of the outgoing record's last kick, so no kick goes missing.
  */
 export const LOW_HANDOVER_BEATS = 0.125
+/**
+ * Below this key compatibility (harmonicCompatibility, 0..1) the two records
+ * clash: blended for long over their breaks, which is where the pads and
+ * chords are, the clash is what the floor hears. The mids and highs then
+ * change hands quickly instead of blending, like a DJ who cuts a clashing
+ * record in rather than riding it in over sixteen bars.
+ */
+export const KEY_CLASH_BELOW = 0.5
+/** Longest the mids and highs of two clashing records sound together, in bars. */
+export const CLASH_OVERLAP_BARS = 2
 
 // --- fade laws -----------------------------------------------------------------
 
@@ -218,6 +229,17 @@ export function planTransition(input: TransitionInput): Transition {
   )
 
   // High: the forgiving band. Incoming highs arrive first and slowly; outgoing highs are the last thing to leave.
+  const clash = keyClash(input)
+  if (clash) {
+    // Keys that clash: the highs change hands around the same point as the mids, so the two keys share the air briefly.
+    const span = Math.min(length, CLASH_OVERLAP_BARS * beatsPerBar)
+    const from = clamp(pivot - span / 2, start, Math.max(start, end - span))
+    const high: BandMove = { outStart: from, outEnd: from + span, inStart: from, inEnd: from + span }
+    rationale.push(
+      `Keys clash (${clash.move}, harmony ${formatScore(clash.harmony)}): instead of a long blend over the breaks, where the pads and chords are, the highs cross over ${formatBars(span / beatsPerBar)} with the mids, so the two keys are heard together only briefly.`,
+    )
+    return { ...base, moves: { low, mid, high }, lowSwapMasterBeat: swap, barSimilarity: similarity, rationale }
+  }
   const halfWindowBars = Math.max(1, Math.round(length / 2 / beatsPerBar))
   const highSpan = Math.min(length, Math.min(MAX_HIGH_FADE_BARS, halfWindowBars) * beatsPerBar)
   const high: BandMove = { outStart: end - highSpan, outEnd: end, inStart: start, inEnd: start + highSpan }
@@ -226,6 +248,18 @@ export function planTransition(input: TransitionInput): Transition {
   )
 
   return { ...base, moves: { low, mid, high }, lowSwapMasterBeat: swap, barSimilarity: similarity, rationale }
+}
+
+/** The two records' keys when they clash (see KEY_CLASH_BELOW); undefined when they agree or either key is unknown. */
+function keyClash(input: TransitionInput): { harmony: number; move: string } | undefined {
+  const out = input.outgoingAnalysis?.key
+  const inc = input.incomingAnalysis?.key
+  if (!out || !inc) return undefined
+  const harmony = harmonicCompatibility(out, inc)
+  if (!(harmony < KEY_CLASH_BELOW)) return undefined
+  const from = camelotOf(out.tonic, out.mode)
+  const to = camelotOf(inc.tonic, inc.mode)
+  return { harmony, move: `${from} → ${to}, ${describeCamelotMove(from, to)}` }
 }
 
 /** Progress 0..1 of a ramp: 0 before `from`, 1 from `to` on. A zero-length ramp is a step at that beat. */

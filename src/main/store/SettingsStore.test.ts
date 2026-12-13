@@ -130,6 +130,16 @@ describe('SettingsStore', () => {
     expect((await open()).get().audioOutput).toBeUndefined()
   })
 
+  it('keeps a cue output apart from the main one', async () => {
+    const store = await open()
+    const cue = { deviceId: 'hp1', label: 'Headphones (USB DJ Interface)' }
+    expect((await store.set({ cueOutput: cue })).cueOutput).toEqual(cue)
+    expect((await open()).get()).toMatchObject({ cueOutput: cue })
+    expect((await open()).get().audioOutput).toBeUndefined()
+    await expect(store.set({ cueOutput: { deviceId: 5 } as never })).rejects.toThrow(/cueOutput/)
+    expect((await store.set({ cueOutput: null as never })).cueOutput).toBeUndefined()
+  })
+
 describe('onboarding', () => {
   const T1 = new Date('2026-12-01T10:00:00.000Z')
   const T2 = new Date('2026-12-02T10:00:00.000Z')

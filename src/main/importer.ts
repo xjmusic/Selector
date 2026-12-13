@@ -186,7 +186,7 @@ export class Importer {
         const format = audioFormatOf(file.path)
         const sniff = await sniffAudio(file.path)
         if (sniff.container === null) {
-          return skip('damaged', `This file cannot be read as audio. It may be damaged, or not really ${/^[aeio]/i.test(format) ? 'an' : 'a'} ${format.toUpperCase()} file.`)
+          return skip('damaged', `This file cannot be read as audio. It may be damaged, or not really ${articleFor(format)} ${format.toUpperCase()} file.`)
         }
         if (sniff.container === 'mp4' && sniff.codec === 'alac') return skip('unsupported', ALAC_MESSAGE)
 
@@ -277,7 +277,9 @@ export class Importer {
           if (outcome.kind === 'staged') staged.push(outcome.staged)
           else if (outcome.kind === 'link') {
             links.push(outcome.link)
-            result.skipped.push({ name: outcome.name, reason: 'duplicate' })
+            // Saying which record it matched lets the DJ find it (a re-encode or a renamed copy is not obvious from the file name).
+            const match = this.library.getRecord(outcome.link.recordId)
+            result.skipped.push({ name: outcome.name, reason: 'duplicate', ...(match ? { detail: `Same audio as "${match.title}"${match.artists.length > 0 ? ` by ${match.artists.join(', ')}` : ''}, already in your library.` } : {}) })
           } else if (outcome.kind === 'repeat') {
             // Its first occurrence comes earlier in file order, so its outcome is known. If that copy failed, this file
             // shares its fate rather than being called a duplicate of a record that does not exist.
@@ -368,4 +370,15 @@ export class Importer {
     progress({ stage: result.cancelled ? 'cancelled' : 'done', found: total, done, total }, true)
     return result
   }
+}
+
+/**
+ * "a" or "an" before a format name as it is said aloud: MP3, M4A, AAC and AIFF
+ * start with a vowel sound ("an em-pee-three"), FLAC and WAV do not.
+ */
+export function articleFor(format: string): 'a' | 'an' {
+  const upper = format.toUpperCase()
+  if (['FLAC', 'WAV', 'WAVE', 'WMA'].includes(upper)) return 'a'
+  // Read letter by letter: A E F H I L M N O R S X are said with a leading vowel sound.
+  return /^[AEFHILMNORSX]/.test(upper) ? 'an' : 'a'
 }

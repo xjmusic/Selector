@@ -348,7 +348,11 @@ export type Playability =
 /** Whether a record may enter the mix, and if not, the reason shown to the human. */
 export function playabilityOf(record: SelectorRecord, analysis: RecordAnalysis | null | undefined): Playability {
   if (!record.audio) return { playable: false, reason: 'no audio file yet' }
-  if (!record.prep.confirmed) return { playable: false, reason: 'preparation not confirmed' }
+  if (!record.prep.confirmed) {
+    // A record nobody has worked on is simply not prepared yet; one with labels of the human's own is waiting for its sign-off.
+    const started = record.prep.primeDropMarkerId !== undefined || record.prep.markers.some((m) => !m.suggested)
+    return { playable: false, reason: started ? 'preparation not confirmed' : 'not prepared yet' }
+  }
   if (!isUsableGrid(record.prep.grid)) return { playable: false, reason: 'no valid beat grid' }
   if (!analysis) return { playable: false, reason: 'analysis missing' }
   if (analysis.version !== ANALYSIS_VERSION || analysis.gridKey !== gridKey(record.prep.grid)) {

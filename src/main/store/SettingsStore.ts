@@ -38,6 +38,7 @@ export const SETTINGS_LIMITS = {
   lockLeadBeats: { min: 4, max: 256, integer: true },
   masterGain: { min: 0, max: 1 },
   recentExclusionRatio: { min: 0, max: 0.9 },
+  maxStretchPercent: { min: 2, max: 50, integer: true },
 } as const satisfies Record<string, NumericRule>
 
 type NumericKey = keyof typeof SETTINGS_LIMITS
@@ -72,17 +73,18 @@ export function applySettingsPatch(base: Settings, patch: unknown, strict: boole
     else if (typeof value === 'string' && value.length <= 200) next.lastPlaylistId = value
     else if (strict) throw new ValidationError('settings.lastPlaylistId must be a playlist id')
   }
-  if ('audioOutput' in input) {
-    const value = input.audioOutput
+  for (const key of ['audioOutput', 'cueOutput'] as const) {
+    if (!(key in input)) continue
+    const value = input[key]
     if (value === undefined || value === null || value === '') {
-      delete next.audioOutput
+      delete next[key]
     } else {
       const choice = typeof value === 'object' ? (value as { deviceId?: unknown; label?: unknown }) : {}
       const { deviceId, label } = choice
       // An empty id is "the system default", which is what leaving the setting out means.
-      if (typeof deviceId === 'string' && deviceId === '') delete next.audioOutput
-      else if (typeof deviceId === 'string' && deviceId.length <= 256 && typeof label === 'string' && label.length <= 200) next.audioOutput = { deviceId, label }
-      else if (strict) throw new ValidationError('settings.audioOutput must be { deviceId, label } or null')
+      if (typeof deviceId === 'string' && deviceId === '') delete next[key]
+      else if (typeof deviceId === 'string' && deviceId.length <= 256 && typeof label === 'string' && label.length <= 200) next[key] = { deviceId, label }
+      else if (strict) throw new ValidationError(`settings.${key} must be { deviceId, label } or null`)
     }
   }
   return next

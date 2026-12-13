@@ -81,6 +81,8 @@ export interface PickPrimeContext {
   beatCount: number
   /** The Drop selected in the list, used when the playhead is not in or near a Drop. */
   selectedMarkerId?: MarkerId | null
+  /** Beats of the suggested Drops, most likely signature drop first (`StructureSuggestion.primeCandidates`). */
+  candidateBeats?: readonly number[]
   makeId?: () => MarkerId
 }
 
@@ -92,6 +94,8 @@ export interface PickPrimeResult {
   createdDrop: boolean
   /** Breaks placed on phrase lines so the Prime Drop has one on each side (flagged as suggestions). */
   addedBreaks: number
+  /** A suggested Drop away from the playhead was taken (P pressed in the intro or a suggested Break); the caller shows it. */
+  tookSuggested: boolean
 }
 
 const mod = (a: number, n: number): number => ((a % n) + n) % n
@@ -103,6 +107,11 @@ const mod = (a: number, n: number): number => ((a % n) + n) % n
  * - Inside a Drop, or within two bars before one (the build still playing):
  *   that Drop.
  * - Otherwise the Drop selected in the list, if any.
+ * - Otherwise, when Drops are suggested and the playhead is still in the
+ *   intro (before every label): the most likely signature drop. The human
+ *   pressed P before going anywhere, which means "the obvious one"; a Drop on
+ *   bar 1 over the intro, which can never have a Break before it, is never
+ *   what was meant.
  * - Otherwise a new Drop on the bar line at the playhead.
  *
  * When the human has placed no Break of their own yet, a missing Break before
@@ -122,12 +131,18 @@ export function pickPrime(prep: Preparation, playheadBeat: number, context: Pick
   let target = containing?.kind === 'drop' ? containing : (ahead ?? selected)
   let next = prep
   let createdDrop = false
+  let tookSuggested = false
+  if (!target && containing === undefined) {
+    const drops = ordered.filter((m) => m.kind === 'drop' && m.suggested)
+    target = (context.candidateBeats ?? []).map((beat) => drops.find((m) => m.beat === beat)).find((m) => m !== undefined) ?? drops[0]
+    tookSuggested = target !== undefined
+  }
   if (!target) {
     // The bar line at or before the playhead: the human pressed while hearing the part, so it has already begun.
     let beat = Math.floor(at + 1e-6)
     beat -= mod(beat - meter.downbeatOffset, bar)
     if (beat < 0) beat += bar
-    if (beatCount > 0 && beat >= beatCount) return { prep, markerId: undefined, createdDrop: false, addedBreaks: 0 }
+    if (beatCount > 0 && beat >= beatCount) return { prep, markerId: undefined, createdDrop: false, addedBreaks: 0, tookSuggested: false }
     const existing = ordered.find((m) => m.beat === beat)
     if (existing) {
       // A Break sits on that very bar line: the human says it is the drop.
@@ -165,7 +180,9 @@ export function pickPrime(prep: Preparation, playheadBeat: number, context: Pick
     }
   }
   if (prep.primeDropMarkerId === prime.id && !createdDrop && addedBreaks === 0 && markers.every((m, i) => m === next.markers[i])) {
-    return { prep, markerId: prime.id, createdDrop: false, addedBreaks: 0 }
+    return { prep, markerId: prime.id, createdDrop: false, addedBreaks: 0, tookSuggested }
   }
-  return { prep: { ...next, markers: markers.sort(byBeat), primeDropMarkerId: prime.id, confirmed: false }, markerId: prime.id, createdDrop, addedBreaks }
+  const result: Preparation = { ...next, markers: markers.sort(byBeat), primeDropMarkerId: prime.id, confirmed: false }
+  delete result.quick
+  return { prep: result, markerId: prime.id, createdDrop, addedBreaks, tookSuggested }
 }

@@ -7,6 +7,8 @@ import { analyzeRecord, refreshBeatFeatures, type AnalysisStage } from '@dsp/ana
 import { decodeAiff, decodeWav, encodeWav } from '@dsp/decode'
 import { timeStretch } from '@dsp/stretch'
 import { synthesizeDemoTrack } from '@dsp/synth'
+import { detectGrid } from '@dsp/tempo'
+import { toMono } from '@dsp/util'
 import type { DspRequest, DspResponse } from './dspProtocol'
 
 interface WorkerScope {
@@ -39,10 +41,16 @@ scope.onmessage = (event) => {
           channels: job.channels,
           sampleRate: job.sampleRate,
           ...(job.grid ? { grid: job.grid } : {}),
+          ...(job.hintBpm !== undefined ? { hintBpm: job.hintBpm } : {}),
           onProgress,
         })
         const { low, mid, high } = result.waveform
         scope.postMessage({ id, type: 'result', result }, [low.buffer as ArrayBuffer, mid.buffer as ArrayBuffer, high.buffer as ArrayBuffer])
+        break
+      }
+      case 'phase': {
+        const result = detectGrid(toMono(job.channels), job.sampleRate, { fixedBpm: job.bpm })
+        scope.postMessage({ id, type: 'result', result })
         break
       }
       case 'refresh': {

@@ -3,7 +3,7 @@ import { DEFAULT_SETTINGS, type Settings } from '@shared/types'
 import { countStatuses, useLibrary } from '@renderer/state/library'
 import { attempt, toast } from '@renderer/state/toasts'
 import { Icon } from '@renderer/components/Icon'
-import { OutputPicker } from '@renderer/components/OutputPicker'
+import { CueOutputPicker, OutputPicker } from '@renderer/components/OutputPicker'
 import { sessionActions } from '@renderer/session/store'
 import xjSymbol from '@renderer/assets/xj-symbol.png'
 import { SETTING_LIMITS, excludedCount, gainToDb, normalizeSetting, parseSettingInput, pickNumeric, type NumericSetting } from './settingsFields'
@@ -211,9 +211,10 @@ export function SettingsScreen() {
             <div className="panel-body col gap-4">
               <OutputPicker />
               <span className="field-hint">
-                The mix and the Prepare audition both play through this output. A device that is unplugged falls back to the system default and comes back by itself when it is
-                reconnected. Headphone cueing on a second output is not part of this version.
+                The mix plays through this output, and so does the Prepare audition unless a cue output is chosen below. A device that is unplugged falls back to the system default
+                and comes back by itself when it is reconnected.
               </span>
+              <CueOutputPicker />
             </div>
           </section>
 
@@ -233,6 +234,14 @@ export function SettingsScreen() {
                 value={settings.recentExclusionRatio}
                 display={`${Math.round(settings.recentExclusionRatio * 100)}%`}
                 onCommit={(recentExclusionRatio) => void save({ recentExclusionRatio })}
+              />
+              <SliderField
+                setting="maxStretchPercent"
+                label="Stretch limit"
+                hint="Records whose tempo is further than this from the session tempo are not picked automatically (you can still pick one by hand). Past about 8% a time-stretch starts to colour the sound. The default is 10%."
+                value={settings.maxStretchPercent}
+                display={`±${settings.maxStretchPercent}%`}
+                onCommit={(maxStretchPercent) => void save({ maxStretchPercent })}
               />
             </div>
           </section>

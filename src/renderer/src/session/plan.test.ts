@@ -4,7 +4,7 @@ import { audioEndMasterBeat } from '@core/timeline'
 import { buildRecord, libraryOf, makePlaylist, playOf, standardSpec } from '@core/testing/fixtures'
 import { BANDS } from '@shared/types'
 import type { Transition } from '@shared/types'
-import { LATE_FADE_IN_BEATS, MIN_LATE_WINDOW_BEATS, coarseLock, delayTransition, describeUnplayablePlaylist, lockInfoOf, playlistReadiness } from './plan'
+import { LATE_FADE_IN_BEATS, MIN_LATE_WINDOW_BEATS, choiceWindowSec, coarseLock, delayTransition, describeUnplayablePlaylist, lockInfoOf, playlistReadiness } from './plan'
 
 function plannedTransition(): { transition: Transition; outgoingAudioEnd: number } {
   const a = buildRecord(standardSpec('a'))
@@ -144,5 +144,14 @@ describe('describeUnplayablePlaylist', () => {
     const noAnalysis = playlistReadiness(makePlaylist('p5', ['d']), lib.records, () => null)
     expect(noAnalysis.preparedWithoutAnalysis).toBe(1)
     expect(describeUnplayablePlaylist({ name: 'Cold' }, noAnalysis)).toContain('its analysis is missing or out of date')
+  })
+})
+
+describe('choiceWindowSec', () => {
+  it('counts from the moment the record plays alone to the lock', () => {
+    // 32 beats at 128 BPM = 15 s: a short record.
+    expect(choiceWindowSec(132, 100, 128)).toBeCloseTo(15, 9)
+    expect(choiceWindowSec(90, 100, 128)).toBe(0)
+    expect(choiceWindowSec(132, undefined, 128)).toBeNull()
   })
 })

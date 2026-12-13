@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { gainsAt } from '@core/transition'
+import { sessionBarBeat } from '@core/session'
 import { audioEndMasterBeat, audioEndRecordBeat, masterBeatOf, primeDropMasterBeat, recordBeatOf } from '@core/timeline'
 import { buildRecord, libraryOf, makePlaylist, randomLibrary, seededRng, standardSpec } from '@core/testing/fixtures'
 import type { TestLibrary } from '@core/testing/fixtures'
@@ -490,7 +491,7 @@ describe('changes to the plan', () => {
       expect(r.controller.editMove(planned.id, 'high', { inEnd: planned.moves.high.inEnd - step }).ok).toBe(true)
     }
     expect(edits()).toHaveLength(1)
-    expect(edits()[0]).toContain(`→${(planned.moves.high.inEnd - 5).toFixed(2)}`)
+    expect(edits()[0]).toContain(`–${sessionBarBeat(planned.moves.high.inEnd - 5)} (was`)
 
     // Another band, or the same band after something else was logged, is a new entry.
     expect(r.controller.editMove(planned.id, 'mid', { inEnd: planned.moves.mid.inEnd + 1 }).ok).toBe(true)

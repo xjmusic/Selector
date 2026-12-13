@@ -364,3 +364,35 @@ describe('replanTransition', () => {
     expect(replanTransition(t, { ...input, beatsPerBar: 3 }).beatsPerBar).toBe(3)
   })
 })
+
+describe('planTransition: keys that clash', () => {
+  function keyed(id: string, tonic: number): BuiltRecord {
+    const sections: SectionSpec[] = [
+      { kind: 'drop', beats: 32 },
+      { kind: 'break', beats: 64 },
+      { kind: 'drop', beats: 64, prime: true },
+      { kind: 'break', beats: 64 },
+    ]
+    return buildRecord({ id, introBeats: 16, sections, tonic, mode: 'minor', keyConfidence: 0.9 })
+  }
+
+  it('keeps the long high blend for keys that agree', () => {
+    const { t } = pair(keyed('a', 9), keyed('b', 9))
+    expect(t.moves.high.inStart).toBe(t.startMasterBeat)
+    expect(t.rationale.join(' ')).not.toMatch(/clash/)
+  })
+
+  it('lets mids and highs of clashing keys overlap for two bars at most, and says why', () => {
+    // A minor (8A) into E-flat minor (2A): six steps round the wheel.
+    const { t, outgoing, incoming } = pair(keyed('a', 9), keyed('b', 3))
+    expectSound(t, outgoing, incoming)
+    for (const band of ['mid', 'high'] as const) {
+      const move = t.moves[band]
+      const overlap = Math.min(move.outEnd, move.inEnd) - Math.max(move.outStart, move.inStart)
+      expect(overlap).toBeLessThanOrEqual(2 * 4)
+      // Before the incoming band opens, the outgoing one is still fully up: nothing is left without sound.
+      expect(move.inStart).toBeGreaterThanOrEqual(move.outStart)
+    }
+    expect(t.rationale.join(' ')).toMatch(/Keys clash \(8A → 2A/)
+  })
+})

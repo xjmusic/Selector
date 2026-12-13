@@ -248,12 +248,33 @@ registerSmokeCheck(
             const fader = strip.querySelector<HTMLElement>('.pf-fader')
             smokeAssert(knobs && fader, 'a deck strip has no knob row or fader')
             const stripRect = strip.getBoundingClientRect()
-            return { strip: Math.round(stripRect.width), need: knobs.scrollWidth, have: knobs.clientWidth, faderInside: Math.round(stripRect.right - fader.getBoundingClientRect().right), tall: strip.scrollHeight - strip.clientHeight }
+            // Every control of the strip (ROLL, the insights toggle) is on screen, or the strip scrolls to it:
+            // at 1100×700 the bottom rows were once cut off with no way to reach them.
+            const scrolls = /auto|scroll/.test(getComputedStyle(strip).overflowY)
+            const surface = live.getBoundingClientRect()
+            const unreachable = [...strip.querySelectorAll<HTMLElement>('button')]
+              .filter((button) => button.getBoundingClientRect().width > 0)
+              .filter((button) => {
+                const box = button.getBoundingClientRect()
+                return box.bottom > Math.min(stripRect.bottom, surface.bottom) + 1 && !scrolls
+              })
+              .map((button) => button.textContent?.trim() || button.getAttribute('aria-label') || '?')
+            return {
+              strip: Math.round(stripRect.width),
+              need: knobs.scrollWidth,
+              have: knobs.clientWidth,
+              faderInside: Math.round(stripRect.right - fader.getBoundingClientRect().right),
+              tall: strip.scrollHeight - strip.clientHeight,
+              outside: Math.round(stripRect.bottom - surface.bottom),
+              unreachable,
+            }
           })
           fits[`${windowWidth}x${windowHeight}`] = { layout: name, strips: measured }
           for (const m of measured) {
             smokeAssert(m.need <= m.have, `at a ${windowWidth}px window (${name}) the knob row needs ${m.need}px and has ${m.have}px in a ${m.strip}px strip: the LEVEL fader is cut off`)
             smokeAssert(m.faderInside >= 1, `at a ${windowWidth}px window (${name}) the LEVEL fader ends ${-m.faderInside}px outside its strip`)
+            smokeAssert(m.outside <= 1, `at ${windowWidth}×${windowHeight} (${name}) a deck strip ends ${m.outside}px below the surface`)
+            smokeAssert(m.unreachable.length === 0, `at ${windowWidth}×${windowHeight} (${name}) these deck controls are cut off and cannot be scrolled to: ${m.unreachable.join(', ')}`)
           }
         }
       } finally {

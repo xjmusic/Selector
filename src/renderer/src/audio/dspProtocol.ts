@@ -1,10 +1,12 @@
 /** Messages between dspClient.ts and dsp.worker.ts. */
 import type { AnalysisStage, AnalyzeResult } from '@dsp/analyze'
 import type { SynthOptions, SynthTrack } from '@dsp/synth'
-import type { BeatGrid, RecordAnalysis, RecordId } from '@shared/types'
+import type { BeatGrid, GridSuggestion, RecordAnalysis, RecordId } from '@shared/types'
 
 export type DspJob =
-  | { op: 'analyze'; recordId: RecordId; channels: Float32Array[]; sampleRate: number; grid?: BeatGrid }
+  | { op: 'analyze'; recordId: RecordId; channels: Float32Array[]; sampleRate: number; grid?: BeatGrid; hintBpm?: number }
+  /** The phase of a known tempo: where the beats fall when the BPM is what the human says. */
+  | { op: 'phase'; channels: Float32Array[]; sampleRate: number; bpm: number }
   | { op: 'refresh'; analysis: RecordAnalysis; channels: Float32Array[]; sampleRate: number; grid: BeatGrid }
   /** `skipFrames`: leading frames of `channels` that are not part of what is stretched (the record before the play starts). */
   | { op: 'stretch'; channels: Float32Array[]; sampleRate: number; ratio: number; skipFrames?: number }
@@ -24,6 +26,7 @@ export interface DspResults {
   decode: DecodeResult
   analyze: AnalyzeResult
   refresh: RecordAnalysis
+  phase: GridSuggestion
   stretch: Float32Array[]
   synth: SynthResult
 }

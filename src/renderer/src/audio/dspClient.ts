@@ -9,7 +9,7 @@
  */
 import type { AnalysisStage, AnalyzeResult } from '@dsp/analyze'
 import type { SynthOptions } from '@dsp/synth'
-import type { BeatGrid, RecordAnalysis, RecordId } from '@shared/types'
+import type { BeatGrid, GridSuggestion, RecordAnalysis, RecordId } from '@shared/types'
 import type { DecodeResult, DspJob, DspRequest, DspResponse, DspResults, SynthResult } from './dspProtocol'
 
 export class DspCancelledError extends Error {
@@ -82,10 +82,15 @@ export class DspClient {
 
   /** Full analysis of a record. `channels` are copied to the worker, not detached. */
   analyze(
-    input: { recordId: RecordId; channels: Float32Array[]; sampleRate: number; grid?: BeatGrid },
+    input: { recordId: RecordId; channels: Float32Array[]; sampleRate: number; grid?: BeatGrid; hintBpm?: number },
     options: DspJobOptions = {},
   ): Promise<AnalyzeResult> {
     return this.enqueue({ op: 'analyze', ...input }, [], options)
+  }
+
+  /** Where the beats of a known tempo fall in the audio. `channels` are copied to the worker, not detached. */
+  phase(input: { channels: Float32Array[]; sampleRate: number; bpm: number }, options: DspJobOptions = {}): Promise<GridSuggestion> {
+    return this.enqueue({ op: 'phase', ...input }, [], options)
   }
 
   /** Cheap re-analysis after the grid changed. `channels` are copied to the worker, not detached. */

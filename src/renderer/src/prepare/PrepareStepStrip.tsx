@@ -22,7 +22,7 @@ interface PrepareStepsProps {
 const ACTION_TEST_ID: Record<PrepareStepId, string> = {
   grid: 'prepare-grid-ok',
   prime: 'prepare-pick-prime',
-  breaks: 'prepare-add-break',
+  breaks: 'prepare-breaks-action',
   confirm: 'prepare-confirm',
 }
 

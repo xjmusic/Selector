@@ -39,24 +39,40 @@ describe('prepareSteps', () => {
     expect(current(input({ meter: { beatsPerBar: 4, beatUnit: 4, downbeatOffset: 9 } }, { gridChecked: true }))).toBe('grid')
   })
 
-  it('a chosen Prime Drop stands in for the grid check on reopening', () => {
-    expect(done(input({ markers: FULL, primeDropMarkerId: 'd2' }))).toBe('✓✓✓·')
-    expect(current(input({ markers: FULL, primeDropMarkerId: 'd2' }))).toBe('confirm')
+  it('only listening checks the grid: a Prime Drop does not tick it, a confirmation by hand stands in on reopening', () => {
+    expect(done(input({ markers: FULL, primeDropMarkerId: 'd2' }))).toBe('·✓✓·')
+    expect(current(input({ markers: FULL, primeDropMarkerId: 'd2' }))).toBe('grid')
+    expect(done(input({ markers: FULL, primeDropMarkerId: 'd2', confirmed: true }))).toBe('✓✓✓·')
+    // Accepted from suggestions without being opened: nobody has heard the grid.
+    expect(done(input({ markers: FULL, primeDropMarkerId: 'd2', confirmed: true, quick: true }))).toBe('·✓✓·')
+  })
+
+  it('suggested Breaks around the Prime Drop are not checked until the human says they sound right', () => {
+    const suggested = FULL.map((m) => ({ ...m, suggested: true as const }))
+    const unheard = input({ markers: suggested, primeDropMarkerId: 'd2' }, { gridChecked: true })
+    expect(done(unheard)).toBe('✓✓··')
+    expect(current(unheard)).toBe('breaks')
+    expect(prepareStepCopy('breaks', unheard, 5, 4)).toMatchObject({ action: 'Breaks sound right' })
+    expect(prepareStepCopy('breaks', unheard, 5, 4).help).toMatch(/check them by ear/)
+    expect(current(input({ markers: suggested, primeDropMarkerId: 'd2' }, { gridChecked: true, breaksChecked: true }))).toBe('confirm')
+    // Breaks the human placed or moved are their own: nothing to check.
+    const own = suggested.map((m) => (m.id === 'b2' || m.id === 'b3' ? { id: m.id, beat: m.beat, kind: m.kind } : m))
+    expect(current(input({ markers: own, primeDropMarkerId: 'd2' }, { gridChecked: true }))).toBe('confirm')
   })
 
   it('asks for the breaks when the Prime Drop lacks one before or after', () => {
-    const noBefore = input({ markers: [marker('d1', 24, 'drop'), marker('b2', 40, 'break')], primeDropMarkerId: 'd1' })
+    const noBefore = input({ markers: [marker('d1', 24, 'drop'), marker('b2', 40, 'break')], primeDropMarkerId: 'd1' }, { gridChecked: true })
     expect(done(noBefore)).toBe('✓✓··')
     expect(current(noBefore)).toBe('breaks')
     expect(prepareStepCopy('breaks', noBefore, 0, 4).help).toMatch(/Add a Break before the Prime Drop/)
-    const noAfter = input({ markers: [marker('b1', 16, 'break'), marker('d1', 24, 'drop')], primeDropMarkerId: 'd1' })
+    const noAfter = input({ markers: [marker('b1', 16, 'break'), marker('d1', 24, 'drop')], primeDropMarkerId: 'd1' }, { gridChecked: true })
     expect(current(noAfter)).toBe('breaks')
     expect(prepareStepCopy('breaks', noAfter, 0, 4)).toMatchObject({ action: 'Break here', shortcut: 'B' })
     expect(prepareStepCopy('breaks', noAfter, 0, 4).help).toMatch(/Add a Break after the Prime Drop/)
   })
 
   it('a Prime Drop that is no longer a Drop sends the human back to step 2', () => {
-    const broken = input({ markers: FULL.map((m) => (m.id === 'd2' ? { ...m, kind: 'break' as const } : m)), primeDropMarkerId: 'd2' })
+    const broken = input({ markers: FULL.map((m) => (m.id === 'd2' ? { ...m, kind: 'break' as const } : m)), primeDropMarkerId: 'd2' }, { gridChecked: true })
     expect(done(broken)).toBe('✓···')
     expect(current(broken)).toBe('prime')
   })
@@ -65,12 +81,12 @@ describe('prepareSteps', () => {
     const prepared = input({ markers: FULL, primeDropMarkerId: 'd2', confirmed: true }, { isPrepared: true })
     expect(done(prepared)).toBe('✓✓✓✓')
     expect(current(prepared)).toBeNull()
-    const edited = input({ markers: FULL, primeDropMarkerId: 'd2', confirmed: false }, { isPrepared: false })
+    const edited = input({ markers: FULL, primeDropMarkerId: 'd2', confirmed: false }, { isPrepared: false, gridChecked: true })
     expect(current(edited)).toBe('confirm')
   })
 
   it('short runways warn at the confirm step without blocking it', () => {
-    const short = input({ markers: [marker('b1', 20, 'break'), marker('d1', 24, 'drop'), marker('b2', 40, 'break')], primeDropMarkerId: 'd1' })
+    const short = input({ markers: [marker('b1', 20, 'break'), marker('d1', 24, 'drop'), marker('b2', 40, 'break')], primeDropMarkerId: 'd1' }, { gridChecked: true })
     expect(current(short)).toBe('confirm')
     const copy = prepareStepCopy('confirm', short, 0, 4)
     expect(copy.help).toMatch(/Only 4 bars from the Break to the Prime Drop/)

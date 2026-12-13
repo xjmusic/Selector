@@ -56,6 +56,15 @@ describe('scanSources', () => {
     ])
   })
 
+  it('says a playlist file is a playlist, and what to do instead', async () => {
+    put('Set/tracks.m3u8')
+    put('Set/old.M3U')
+    put('Set/a.mp3')
+    const { skipped } = await scanSources([join(root, 'Set')], { maxFiles: 10 })
+    expect(skipped).toHaveLength(2)
+    for (const skip of skipped) expect(skip.detail).toMatch(/A playlist file: playlists are not imported yet/)
+  })
+
   it('stops at the limit and says how many were left', async () => {
     for (let i = 0; i < 12; i++) put(`Many/${i}.mp3`)
     const { files, skipped } = await scanSources([join(root, 'Many')], { maxFiles: 10 })
