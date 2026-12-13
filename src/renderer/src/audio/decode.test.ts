@@ -89,27 +89,28 @@ describe('decodeAudioBytes: which decoder gets the file', () => {
     expect(audio.durationSec).toBeCloseTo(0.1, 6)
   })
 
-  it('falls back to the pure decoder for a WAV the platform rejects, without copying it again', async () => {
-    // No Web Audio under vitest: the platform attempt fails, as it does for the WAV variants Chromium refuses.
-    const { decoder, calls } = recording({ channels: [new Float32Array(100)], sampleRate: 44100 })
-    const bytes = encodeWav([new Float32Array(100)], 44100)
-    const audio = await decodeAudioBytes(bytes, 'audio', decoder)
-    expect(calls).toHaveLength(1)
-    expect(calls[0].format).toBe('wav')
-    expect(calls[0].bytes).toBe(bytes)
-    expect(audio.sampleRate).toBe(44100)
-  })
-
-  it('gives a plain WAV at the device rate to the pure decoder without asking the platform or copying it', async () => {
+  it('gives a plain WAV to the pure decoder at whatever rate it has, without asking the platform or copying it', async () => {
     const platform = vi.fn()
     vi.stubGlobal('OfflineAudioContext', platform)
-    const { decoder, calls } = recording({ channels: [new Float32Array(480)], sampleRate: 48000 })
-    // 48 kHz is the rate decks play at until an output says otherwise.
-    const bytes = encodeWav([new Float32Array(480)], 48000, 24)
-    await decodeAudioBytes(bytes, 'audio', decoder)
+    for (const rate of [44100, 48000, 96000]) {
+      const { decoder, calls } = recording({ channels: [new Float32Array(480)], sampleRate: rate })
+      const bytes = encodeWav([new Float32Array(480)], rate, 24)
+      const audio = await decodeAudioBytes(bytes, 'audio', decoder)
+      expect(calls).toHaveLength(1)
+      expect(calls[0].format).toBe('wav')
+      expect(calls[0].bytes).toBe(bytes)
+      expect(audio.sampleRate).toBe(rate)
+    }
     expect(platform).not.toHaveBeenCalled()
-    expect(calls).toHaveLength(1)
-    expect(calls[0].bytes).toBe(bytes)
+  })
+
+  it('leaves a WAV that is not plain PCM to the platform alone', async () => {
+    const { decoder, calls } = recording({ channels: [new Float32Array(10)], sampleRate: 44100 })
+    const compressed = encodeWav([new Float32Array(100)], 44100)
+    new DataView(compressed).setUint16(20, 0x55, true)
+    // No Web Audio under vitest: the platform attempt fails, and nothing else is tried.
+    await expect(decodeAudioBytes(compressed, 'audio', decoder)).rejects.toThrow(/^Could not decode the audio \(wav\)/)
+    expect(calls).toHaveLength(0)
   })
 
   it('really decodes a WAV with the built-in decoder when none is passed', async () => {

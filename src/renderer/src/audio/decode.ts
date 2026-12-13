@@ -7,7 +7,6 @@
  */
 import { decodeAiff, decodeWav, plainWavSampleRate, sniffAudioFormat } from '@dsp/decode'
 import { audioUrl } from '@shared/ipc'
-import { discardBuffers } from './discard'
 import { getDeckDspClient } from './dspClient'
 import type { RecordId } from '@shared/types'
 
@@ -83,14 +82,12 @@ async function decodeWithPlatform(bytes: ArrayBuffer): Promise<LoadedAudio> {
  * is not held twice (once as the file, once as a copy kept for a fallback that
  * almost never runs).
  *
- * - AIFF goes straight to the pure decoder: Chromium cannot read it, and
- *   finding that out cost a copy of the whole file each time.
- * - WAV at the device's own sample rate goes straight to the pure decoder
- *   too. At any other rate it is tried on Chromium first (which converts to
- *   the device rate, so the deck plays it sample for sample) and falls back to
- *   the pure decoder for the variants Chromium rejects; this is the one case
- *   that needs the copy.
- * - Everything else is Chromium's alone.
+ * - AIFF and plain WAV go straight to the pure decoders: Chromium cannot read
+ *   AIFF at all (finding that out cost a copy of the whole file each time),
+ *   and for WAV it only adds a rate conversion and several working copies.
+ *   Decks play audio at the file's own rate (the worklet steps through it at
+ *   bufferRate / outputRate), as they always have for AIFF.
+ * - Everything else is Chromium's alone, which decodes at the device rate.
  */
 export async function decodeAudioBytes(bytes: ArrayBuffer, what = 'audio', decodePcm: PcmDecoder = decodePcmOffThread): Promise<LoadedAudio> {
   if (bytes.byteLength === 0) throw new Error(`The file holding the ${what} is empty.`)
@@ -106,21 +103,11 @@ export async function decodeAudioBytes(bytes: ArrayBuffer, what = 'audio', decod
     }
   }
   if (format === 'aiff') return pure('aiff', bytes)
-  if (format === 'wav') {
-    // Plain PCM at the very rate the decks play at needs nothing Chromium adds (it would only convert the rate):
-    // the pure decoder reads it sample for sample in the worker, the file is handed over instead of copied, and
-    // Chromium's own working copies never exist. For a seven-minute WAV that is some 400 MB less at the peak.
-    if (plainWavSampleRate(bytes) === decodeSampleRate) return pure('wav', bytes)
-    let decoded: LoadedAudio
-    try {
-      decoded = await decodeWithPlatform(bytes.slice(0))
-    } catch {
-      return pure('wav', bytes)
-    }
-    // The fallback was not needed: the file itself (76 MB for seven minutes) goes now, not at the next collection.
-    discardBuffers([bytes])
-    return decoded
-  }
+  // A WAV the pure decoder can read (plain PCM or float, which is nearly all of them) is read by it, in the
+  // worker, at the file's own rate, exactly like AIFF: the file is handed over instead of copied, and Chromium's
+  // working copies (some 400 MB at the peak for seven minutes, measured) never exist. The rest (compressed audio
+  // in a WAV container) is Chromium's alone, like every other format, so no copy is kept for a second attempt.
+  if (format === 'wav' && plainWavSampleRate(bytes) !== null) return pure('wav', bytes)
   try {
     return await decodeWithPlatform(bytes)
   } catch (error) {
