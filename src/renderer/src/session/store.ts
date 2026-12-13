@@ -16,7 +16,8 @@ import type { CommandResult } from '@core/session'
 import { analyzeStructure } from '@core/structure'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import type { Band, BandMove, Play, PlayId, PlaylistId, RecordAnalysis, RecordId, RecordStructure, SelectorRecord, TransitionId, WaveformData } from '@shared/types'
-import { getAnalysisCached, getWaveformCached, loadAnalyses, loadWaveform, pauseBackgroundAnalysis, useAnalysis } from '../audio/analysisService'
+import { getAnalysisCached, getWaveformCached, loadAnalyses, loadWaveform, pauseBackgroundAnalysis, releaseDecodedAudio, useAnalysis } from '../audio/analysisService'
+import { currentSinkId, registerOutputSink, type OutputFacts } from '../audio/outputDevices'
 import { clockFallbackOf } from '../engine/clock'
 import { MixEngine, type DeckState } from '../engine/MixEngine'
 import { useLibrary } from '../state/library'
@@ -47,7 +48,10 @@ export function getSessionController(): SessionController {
     masterGain: library().settings.masterGain,
     // Only the automated smoke test may run without an audio output; read at every start, once the app info is known.
     clockFallback: () => clockFallbackOf(library().appInfo),
+    // The output chosen in Settings → Audio; read when the device is opened.
+    outputSinkId: currentSinkId,
   })
+  const mixEngine = engine
   const created = new SessionController({
     engine,
     getLibrary: () => library().library,
@@ -55,13 +59,20 @@ export function getSessionController(): SessionController {
     getAnalysis: getAnalysisCached,
     loadAnalyses,
     // Deck preparation and analysis share one DSP worker, and a stretch that waits behind an analysis is a late deck.
-    holdBackground: pauseBackgroundAnalysis,
+    holdBackground: () => {
+      releaseDecodedAudio()
+      return pauseBackgroundAnalysis()
+    },
     onSessionStarted: (playlistId) => {
       // Remembered so the app can offer the same playlist next time; playback does not depend on it.
       void window.selector.settings.set({ lastPlaylistId: playlistId }).catch(() => undefined)
     },
   })
   controller = created
+  registerOutputSink({
+    setSink: (sinkId, label) => mixEngine.setOutputDevice(sinkId, label),
+    note: (message) => created.logNotice(message),
+  })
   created.subscribe((view) => {
     useSession.setState(view, true)
     ensureWaveforms(view)
@@ -94,6 +105,18 @@ export const sessionActions = {
   /** Starts a session on the playlist; a running one is stopped first. The tempo is the `targetBpm` setting at this moment. */
   start: (playlistId: PlaylistId): Promise<CommandResult> => getSessionController().start(playlistId),
   stop: (): void => getSessionController().stop(),
+  /** Opens the audio output ahead of Start (see `SessionController.warm`). */
+  warm: (): void => {
+    getSessionController().warm()
+    void engine?.wake().catch(() => undefined)
+  },
+  /** Loads the first two records of the session Start would begin on this playlist (see `SessionController.prime`). */
+  prime: (playlistId: PlaylistId): Promise<void> => getSessionController().prime(playlistId),
+  /** Lets go of what `prime` loaded and lets the output go idle: nobody is about to press Start. */
+  standDown: (): void => {
+    getSessionController().cancelPrime()
+    if (useSession.getState().status !== 'playing' && useSession.getState().status !== 'preparing') engine?.idle()
+  },
   reroll: (): CommandResult => getSessionController().reroll(),
   overrideNext: (recordId: RecordId): Promise<CommandResult> => getSessionController().overrideNext(recordId),
   switchPlaylist: (playlistId: PlaylistId): Promise<CommandResult> => getSessionController().switchPlaylist(playlistId),
@@ -139,6 +162,16 @@ export function deckLive(deck: DeckTarget, options?: { meters?: boolean }): Deck
 /** RMS level of the master output, linear. */
 export function masterLevel(): number {
   return controller?.getMasterLevel() ?? 0
+}
+
+/** What the open audio output reports (sample rate, latency, sink); null until the output has been opened. */
+export function outputFacts(): (OutputFacts & { sinkId: string }) | null {
+  return engine?.getOutputFacts() ?? null
+}
+
+/** Bytes of stretched audio held ready for decks that are not playing yet; for the memory measurements. */
+export function preparedBytes(): number {
+  return engine?.preparedBytes ?? 0
 }
 
 // --- lookups ------------------------------------------------------------------

@@ -67,6 +67,10 @@ The rail follows the work: **Library** (`Ctrl/Cmd+1`), **Prepare** (`2`), **Perf
 
 Buying as you go is optional: under **Connect** you can link Spotify and/or YouTube, and Beatport (see below), and tick the playlists to sync. Every track of a synced playlist becomes a record without audio, linked to its playlist; choose *Find on Beatport* on it, or attach a file yourself. Records already in the library go into a local playlist with **Add to playlist** (tick rows and use the selection bar, or the row menu), and come out of one with *Remove from this playlist*.
 
+**Audio output.** *Settings → Audio* (`Ctrl/Cmd+,` opens Settings from anywhere; the item is in the application menu on macOS and at the end of *Edit* elsewhere) lists the output devices with a **Test tone** and the sample rate and latency the device reports. The same picker is in the Perform pre-flight panel and in the master bar while a session plays; switching there interrupts the sound for a moment and nothing else. The choice is remembered by device, with its name as a fallback. If the chosen device is unplugged, playback continues on the system default, a notice says so (also in the session log), and the device is used again when it is back. The mix and the Prepare audition share this one output; there is no separate headphone cue output yet.
+
+**Starting a session.** While the pre-flight panel is on screen the audio output is opened and the first two records of the session are loaded ("Loading the first 2 records… 40%"), so Start begins at once; leaving the screen without starting lets them go again. The first record of a session does not play its whole Preprime Break, since there is nothing to mix out of: it starts 8 bars before its Prime Drop (`OPENING_RUN_UP_BARS` in `src/core/session.ts`), or on the break if that is shorter, and the log says so. Stop asks for confirmation only once a session has played for ten seconds. The window's size and position and the screen, playlist and record you were on are restored at the next launch.
+
 ### Spotify and YouTube developer apps
 
 XJ Selector does not ship with API credentials: you register your own developer app once and paste its client id into the Connect screen. The redirect URIs are fixed and must be registered exactly as written (the Connect screen shows them with a copy button):
@@ -186,6 +190,35 @@ XJ Selector is an XJ music product. XJ music is the property of Outright Mental 
 - A record deleted from the library (or un-confirmed) while it is the next one is replaced before its transition starts. If nothing else in the playlist can replace it, or it is already playing or mixing in, it plays on from its prepared deck; the log says so, and Perform then shows it as a removed record without its title.
 - 7c asks for automatic purchase and download. Beatport offers no purchase API, so this is an assisted flow: XJ Selector opens the search and captures the download, and the purchase itself is made by you in the Beatport window (see "Beatport" above).
 - Migration of libraries written by pre-release builds is limited to two things, done when the library is opened: analysis keys in the old `N:<grid>` form are rewritten to the current `vN:<grid>` (so prepared records are not analysed again), and a record that has an analysis but no musical key gets the key from its analysis. Nothing else about older library formats is converted.
+
+### v0.1.1: audio output, start-up and memory
+
+**Verified by automated checks:** unit tests for the output device model (listing, matching a device by id then by name, the unplugged case), loading the first records ahead of Start and replaying the random first pick, the prepared-audio cache limits, which decoder a file goes to, and the window placement on missing monitors. In the built app (`pnpm smoke`): the devices are listed; a chosen device that is not connected is remembered and shown as missing while the system default is used; the engine opens on the chosen output and reports its sample rate and latency; with more than one output the open context is moved to another and back with the sample rate unchanged (skipped on a machine with one output); pre-flight loads the first two records, lets them go when the screen is left, and Start takes them over.
+
+**Measured in the built app** (Windows 11, one machine, a fixture library of 3.5 to 7 minute files in MP3, M4A, FLAC, Ogg, WAV and AIFF; nothing here was judged by ear):
+
+- *Start to first sound.* v0.1.0: 1.9 s on the first Start after launch, median 1.07 s after that. Now: median 0.18 s (9 runs, 0.17–0.20 s) once pre-flight says the first two records are loaded, and 1.0–1.5 s (3 launches) when Start is pressed the instant the Perform screen opens, before anything is loaded; that case depends on which record the random first pick lands on.
+- *Memory of the renderer process* (private bytes, sampled every 150 ms) in a session over six seven-minute records (two MP3, one M4A, two WAV, one AIFF) with a Reroll every 15 seconds, which prepares a new record each time:
+
+  | | median | 95th percentile | time above 500 MB | peak |
+  |---|---|---|---|---|
+  | v0.1.0, 2.5 minutes, 9 rerolls | 406 MB | 645 MB | 28% | 1,105 MB |
+  | now, 10 minutes, about 35 rerolls | 293 MB | 391 MB | 3.0% | 1,136 MB |
+
+  What changed is how long memory is held, not the highest point. Preparing a record used to leave several 160 MB buffers waiting 5–20 seconds for the garbage collector; they are now returned within the same second. Preparing a WAV or AIFF record adds 100–230 MB for under a second (v0.1.0: about 560 MB). **The peak is not lower**: preparing an MP3, M4A, FLAC or Ogg record still adds 450–500 MB for about 0.9 s inside Chromium's decoder, and when that falls into a transition (three decks loaded) the process passes 1.1 GB for a moment. Between preparations a session sits at 270–390 MB.
+
+**Not verified:**
+
+- **Unplugging a real device.** The fallback to the system default, the notice and the return to the device were exercised with a device id that does not exist and by switching between the outputs of one machine while a session played (the clock ran on and the log recorded each switch); nobody pulled a USB interface out during a session, and the watchdog that moves a stalled output to the system default has never fired on real hardware.
+- **Sound through the chosen device.** Routing was checked by what the AudioContext reports as its sink, not by listening to the device.
+- macOS and Linux: the output picker, the Settings menu item and the window placement were only run on Windows.
+
+**Known limitations added or made visible by this work:**
+
+- One output only: the mix and the Prepare audition share it; there is no headphone cue output.
+- The context keeps the sample rate of the device it was first opened on. Moving to a device that runs at another rate works (Chromium converts at the output), and the rate shown under the picker is the context's.
+- MP3, M4A, FLAC and Ogg are decoded by Chromium, which for under a second needs several times the size of the decoded record (measured: 450–640 MB for seven minutes) and cannot be told to use less. WAV and AIFF are decoded by the app's own decoders in a worker and need about a third of that.
+- A view restored at launch is the one last saved by the page; after a crash or a forced kill the last few seconds of navigation can be missing.
 
 ## Releasing
 

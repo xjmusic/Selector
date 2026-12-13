@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { decodeAiff, decodePcmFile, decodeWav, encodeWav, readExtended80, sniffAudioFormat, writeExtended80 } from './decode'
+import { decodeAiff, decodePcmFile, decodeWav, encodeWav, plainWavSampleRate, readExtended80, sniffAudioFormat, writeExtended80 } from './decode'
 
 /** Known sample values (as fractions of full scale) in two channels. */
 const LEFT = [0, 0.5, -0.5, 0.25, -1, 0.999]
@@ -264,5 +264,30 @@ describe('sniffAudioFormat / decodePcmFile', () => {
     expectSamples(decodePcmFile(wavFile({ bytes: 2, littleEndian: true })), 44100, lsb(2))
     expectSamples(decodePcmFile(aiffFile({ bytes: 3, littleEndian: false })), 44100, lsb(3))
     expect(() => decodePcmFile(bytes('fLaC', 0, 0, 0, 34, 0, 0, 0, 0))).toThrow(/flac/)
+  })
+})
+
+describe('plainWavSampleRate', () => {
+  const tone = [new Float32Array(64), new Float32Array(64)]
+
+  it('reads the rate of every WAV that decodeWav can read', () => {
+    expect(plainWavSampleRate(encodeWav(tone, 48000, 16))).toBe(48000)
+    expect(plainWavSampleRate(encodeWav(tone, 44100, 24))).toBe(44100)
+    expect(plainWavSampleRate(encodeWav(tone, 96000, 32, true))).toBe(96000)
+    // Only the header is needed.
+    expect(plainWavSampleRate(encodeWav(tone, 48000, 16).slice(0, 44))).toBe(48000)
+  })
+
+  it('answers null for what is not a plain WAV', () => {
+    expect(plainWavSampleRate(new ArrayBuffer(0))).toBeNull()
+    expect(plainWavSampleRate(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]).buffer)).toBeNull()
+    expect(plainWavSampleRate(aiffFile({ bytes: 2, littleEndian: false }))).toBeNull()
+    // A compressed WAV (format tag 0x55, MP3 in a WAV container): Chromium's business, not the pure decoder's.
+    const compressed = encodeWav(tone, 44100, 16)
+    new DataView(compressed).setUint16(20, 0x55, true)
+    expect(plainWavSampleRate(compressed)).toBeNull()
+    expect(() => decodeWav(compressed)).toThrow(/unsupported format tag/)
+    // Header cut short before the format is known.
+    expect(plainWavSampleRate(encodeWav(tone, 48000, 16).slice(0, 20))).toBeNull()
   })
 })

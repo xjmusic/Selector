@@ -47,7 +47,11 @@ export const artworkUrl = (recordId: RecordId, version?: string): string =>
 export const MAX_IMPORT_FILES = 5000
 
 /** Something chosen in the application menu that the renderer carries out. */
-export type MenuCommand = 'import-files' | 'import-folder'
+export type MenuCommand =
+  | 'import-files'
+  | 'import-folder'
+  /** Settings… (Ctrl/Cmd+,). */
+  | 'open-settings'
 
 export interface ImportOptions {
   /** Chosen by the renderer so progress events and `cancelImport` can refer to the import before it resolves. */
@@ -92,6 +96,7 @@ export type AppEvent =
   | { type: 'sync-progress'; progress: SyncProgress }
   | { type: 'acquire-status'; status: AcquireStatus }
   | { type: 'import-progress'; progress: ImportProgress }
+  /** An item of the application menu that the renderer carries out. */
   | { type: 'menu-command'; command: MenuCommand }
 
 export interface AppInfo {

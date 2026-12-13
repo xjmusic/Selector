@@ -8,7 +8,7 @@
  */
 import type { PlaylistId, Settings, Transition } from '@shared/types'
 import { createDemoRecords, type DemoSpec } from '../audio/demo'
-import { getPlayContext, sessionActions, sessionClock, useSession } from '../session/store'
+import { getPlayContext, preparedBytes, sessionActions, sessionClock, useSession } from '../session/store'
 import { registerSmokeCheck, smokeAssert, smokeWaitFor } from '../smoke'
 import { useLibrary } from '../state/library'
 import { useNav } from '../state/nav'
@@ -72,9 +72,33 @@ registerSmokeCheck(
       smokeAssert(startButton && !startButton.disabled, 'Start is not available for a playlist of three prepared records')
       smokeAssert(query<HTMLInputElement>('[data-testid="perform-target-bpm"]')?.value === '126', 'the target tempo field does not show the setting')
 
+      // The numbers are in a DJ's words; the selection rules are there, but folded away.
+      const counts = query<HTMLElement>('[data-testid="perform-counts"]')?.textContent ?? ''
+      smokeAssert(/3\s*ready to play/.test(counts) && /0\s*still to prepare/.test(counts), `the pre-flight counts read "${counts}"`)
+      const advanced = query<HTMLDetailsElement>('[data-testid="perform-advanced"]')
+      smokeAssert(advanced && !advanced.open && advanced.textContent?.includes('beats'), 'the selection rules are not behind a closed disclosure')
+      smokeAssert(query<HTMLSelectElement>('[data-testid="output-select"]')?.options.length, 'pre-flight offers no audio output')
+
+      // --- the first records are loaded while pre-flight is on screen -------------------------
+      const primedLine = (): HTMLElement | null => query<HTMLElement>('[data-testid="perform-primed"]')
+      const loadedLine = await smokeWaitFor('the first two records to be loaded ahead of Start', () => (primedLine()?.dataset.settled === 'true' ? primedLine() : null), 20000)
+      smokeAssert(loadedLine.textContent === 'The first 2 records are loaded.', `the loading line reads "${loadedLine.textContent}"`)
+      smokeAssert(!/stretching\s*\d|\d\s*%\s*stretch/i.test(query('[data-testid="perform-screen"]')?.textContent ?? ''), 'pre-flight reports progress as a percentage of stretching')
+      smokeAssert(view().primed?.ready === 2 && view().status !== 'preparing', 'loading ahead changed the session status')
+      smokeAssert(preparedBytes() > 0, 'nothing is held prepared although two records were loaded')
+      // Leaving without starting gives the memory back; coming back loads again.
+      useNav.getState().go('library')
+      await smokeWaitFor('the loaded records to be let go on leaving Perform', () => view().primed === null && preparedBytes() === 0)
+      useNav.getState().go('perform', { playlistId })
+      await smokeWaitFor('the records to be loaded again on returning', () => primedLine()?.dataset.settled === 'true' && view().primed?.ready === 2, 20000)
+
       // --- start, through the controller -----------------------------------------------------
+      const startCalledAt = performance.now()
       const started = await sessionActions.start(playlistId)
       smokeAssert(started.ok, `the session did not start: ${started.ok ? '' : started.reason}`)
+      const startMs = Math.round(performance.now() - startCalledAt)
+      smokeAssert(view().primed === null, 'what was loaded ahead is still held after Start')
+      smokeAssert((await smokeWaitFor('the output picker in the master bar', () => query<HTMLSelectElement>('[data-testid="perform-output"]'))).options.length >= 1, 'the master bar offers no audio output')
       usePerformUi.getState().setSideTab('next')
       usePerformUi.getState().setBeatsVisible(96)
       const canvas = await smokeWaitFor('the timeline canvas', () => query<HTMLCanvasElement>('[data-testid="perform-timeline"]'))
@@ -302,7 +326,7 @@ registerSmokeCheck(
       smokeAssert(document.querySelectorAll('[data-testid^="perform-deck-"][data-slot]').length === document.querySelectorAll('.pf-decks > *').length, 'a deck strip has no slot')
 
       probe.paint()
-      const measurements = { ink: Number(ink.toFixed(4)), candidates: rows.length, canvas: [canvas.width, canvas.height], draggedTo: after.inEnd, clockBeat: Number(sessionClock().toFixed(2)) }
+      const measurements = { ink: Number(ink.toFixed(4)), candidates: rows.length, canvas: [canvas.width, canvas.height], draggedTo: after.inEnd, startAfterLoadingMs: startMs, clockBeat: Number(sessionClock().toFixed(2)) }
       window.__selectorPerformSmoke = measurements
       console.info(`[perform-smoke] ${JSON.stringify(measurements)}`)
 

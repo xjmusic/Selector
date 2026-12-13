@@ -230,6 +230,140 @@ describe('SessionController.start', () => {
   })
 })
 
+describe('loading the first records ahead of Start', () => {
+  it('opens the output and loads the two records the session then starts with', async () => {
+    const r = rig(randomLibrary(7, 8), { seed: 3 })
+    await r.controller.prime(r.lib.playlist.id)
+    await settle()
+    expect(r.engine.calls.init).toBeGreaterThan(0)
+    expect(r.view().status).toBe('idle')
+    expect(r.view().primed).toEqual({ playlistId: r.lib.playlist.id, total: 2, ready: 2, progress: 1, settled: true })
+    const primedRecords = r.engine.preparedRecords.map((p) => p.recordId)
+    const primedPlays = r.engine.preparedRecords.map((p) => p.playId)
+    expect(primedRecords).toHaveLength(2)
+
+    expect(await r.controller.start(r.lib.playlist.id)).toEqual({ ok: true })
+    await settle()
+    const view = r.view()
+    // The random first pick (README 9b) was made when the records were loaded; Start makes the same one.
+    expect(view.session.plays.map((p) => p.recordId)).toEqual(primedRecords)
+    expect(r.engine.calls.started).toBe(1)
+    // What was loaded ahead is let go once the session's own decks hold the audio, and is no longer shown.
+    for (const playId of primedPlays) expect(r.engine.calls.release).toContain(playId)
+    expect(view.primed).toBeNull()
+    expect([...r.engine.decks.keys()].sort()).toEqual([view.currentPlayId, view.upcomingPlayId].sort())
+  })
+
+  it('reports honest progress while it loads, and a record that could not be loaded', async () => {
+    const r = rig(standardLibrary(), { seed: 2 })
+    r.engine.autoPrepare = false
+    await r.controller.prime(r.lib.playlist.id)
+    await settle()
+    expect(r.view().primed).toMatchObject({ total: 2, ready: 0, progress: 0, settled: false })
+    const [first, second] = r.engine.preparedRecords.map((p) => p.playId)
+    r.engine.reportProgress(first, 0.5)
+    expect(r.view().primed).toMatchObject({ ready: 0, progress: 0.25, settled: false })
+    r.engine.finishPrepare(first)
+    await settle()
+    expect(r.view().primed).toMatchObject({ ready: 1, progress: 0.5, settled: false })
+    r.engine.failPrepare(second, 'the file is damaged')
+    await settle()
+    expect(r.view().primed).toMatchObject({ total: 2, ready: 1, settled: true })
+    // Nothing is reported as an error before the human has asked for anything.
+    expect(r.view().status).toBe('idle')
+    expect(r.view().lastError).toBeNull()
+  })
+
+  it('lets everything go when the human leaves without starting', async () => {
+    const r = rig(standardLibrary())
+    await r.controller.prime(r.lib.playlist.id)
+    await settle()
+    const primedPlays = r.engine.preparedRecords.map((p) => p.playId)
+    r.controller.cancelPrime()
+    expect(r.engine.calls.release.sort()).toEqual([...primedPlays].sort())
+    expect(r.engine.calls.dropSpare).toBe(1)
+    expect(r.engine.decks.size).toBe(0)
+    expect(r.view().primed).toBeNull()
+  })
+
+  it('is left alone when asked again for the same playlist and tempo, and replaced when the tempo changes', async () => {
+    const r = rig(standardLibrary())
+    await r.controller.prime(r.lib.playlist.id)
+    await settle()
+    await r.controller.prime(r.lib.playlist.id)
+    await settle()
+    expect(r.engine.calls.prepare).toHaveLength(2)
+    expect(r.engine.calls.release).toHaveLength(0)
+
+    r.settings.current = { ...r.settings.current, targetBpm: 130 }
+    await r.controller.prime(r.lib.playlist.id)
+    await settle()
+    expect(r.engine.calls.prepare).toHaveLength(4)
+    expect(r.engine.calls.release).toHaveLength(2)
+    expect(r.engine.decks.size).toBe(2)
+  })
+
+  it('does nothing while a session is playing, and nothing for a playlist with nothing to play', async () => {
+    const r = rig(standardLibrary())
+    await r.controller.start(r.lib.playlist.id)
+    await settle()
+    const prepared = r.engine.calls.prepare.length
+    await r.controller.prime(r.lib.playlist.id)
+    await settle()
+    expect(r.engine.calls.prepare).toHaveLength(prepared)
+    expect(r.view().primed).toBeNull()
+
+    const empty = rig(libraryOf([]))
+    await empty.controller.prime(empty.lib.playlist.id)
+    await settle()
+    expect(empty.engine.calls.prepare).toHaveLength(0)
+    expect(empty.view().primed).toBeNull()
+  })
+
+  it('starts normally when the library changed between loading and Start', async () => {
+    const lib = standardLibrary()
+    const r = rig(lib, { seed: 5 })
+    await r.controller.prime(lib.playlist.id)
+    await settle()
+    const primedFirst = r.engine.preparedRecords[0].recordId
+    // The record that was going to open the session is deleted while pre-flight is on screen.
+    lib.records = lib.records.filter((record) => record.id !== primedFirst)
+    lib.playlists = lib.playlists.map((playlist) => ({ ...playlist, recordIds: playlist.recordIds.filter((id) => id !== primedFirst) }))
+    expect(await r.controller.start(lib.playlist.id)).toEqual({ ok: true })
+    await settle()
+    const view = r.view()
+    expect(view.status).toBe('playing')
+    expect(view.session.plays.map((p) => p.recordId)).not.toContain(primedFirst)
+    // Nothing of what was loaded ahead is left on a deck.
+    expect([...r.engine.decks.keys()].sort()).toEqual([view.currentPlayId, view.upcomingPlayId].sort())
+  })
+})
+
+describe('memory while playing', () => {
+  it('drops spare prepared audio once, when the next record locks in', async () => {
+    const r = rig(standardLibrary())
+    await r.controller.start(r.lib.playlist.id)
+    await settle()
+    const upcoming = r.play(r.view().upcomingPlayId)
+    const transition = r.transitionInto(upcoming.id)
+    const lockBeat = transition.startMasterBeat - r.settings.current.lockLeadBeats
+    await run(r, lockBeat - 1)
+    expect(r.engine.calls.dropSpare).toBe(0)
+    await run(r, lockBeat + 2)
+    expect(r.engine.calls.dropSpare).toBe(1)
+    await run(r, lockBeat + 8)
+    expect(r.engine.calls.dropSpare).toBe(1)
+  })
+
+  it('writes what the engine did to the output into the session log', async () => {
+    const r = rig(standardLibrary())
+    await r.controller.start(r.lib.playlist.id)
+    await settle()
+    r.engine.notice('Audio output: "DDJ-400" was disconnected. Playing on the system default.')
+    expect(r.view().session.log.some((entry) => entry.kind === 'engine' && entry.message.includes('DDJ-400'))).toBe(true)
+  })
+})
+
 describe('changes to the plan', () => {
   it('replaces the upcoming deck on a reroll and re-applies the automation', async () => {
     const r = rig(standardLibrary())

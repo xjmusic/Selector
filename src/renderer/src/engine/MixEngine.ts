@@ -11,11 +11,14 @@
  *   prepareDeck → scheduleDeck → applyTransition (in) → … → applyTransition (out)
  *   → setPlayEnd → (ends by itself) or releaseDeck
  */
+import { discardBuffers } from '../audio/discard'
+import { entriesToEvict, sparesToDrop } from './preparedCache'
 import { masterBeatOf, recordBeatOf } from '@core/timeline'
 import { BANDS } from '@shared/types'
 import type { Band, Play, PlayId, RecordAnalysis, SelectorRecord, Transition } from '@shared/types'
 import { loadRecordAudio, setDecodeSampleRate, type LoadedAudio } from '../audio/decode'
-import { getDspClient, isDspCancelled, type DspClient } from '../audio/dspClient'
+import { getDeckDspClient, isDspCancelled, type DspClient } from '../audio/dspClient'
+import { contextOptionsFor, factsOf, moveContextTo, sinkIdOf, type OutputFacts } from '../audio/outputDevices'
 import { clockAdvances, createClock, simulatedTime, type ClockFallback, type MixClock, type TimeSource } from './clock'
 import { DeckChannel, loadDeckWorklet } from './deckChannel'
 import { DECK_FADE_SEC, LOOP_ROLL_BEATS, MAX_PITCH_RATE, MIN_PITCH_RATE, type DeckEffect } from './deckCore'
@@ -31,16 +34,27 @@ import {
   userGainFor,
   type MasterBus,
 } from './graph'
-import { prepareDeckBuffer, prepareKey, type PreparedDeck } from './prepare'
+import { cutForStretch, finishPreparedDeck, prepareKey, type CutForStretch, type PreparedDeck } from './prepare'
 
 /** Shortest time between `start()` and master beat 0: room to get the first deck's start message to the audio thread. */
 export const MIN_START_LEAD_SEC = 0.15
 /** Automation changes take effect this far ahead of "now", so the audio thread has not rendered past them yet. */
 const AUTOMATION_LEAD_SEC = 0.012
 const STOP_FADE_SEC = 0.06
-/** Stretched records kept ready but not yet on a deck (the upcoming play and recently rerolled ones). */
-const MAX_PREPARED_ENTRIES = 3
-const MAX_PREPARED_BYTES = 700 * 1024 * 1024
+/**
+ * Stretched records kept ready but not yet on a deck: the upcoming play, and
+ * at most one that was rerolled away from (so rerolling back to it is
+ * instant). A seven-minute record is about 125 MB once stretched, so this
+ * cache is what decides the renderer's memory: v0.1.0 kept three entries or
+ * 700 MB and peaked at 929 MB with rerolls over long files. Entries a slot is
+ * waiting for are never evicted, whatever the limits say.
+ */
+export const MAX_PREPARED_ENTRIES = 2
+export const MAX_PREPARED_BYTES = 280 * 1024 * 1024
+/** How often the running clock is checked for an output that has stopped pulling audio. */
+const WATCHDOG_INTERVAL_MS = 250
+/** A clock that has stood still this long while a session plays has lost its output device. */
+const WATCHDOG_STALL_MS = 600
 /** Level of the repeats during an echo out, whatever the echo knob says. */
 const ECHO_OUT_LEVEL = 0.9
 
@@ -59,6 +73,8 @@ export type MixEngineEvent =
   | { type: 'started'; targetBpm: number }
   | { type: 'stopped' }
   | { type: 'error'; playId?: PlayId; message: string }
+  /** Something the session log should carry that is nobody's fault and needs no action (the output device changed, say). */
+  | { type: 'notice'; message: string }
 
 export type DeckStatus = 'preparing' | 'ready' | 'scheduled' | 'ended' | 'failed'
 
@@ -117,6 +133,8 @@ export interface MixEngineOptions {
   /** Initial master gain, linear. */
   masterGain?: number
   contextOptions?: AudioContextOptions
+  /** The output device to open the context on ('' = system default); read when the context is created. */
+  outputSinkId?: () => string
   /**
    * What to do when the context's clock does not advance (no output device);
    * read at every `start`. Defaults to 'none': only the automated smoke test
@@ -129,6 +147,9 @@ export interface MixEngineOptions {
 const RESUME_TIMEOUT_MS = 1500
 /** How often the simulated clock looks for decks that have run out: the rate at which a worklet reports its state. */
 const SIMULATED_TICK_MS = 33
+
+/** Share of a deck's preparation spent reading and decoding its file (measured: decode ≈ 0.5–1 s, stretch ≈ 0.3–0.7 s for seven minutes). */
+const LOAD_SHARE = 0.5
 
 /** One stretch in flight, possibly awaited by several plays. */
 interface PrepareJob {
@@ -209,6 +230,8 @@ export class MixEngine {
   /** Prepared audio not yet handed to a deck, most recently used last. */
   private readonly prepared = new Map<string, PreparedDeck>()
   private readonly preparing = new Map<string, PrepareJob>()
+  /** Settles when the preparation that is running (if any) is over; see `obtainPrepared`. */
+  private preparingTurn: Promise<void> = Promise.resolve()
   private readonly incomingByPlay = new Map<PlayId, Transition>()
   private readonly outgoingByPlay = new Map<PlayId, Transition>()
   /** Plays whose deck must come on silent because their transition is being withheld (see `holdDeckSilent`). */
@@ -216,14 +239,22 @@ export class MixEngine {
   private readonly listeners = new Set<(event: MixEngineEvent) => void>()
   private stopTimer: ReturnType<typeof setTimeout> | undefined
   private readonly clockFallback: () => ClockFallback
+  /** A screen wants the output open although nothing plays (see `wake`). */
+  private keepAwake = false
   /** Set while the session runs on the stand-in clock because the context's own does not advance. */
   private simulated: TimeSource | null = null
   private simulatedTimer: ReturnType<typeof setInterval> | undefined
+  private readonly outputSinkId: () => string
+  private watchdogTimer: ReturnType<typeof setInterval> | undefined
+  /** Chained so two device switches in quick succession are applied in the order they were asked for. */
+  private sinkChange: Promise<void> = Promise.resolve()
 
   constructor(options: MixEngineOptions = {}) {
     this.clockFallback = options.clockFallback ?? (() => 'none')
     this.loadAudio = options.loadAudio ?? ((record) => loadRecordAudio(record.id, record.audio?.importedAt, record.title))
-    this.dsp = options.dsp ?? getDspClient()
+    // A worker of their own: a deck that waits behind a two-second background analysis is a late deck.
+    this.dsp = options.dsp ?? getDeckDspClient()
+    this.outputSinkId = options.outputSinkId ?? (() => '')
     this.masterGain = clamp(options.masterGain ?? 0.9, 0, 1)
     this.contextOptions = options.contextOptions ?? { latencyHint: 'interactive' }
   }
@@ -241,7 +272,16 @@ export class MixEngine {
         // that got us here usually comes straight from a click, so let the screen show that the click was taken
         // before the block: nothing audible is running yet, and a frozen button is what reads as a hitch.
         await afterNextPaint()
-        const context = new AudioContext(this.contextOptions)
+        const sinkId = this.outputSinkId()
+        let context: AudioContext
+        try {
+          context = new AudioContext(contextOptionsFor(sinkId, this.contextOptions))
+        } catch (error) {
+          // The chosen device went away between being listed and being opened; the default always exists.
+          if (!sinkId) throw error
+          context = new AudioContext(this.contextOptions)
+          this.emit({ type: 'error', message: 'The chosen audio output could not be opened; using the system default.' })
+        }
         this.context = context
         // Decode at the device rate so decks play the stretched audio sample for sample.
         setDecodeSampleRate(context.sampleRate)
@@ -269,6 +309,72 @@ export class MixEngine {
   /** Sample rate of the output, once the context exists. */
   get sampleRate(): number | null {
     return this.context?.sampleRate ?? null
+  }
+
+  /** True once the audio output is open and the deck worklet loaded: a `start` no longer pays for either. */
+  get isWarm(): boolean {
+    return this.master !== null
+  }
+
+  /** What the open output reports (sample rate, latency) and which sink it is on; null before `init`. */
+  getOutputFacts(): (OutputFacts & { sinkId: string }) | null {
+    const context = this.context
+    return context ? { ...factsOf(context), sinkId: sinkIdOf(context) } : null
+  }
+
+  /**
+   * Routes the output to another device ('' = system default), also while a
+   * session plays: the switch takes some tens of milliseconds and is heard as
+   * a short interruption, nothing more. The context keeps its sample rate
+   * whatever the device runs at (Chromium converts at the output), so prepared
+   * decks, the clock and the limiter make-up all stay valid. A device that
+   * cannot be opened leaves the output on the system default and is reported
+   * as an 'error' event. Before `init` there is nothing to move: the context
+   * opens on whatever `outputSinkId` says at that moment.
+   */
+  setOutputDevice(sinkId: string, label = ''): Promise<void> {
+    const change = this.sinkChange.then(async () => {
+      const context = this.context
+      if (!context || sinkIdOf(context) === sinkId) return
+      const ok = await moveContextTo(context, sinkId)
+      if (this.context !== context) return
+      if (!ok) {
+        this.emit({ type: 'error', message: `The audio output ${label ? `"${label}" ` : ''}could not be opened (unplugged, or in exclusive use by another program); using the system default.` })
+        return
+      }
+      // A switch blips the context through 'suspended'; a session that is playing must come out of it running.
+      if (this.clock && !this.simulated && context.state !== 'running') await context.resume().catch(() => undefined)
+      this.emit({ type: 'notice', message: `Audio output: ${label || 'system default'}.` })
+    })
+    this.sinkChange = change.catch(() => undefined)
+    return change
+  }
+
+  /**
+   * Lets the output device go idle when nothing is playing and nothing is
+   * about to (the human left the Perform screen without starting). A later
+   * `start` resumes it; the context, worklet and limiter stay loaded.
+   */
+  idle(): void {
+    this.keepAwake = false
+    const context = this.context
+    if (!context || this.clock || this.stopTimer !== undefined) return
+    if (context.state === 'running') void context.suspend().catch(() => undefined)
+  }
+
+  /**
+   * Opens the output if it is not open yet and keeps it running although
+   * nothing plays: a screen that is about to play (pre-flight) or that shows
+   * what the device reports (Settings → Audio) is up. A context that was let
+   * go idle reports no latency and costs a resume on Start. Undone by `idle`.
+   */
+  async wake(): Promise<void> {
+    this.keepAwake = true
+    await this.init()
+    const context = this.context
+    // Under SELECTOR_SMOKE_NO_AUDIO=1 the output must stay closed, as on a machine without one.
+    if (!context || !this.keepAwake || this.clock || this.clockFallback() === 'force') return
+    if (context.state === 'suspended') await context.resume().catch(() => undefined)
   }
 
   /**
@@ -307,6 +413,7 @@ export class MixEngine {
     master.gain.gain.cancelScheduledValues(now)
     master.gain.gain.setValueAtTime(this.masterGain, now)
     this.clock = createClock(targetBpm, now + Math.max(MIN_START_LEAD_SEC, leadSec))
+    this.watchOutput()
     this.emit({ type: 'started', targetBpm })
     return this.clock.startTime
   }
@@ -321,6 +428,7 @@ export class MixEngine {
     }
     const now = this.now()
     this.endSimulation()
+    this.unwatchOutput()
     master.gain.gain.cancelScheduledValues(now)
     master.gain.gain.setValueAtTime(master.gain.gain.value, now)
     master.gain.gain.linearRampToValueAtTime(0, now + STOP_FADE_SEC)
@@ -332,8 +440,8 @@ export class MixEngine {
     this.stopTimer = setTimeout(
       () => {
         this.stopTimer = undefined
-        // Nothing is playing: let the device go idle until the next start.
-        void context.suspend().catch(() => undefined)
+        // Nothing is playing: let the device go idle until the next start, unless a screen that is about to play is up.
+        if (!this.keepAwake) void context.suspend().catch(() => undefined)
       },
       (STOP_FADE_SEC + 0.03) * 1000,
     )
@@ -345,6 +453,7 @@ export class MixEngine {
     if (this.stopTimer !== undefined) clearTimeout(this.stopTimer)
     this.stopTimer = undefined
     this.endSimulation()
+    this.unwatchOutput()
     this.clock = null
     this.releaseAll()
     this.prepared.clear()
@@ -394,6 +503,58 @@ export class MixEngine {
     for (const [playId, slot] of [...this.slots]) {
       if (slot.channel && slot.status === 'scheduled' && beat >= masterBeatOf(slot.play, slot.play.endRecordBeat)) this.onDeckReport(playId, slot, { type: 'ended', frame: 0 })
     }
+  }
+
+  /**
+   * Watches the clock of a playing session. A device that is unplugged can
+   * leave the context "running" with a clock that no longer moves: the mix
+   * would stand still in silence with nothing on screen to say why. The first
+   * time that is seen the output is moved to the system default and resumed;
+   * if the clock still does not move, the session is told so.
+   */
+  private watchOutput(): void {
+    this.unwatchOutput()
+    const context = this.context
+    if (!context || this.simulated) return
+    let lastTime = context.currentTime
+    let lastMoved = performance.now()
+    let recovering = false
+    let reported = false
+    this.watchdogTimer = setInterval(() => {
+      if (this.context !== context || !this.clock || this.simulated) return
+      const time = context.currentTime
+      const wall = performance.now()
+      if (time !== lastTime) {
+        lastTime = time
+        lastMoved = wall
+        reported = false
+        return
+      }
+      if (wall - lastMoved < WATCHDOG_STALL_MS || recovering) return
+      if (reported) return
+      recovering = true
+      const wasOn = sinkIdOf(context)
+      void (async () => {
+        if (wasOn !== '') await moveContextTo(context, '')
+        await context.resume().catch(() => undefined)
+        await new Promise((resolve) => setTimeout(resolve, WATCHDOG_STALL_MS))
+        recovering = false
+        if (this.context !== context || !this.clock) return
+        if (context.currentTime !== time) {
+          lastTime = context.currentTime
+          lastMoved = performance.now()
+          this.emit({ type: 'error', message: `The audio output stopped responding${wasOn !== '' ? '; the session moved to the system default' : ' and was restarted'}. Check the device and choose it again from the output menu.` })
+        } else {
+          reported = true
+          this.emit({ type: 'error', message: 'The audio output has stopped and could not be restarted: nothing is sounding. Check that an output device is connected, then choose it from the output menu.' })
+        }
+      })()
+    }, WATCHDOG_INTERVAL_MS)
+  }
+
+  private unwatchOutput(): void {
+    if (this.watchdogTimer !== undefined) clearInterval(this.watchdogTimer)
+    this.watchdogTimer = undefined
   }
 
   /** Master beat of the context's current time (what is being scheduled now); negative during the start lead, 0 when stopped. */
@@ -543,29 +704,63 @@ export class MixEngine {
     if (!job) {
       const abort = new AbortController()
       const progress = new Set<(fraction: number) => void>()
-      const promise = (async (): Promise<PreparedDeck> => {
-        await this.init()
+      // Room is made before the new audio is built rather than after: the build itself peaks at about three times
+      // the size of the result (decoded record, cut, stretched), on top of whatever is being kept.
+      this.trimSpares(MAX_PREPARED_ENTRIES - 1)
+      const build = async (): Promise<PreparedDeck> => {
+        // The decoded record (about 160 MB for seven minutes) is only needed as the stretcher's input. It is handed
+        // to the worker itself, never copied here, and goes when that worker is replaced after the job.
         const audio = await this.loadAudio(record)
-        if (abort.signal.aborted) throw new DOMException('Preparation was cancelled.', 'AbortError')
-        for (const listener of progress) listener(0.15)
-        const prepared = await prepareDeckBuffer({
-          record,
-          play,
-          targetBpm,
-          audio,
-          stretch: (channels, sampleRate, ratio) =>
-            this.dsp.stretch(
-              { channels, sampleRate, ratio },
-              {
-                signal: abort.signal,
-                onProgress: (fraction) => {
-                  for (const listener of progress) listener(0.15 + 0.85 * fraction)
-                },
-              },
-            ),
-        })
+        let cut: CutForStretch
+        try {
+          // Audio decoded for this deck alone goes to the stretcher as it is; anything else is copied first.
+          cut = cutForStretch(record, play, targetBpm, audio, { take: audio.owned === true })
+        } catch (error) {
+          if (audio.owned) discardBuffers(audio.channels)
+          throw error
+        }
+        // Channels beyond the two a deck plays are not handed on; freed now rather than at the next collection.
+        if (audio.owned) discardBuffers(audio.channels.slice(2))
+        if (abort.signal.aborted) {
+          discardBuffers(cut.channels)
+          throw new DOMException('Preparation was cancelled.', 'AbortError')
+        }
+        for (const listener of progress) listener(LOAD_SHARE)
+        const channels = await this.dsp.stretch(
+          { channels: cut.channels, sampleRate: cut.sampleRate, ratio: cut.span.ratio, ...(cut.skipFrames > 0 ? { skipFrames: cut.skipFrames } : {}) },
+          {
+            signal: abort.signal,
+            onProgress: (fraction) => {
+              for (const listener of progress) listener(LOAD_SHARE + (1 - LOAD_SHARE) * fraction)
+            },
+          },
+        )
+        const prepared = finishPreparedDeck(record, play, targetBpm, cut, channels)
+        // Finished for nobody (every play that wanted it was rerolled away while the last message was in flight).
+        if (abort.signal.aborted) {
+          discardBuffers(prepared.channels)
+          throw new DOMException('Preparation was cancelled.', 'AbortError')
+        }
         this.remember(prepared)
         return prepared
+      }
+      const promise = (async (): Promise<PreparedDeck> => {
+        await this.init()
+        // One record at a time, from reading its file to the end of its stretch. Each step holds two to three
+        // times the size of the record for a moment; two records side by side (the first two of a session, or a
+        // reroll on top of the record after it) doubled the peak for nothing, since the stretches queue anyway.
+        const before = this.preparingTurn
+        let finished: () => void = () => undefined
+        this.preparingTurn = new Promise<void>((resolve) => {
+          finished = resolve
+        })
+        await before
+        try {
+          if (abort.signal.aborted) throw new DOMException('Preparation was cancelled.', 'AbortError')
+          return await build()
+        } finally {
+          finished()
+        }
       })()
       const started: PrepareJob = { promise, abort, users: 0, progress }
       job = started
@@ -596,19 +791,52 @@ export class MixEngine {
     return shared.promise
   }
 
+  /**
+   * Drops every prepared record no play is waiting for: the ones kept for a
+   * reroll back. Called when they can no longer be played at once (the next
+   * record is locked in) or when nobody is about to start a session.
+   */
+  dropSparePrepared(): void {
+    this.trimSpares(0)
+  }
+
+  /** Keys of the prepared records a play is waiting for; these are never dropped. */
+  private preparedInUse(): Set<string> {
+    const inUse = new Set<string>()
+    for (const slot of this.slots.values()) if (slot.status === 'ready' || slot.status === 'preparing') inUse.add(slot.key)
+    return inUse
+  }
+
+  /**
+   * Drops a prepared record no play is waiting for and frees its audio at
+   * once. (A deck that is playing took the arrays with it when it was
+   * scheduled; what is left of those here is already empty.)
+   */
+  private forget(key: string): void {
+    const entry = this.prepared.get(key)
+    if (!entry) return
+    this.prepared.delete(key)
+    const held = [...this.slots.values()].some((slot) => slot.prepared === entry && slot.status !== 'scheduled')
+    if (!held) discardBuffers(entry.channels)
+  }
+
+  /** Keeps at most `keep` prepared records that no play is waiting for, the most recently used ones. */
+  private trimSpares(keep: number): void {
+    for (const key of sparesToDrop([...this.prepared.keys()], this.preparedInUse(), keep)) this.forget(key)
+  }
+
+  /** Bytes of stretched audio held ready on the main thread (decks that are playing own theirs in the audio thread). */
+  get preparedBytes(): number {
+    let bytes = 0
+    for (const entry of this.prepared.values()) bytes += entry.bytes
+    return bytes
+  }
+
   private remember(prepared: PreparedDeck): void {
     this.prepared.delete(prepared.key)
     this.prepared.set(prepared.key, prepared)
-    const inUse = new Set<string>()
-    for (const slot of this.slots.values()) if (slot.status === 'ready' || slot.status === 'preparing') inUse.add(slot.key)
-    let bytes = 0
-    for (const entry of this.prepared.values()) bytes += entry.bytes
-    for (const [key, entry] of this.prepared) {
-      if (this.prepared.size <= MAX_PREPARED_ENTRIES && bytes <= MAX_PREPARED_BYTES) break
-      if (inUse.has(key)) continue
-      this.prepared.delete(key)
-      bytes -= entry.bytes
-    }
+    const entries = [...this.prepared.values()].map((entry) => ({ key: entry.key, bytes: entry.bytes }))
+    for (const key of entriesToEvict(entries, this.preparedInUse(), { maxEntries: MAX_PREPARED_ENTRIES, maxBytes: MAX_PREPARED_BYTES })) this.forget(key)
   }
 
   // --- scheduling ---------------------------------------------------------------
@@ -712,7 +940,7 @@ export class MixEngine {
 
   private releaseAll(): void {
     for (const playId of [...this.slots.keys()]) this.releaseDeck(playId)
-    this.prepared.clear()
+    for (const key of [...this.prepared.keys()]) this.forget(key)
     this.silentUntilTransition.clear()
   }
 

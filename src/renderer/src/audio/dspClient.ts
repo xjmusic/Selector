@@ -10,7 +10,7 @@
 import type { AnalysisStage, AnalyzeResult } from '@dsp/analyze'
 import type { SynthOptions } from '@dsp/synth'
 import type { BeatGrid, RecordAnalysis, RecordId } from '@shared/types'
-import type { DspJob, DspRequest, DspResponse, DspResults, SynthResult } from './dspProtocol'
+import type { DecodeResult, DspJob, DspRequest, DspResponse, DspResults, SynthResult } from './dspProtocol'
 
 export class DspCancelledError extends Error {
   constructor(message = 'The job was cancelled.') {
@@ -47,11 +47,21 @@ interface Pending {
   onAbort?: () => void
 }
 
-function createDspWorker(): WorkerLike {
-  return new Worker(new URL('./dsp.worker.ts', import.meta.url), { type: 'module', name: 'selector-dsp' }) as unknown as WorkerLike
+function createDspWorker(name = 'selector-dsp'): WorkerLike {
+  return new Worker(new URL('./dsp.worker.ts', import.meta.url), { type: 'module', name }) as unknown as WorkerLike
 }
 
 const buffersOf = (channels: readonly Float32Array[]): Transferable[] => channels.map((channel) => channel.buffer as ArrayBuffer)
+
+export interface DspClientOptions {
+  /**
+   * Jobs after which the worker is replaced by a fresh one. What a job leaves
+   * behind in the worker (the input of a stretch is 160 MB for a seven-minute
+   * record, its working copy half as much again) is only freed when the
+   * worker's garbage collector gets to it, or at once when the worker ends.
+   */
+  recycleAfter?: (job: DspJob) => boolean
+}
 
 export class DspClient {
   private worker: WorkerLike | null = null
@@ -60,7 +70,10 @@ export class DspClient {
   private nextId = 1
   private disposed = false
 
-  constructor(private readonly createWorker: () => WorkerLike = createDspWorker) {}
+  constructor(
+    private readonly createWorker: () => WorkerLike = () => createDspWorker(),
+    private readonly options: DspClientOptions = {},
+  ) {}
 
   /** Jobs waiting or running. */
   get pending(): number {
@@ -86,13 +99,22 @@ export class DspClient {
   /**
    * Pitch-preserving time-stretch; output length is exactly round(length * ratio).
    * With `transfer` (default) the input arrays are handed to the worker and
-   * become unusable here, so pass copies you own.
+   * become unusable here, so pass copies you own. `skipFrames` leading frames
+   * are left out of the stretch, which saves cutting them off (a copy) first.
    */
   stretch(
-    input: { channels: Float32Array[]; sampleRate: number; ratio: number },
+    input: { channels: Float32Array[]; sampleRate: number; ratio: number; skipFrames?: number },
     options: DspJobOptions & { transfer?: boolean } = {},
   ): Promise<Float32Array[]> {
     return this.enqueue({ op: 'stretch', ...input }, options.transfer === false ? [] : buffersOf(input.channels), options)
+  }
+
+  /**
+   * Decodes a whole WAV or AIFF file with the pure decoders, off the main
+   * thread. `bytes` is handed to the worker and becomes unusable here.
+   */
+  decode(input: { bytes: ArrayBuffer; format: 'wav' | 'aiff' }, options: DspJobOptions = {}): Promise<DecodeResult> {
+    return this.enqueue({ op: 'decode', ...input }, [input.bytes], options)
   }
 
   /** Synthesizes a demo track; with `wav` the result also carries its 16-bit WAV encoding. */
@@ -214,6 +236,18 @@ export class DspClient {
       return
     }
     this.running = null
+    if (this.options.recycleAfter?.(pending.job)) {
+      // The result has crossed over; everything else the job allocated goes with the worker. The next one is
+      // started now, so the job after this does not wait for it.
+      this.dropWorker()
+      if (!this.disposed) {
+        try {
+          this.ensureWorker()
+        } catch {
+          // Created again when the next job needs it, which then reports the failure.
+        }
+      }
+    }
     if (message.type === 'error') this.settle(pending, new Error(message.message))
     else this.settle(pending, null, message.result)
     this.pump()
@@ -221,9 +255,23 @@ export class DspClient {
 }
 
 let shared: DspClient | null = null
+let deckClient: DspClient | null = null
 
-/** The app-wide client (one worker for the whole renderer). */
+/** The app-wide client for analysis and the demo synth (one worker, one job at a time). */
 export function getDspClient(): DspClient {
   if (!shared) shared = new DspClient()
   return shared
+}
+
+/**
+ * The client deck preparation uses (decoding fallbacks and time-stretching),
+ * with a worker of its own. Jobs are strictly first in, first out per client,
+ * and an analysis takes about two seconds: on the shared client a deck asked
+ * for while one runs would start that much later. The worker is only created
+ * when the first deck is prepared, and replaced after every job, which is what
+ * gives the memory of a finished stretch back at once.
+ */
+export function getDeckDspClient(): DspClient {
+  if (!deckClient) deckClient = new DspClient(() => createDspWorker('selector-dsp-decks'), { recycleAfter: (job) => job.op === 'stretch' || job.op === 'decode' })
+  return deckClient
 }

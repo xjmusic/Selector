@@ -11,7 +11,7 @@ import { runImport } from './screens/library/importFlow'
 import { LibraryScreen } from './screens/library/LibraryScreen'
 import { SettingsScreen } from './screens/settings/SettingsScreen'
 import { useLibrary } from './state/library'
-import { useNav, type Screen } from './state/nav'
+import { pruneRestoredNav, useNav, type Screen } from './state/nav'
 import xjSymbol from './assets/xj-symbol.png'
 
 /**
@@ -97,6 +97,23 @@ export function App() {
   useEffect(() => {
     void init()
   }, [init])
+
+  // The view restored from the last launch may name a playlist or record that is gone from the library since.
+  const loaded = useLibrary((s) => s.loaded)
+  useEffect(() => {
+    if (!loaded) return
+    const { library } = useLibrary.getState()
+    pruneRestoredNav({ playlistIds: new Set(library.playlists.map((p) => p.id)), recordIds: new Set(library.records.map((r) => r.id)) })
+  }, [loaded])
+
+  // Settings… in the application menu (Ctrl/Cmd+,). Not while a dialog is open: leaving the screen would unmount it.
+  useEffect(
+    () =>
+      window.selector.onEvent((event) => {
+        if (event.type === 'menu-command' && event.command === 'open-settings' && !modalIsOpen()) useNav.getState().go('settings')
+      }),
+    [],
+  )
 
   // Ctrl/Cmd+1…5 switch screens; ignored while typing so text fields keep their own shortcuts.
   useEffect(() => {

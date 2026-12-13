@@ -70,8 +70,32 @@ export interface PrepareInput {
   stretch: (channels: Float32Array[], sampleRate: number, ratio: number) => Promise<Float32Array[]>
 }
 
-export async function prepareDeckBuffer(input: PrepareInput): Promise<PreparedDeck> {
-  const { record, play, targetBpm, audio } = input
+/** The part of a record a play can be heard in, cut out of the decoded audio and ready for the stretcher. */
+export interface CutForStretch {
+  span: StretchSpan
+  /** Arrays the caller owns: the stretcher may take (detach) them. */
+  channels: Float32Array[]
+  /** Leading frames of `channels` that are before the span and must be left out of the stretch. */
+  skipFrames: number
+  sampleRate: number
+}
+
+/**
+ * The span to stretch, out of the decoded audio.
+ *
+ * By default it is copied out, so the result does not refer to `audio` (which
+ * may be shared, or a view the decoder owns). With `take` the decoded arrays
+ * themselves are handed on, with the number of frames to skip: for audio that
+ * was decoded for this deck alone, which saves holding a seven-minute record
+ * twice (160 MB each) for the moment between the copy and the release.
+ */
+export function cutForStretch(
+  record: SelectorRecord,
+  play: Pick<Play, 'startRecordBeat'>,
+  targetBpm: number,
+  audio: { channels: readonly Float32Array[]; sampleRate: number },
+  options: { take?: boolean } = {},
+): CutForStretch {
   const grid = record.prep.grid
   if (!grid) throw new Error(`"${record.title}" has no beat grid, so it cannot be brought to the session tempo.`)
   if (audio.channels.length === 0 || audio.channels[0].length === 0) throw new Error(`"${record.title}" has no audio to play.`)
@@ -79,17 +103,33 @@ export async function prepareDeckBuffer(input: PrepareInput): Promise<PreparedDe
   if (span.startFrame >= audio.channels[0].length) {
     throw new Error(`"${record.title}" starts at beat ${play.startRecordBeat}, which is past the end of its audio.`)
   }
+  if (options.take) return { span, channels: audio.channels.slice(0, 2), skipFrames: span.startFrame, sampleRate: audio.sampleRate }
   // Copies: the decoded audio may be shared (and may be a view the decoder owns), while the stretcher takes what it is given.
-  const cut = audio.channels.slice(0, 2).map((channel) => channel.slice(span.startFrame))
-  const channels = await input.stretch(cut, audio.sampleRate, span.ratio)
+  return { span, channels: audio.channels.slice(0, 2).map((channel) => channel.slice(span.startFrame)), skipFrames: 0, sampleRate: audio.sampleRate }
+}
+
+export function finishPreparedDeck(
+  record: SelectorRecord,
+  play: Pick<Play, 'startRecordBeat'>,
+  targetBpm: number,
+  cut: Pick<CutForStretch, 'span' | 'sampleRate'>,
+  channels: Float32Array[],
+): PreparedDeck {
   return {
     key: prepareKey(record, play.startRecordBeat, targetBpm),
     recordId: record.id,
     channels,
-    sampleRate: audio.sampleRate,
+    sampleRate: cut.sampleRate,
     targetBpm,
-    beatFrames: span.beatFrames,
-    beatZeroFrame: span.beatZeroFrame,
+    beatFrames: cut.span.beatFrames,
+    beatZeroFrame: cut.span.beatZeroFrame,
     bytes: channels.reduce((total, channel) => total + channel.byteLength, 0),
   }
+}
+
+export async function prepareDeckBuffer(input: PrepareInput): Promise<PreparedDeck> {
+  const { record, play, targetBpm } = input
+  const cut = cutForStretch(record, play, targetBpm, input.audio)
+  const channels = await input.stretch(cut.channels, cut.sampleRate, cut.span.ratio)
+  return finishPreparedDeck(record, play, targetBpm, cut, channels)
 }

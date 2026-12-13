@@ -167,13 +167,14 @@ export function timeStretch(
 
   // Mono mix, zero-padded so no similarity read ever needs a bounds check.
   const pad = (Math.ceil((2 * frame + tolerance) / dec) + 2) * dec
-  const mono = new Float32Array((Math.ceil(n / dec) + 1) * dec + 2 * pad)
+  // `let`, not `const`: both working copies are let go before the overlap-add (see there).
+  let mono = new Float32Array((Math.ceil(n / dec) + 1) * dec + 2 * pad)
   const scale = 1 / channels.length
   for (const ch of channels) {
     for (let i = 0; i < n; i++) mono[pad + i] += ch[i] * scale
   }
   // Box-decimated copy: the coarse similarity search runs at ~5.5 kHz.
-  const monoDec = new Float32Array(Math.floor(mono.length / dec))
+  let monoDec = new Float32Array(Math.floor(mono.length / dec))
   for (let j = 0, p = 0; j < monoDec.length; j++) {
     let s = 0
     for (let d = 0; d < dec; d++) s += mono[p++]
@@ -327,6 +328,12 @@ export function timeStretch(
     if ((k & 2047) === 2047) opts.onProgress?.((0.4 * k) / frames)
   }
   opts.onProgress?.(0.4)
+
+  // The read positions are chosen; the mono mix (half the size of a stereo record: 80 MB for seven minutes) is
+  // not read again. The closures above keep it reachable until this function returns, so it is dropped by hand
+  // before the outputs are allocated on top of it.
+  mono = new Float32Array(0)
+  monoDec = mono
 
   // --- overlap-add, identical splice positions for every channel ----------
   const window = hannWindow(frame)

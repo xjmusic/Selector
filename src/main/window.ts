@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { BrowserWindow, app, session, shell } from 'electron'
+import { BrowserWindow, app, screen, session, shell } from 'electron'
+import { fitWindowState, readWindowState, writeWindowState, type WindowState } from './windowState'
 
 const DEV_SERVER_URL = process.env.ELECTRON_RENDERER_URL
 const RENDERER_FILE = join(__dirname, '../renderer/index.html')
@@ -24,6 +25,14 @@ function isAppUrl(url: string): boolean {
  * Process-wide hardening, applied to every webContents ever created (including
  * provider windows): no <webview>, and nothing the page asks the OS for is
  * granted except audio output device selection and MIDI controllers.
+ *
+ * Choosing the audio output (Settings → Audio) depends on what is NOT here:
+ * there is no permission *check* handler, and without one Electron answers
+ * every check with "granted", which is what lets `enumerateDevices()` return
+ * the devices' names without a microphone prompt (verified in Electron 45).
+ * Should a check handler ever be added, it must keep answering true for
+ * 'media' checks of audio from the app's own page, or the output picker will
+ * list nameless devices.
  */
 export function hardenSessions(): void {
   app.on('web-contents-created', (_event, contents) => {
@@ -35,12 +44,27 @@ export function hardenSessions(): void {
   })
 }
 
-export function createMainWindow(options: { show: boolean }): BrowserWindow {
+const WINDOW_LIMITS = { minWidth: 1100, minHeight: 700, defaultWidth: 1440, defaultHeight: 900 }
+/** Moving or resizing fires continuously; the state is written once the window has been still for this long. */
+const STATE_WRITE_DELAY_MS = 400
+
+/**
+ * @param options.stateFile where the window's size and position are remembered between launches; omitted
+ *   (the automated smoke test) the window always opens at its default size and nothing is written.
+ */
+export function createMainWindow(options: { show: boolean; stateFile?: string }): BrowserWindow {
+  const stored = options.stateFile ? readWindowState(options.stateFile) : null
+  const bounds = fitWindowState(
+    stored,
+    screen.getAllDisplays().map((display) => display.workArea),
+    WINDOW_LIMITS,
+  )
   const win = new BrowserWindow({
-    width: 1440,
-    height: 900,
-    minWidth: 1100,
-    minHeight: 700,
+    ...(bounds.x !== undefined && bounds.y !== undefined ? { x: bounds.x, y: bounds.y } : {}),
+    width: bounds.width,
+    height: bounds.height,
+    minWidth: WINDOW_LIMITS.minWidth,
+    minHeight: WINDOW_LIMITS.minHeight,
     show: false,
     // --surface-0 of the renderer's tokens.css, so the window does not flash another colour before the page paints.
     backgroundColor: '#202020',
@@ -60,8 +84,34 @@ export function createMainWindow(options: { show: boolean }): BrowserWindow {
   })
 
   win.once('ready-to-show', () => {
-    if (options.show) win.show()
+    if (!options.show) return
+    // Maximised before it is shown, so it does not flash at its restored size first.
+    if (bounds.maximized) win.maximize()
+    win.show()
   })
+
+  const stateFile = options.stateFile
+  if (stateFile) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const save = (): void => {
+      if (timer !== undefined) clearTimeout(timer)
+      timer = undefined
+      if (win.isDestroyed() || win.isMinimized() || win.isFullScreen()) return
+      // The size to come back to when un-maximised, not the maximised one.
+      const normal = win.getNormalBounds()
+      const state: WindowState = { x: normal.x, y: normal.y, width: normal.width, height: normal.height, maximized: win.isMaximized() }
+      writeWindowState(stateFile, state)
+    }
+    const saveSoon = (): void => {
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(save, STATE_WRITE_DELAY_MS)
+    }
+    win.on('resize', saveSoon)
+    win.on('move', saveSoon)
+    win.on('maximize', saveSoon)
+    win.on('unmaximize', saveSoon)
+    win.on('close', save)
+  }
 
   // The window only ever shows the app. Links open in the user's browser, and only http(s).
   win.webContents.setWindowOpenHandler(({ url }) => {

@@ -5,8 +5,9 @@
  * which is what Beatport sells for lossless purchases, so anything it rejects
  * is offered to the pure decoders in src/dsp.
  */
-import { decodeAiff, decodeWav, sniffAudioFormat } from '@dsp/decode'
+import { decodeAiff, decodeWav, plainWavSampleRate, sniffAudioFormat } from '@dsp/decode'
 import { audioUrl } from '@shared/ipc'
+import { getDeckDspClient } from './dspClient'
 import type { RecordId } from '@shared/types'
 
 export interface LoadedAudio {
@@ -17,6 +18,11 @@ export interface LoadedAudio {
   channels: Float32Array[]
   sampleRate: number
   durationSec: number
+  /**
+   * True when nothing else refers to `channels`: whoever is done with them may
+   * free them at once (see discard.ts), which detaches them.
+   */
+  owned?: boolean
 }
 
 let decodeSampleRate = 48000
@@ -44,34 +50,71 @@ function contextForDecoding(): OfflineAudioContext {
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
-/** Decodes a whole audio file held in memory. `bytes` is left intact. */
-export async function decodeAudioBytes(bytes: ArrayBuffer, what = 'audio'): Promise<LoadedAudio> {
+/** Decodes WAV or AIFF bytes to PCM at the file's own rate. May take ownership of (detach) `bytes`. */
+export type PcmDecoder = (bytes: ArrayBuffer, format: 'wav' | 'aiff') => Promise<{ channels: Float32Array[]; sampleRate: number }>
+
+/**
+ * The pure decoders, run in the deck worker. On the main thread they held it
+ * for 60–126 ms per 76 MB file (measured), which during a session is a visible
+ * hitch of the timeline every time an AIFF deck is prepared. Where there are
+ * no workers (the unit tests) they run inline.
+ */
+const decodePcmOffThread: PcmDecoder = async (bytes, format) => {
+  if (typeof Worker === 'undefined') {
+    const decoded = format === 'wav' ? decodeWav(bytes) : decodeAiff(bytes)
+    return { channels: decoded.channels.slice(0, 2), sampleRate: decoded.sampleRate }
+  }
+  return getDeckDspClient().decode({ bytes, format })
+}
+
+async function decodeWithPlatform(bytes: ArrayBuffer): Promise<LoadedAudio> {
+  // decodeAudioData detaches the buffer it is given.
+  const buffer = await contextForDecoding().decodeAudioData(bytes)
+  const channels: Float32Array[] = []
+  for (let c = 0; c < Math.min(2, buffer.numberOfChannels); c++) channels.push(buffer.getChannelData(c))
+  if (channels.length === 0 || buffer.length === 0) throw new Error('the decoder returned no audio')
+  return { channels, sampleRate: buffer.sampleRate, durationSec: buffer.length / buffer.sampleRate }
+}
+
+/**
+ * Decodes a whole audio file held in memory. `bytes` is consumed: whichever
+ * decoder takes the file takes the buffer with it, so that a seven-minute WAV
+ * is not held twice (once as the file, once as a copy kept for a fallback that
+ * almost never runs).
+ *
+ * - AIFF and plain WAV go straight to the pure decoders: Chromium cannot read
+ *   AIFF at all (finding that out cost a copy of the whole file each time),
+ *   and for WAV it only adds a rate conversion and several working copies.
+ *   Decks play audio at the file's own rate (the worklet steps through it at
+ *   bufferRate / outputRate), as they always have for AIFF.
+ * - Everything else is Chromium's alone, which decodes at the device rate.
+ */
+export async function decodeAudioBytes(bytes: ArrayBuffer, what = 'audio', decodePcm: PcmDecoder = decodePcmOffThread): Promise<LoadedAudio> {
   if (bytes.byteLength === 0) throw new Error(`The file holding the ${what} is empty.`)
   const format = sniffAudioFormat(bytes)
-  let platformError: string
-  try {
-    // decodeAudioData detaches the buffer it is given, and the fallback below still needs the bytes.
-    const buffer = await contextForDecoding().decodeAudioData(bytes.slice(0))
-    const channels: Float32Array[] = []
-    for (let c = 0; c < Math.min(2, buffer.numberOfChannels); c++) channels.push(buffer.getChannelData(c))
-    if (channels.length === 0 || buffer.length === 0) throw new Error('the decoder returned no audio')
-    return { channels, sampleRate: buffer.sampleRate, durationSec: buffer.length / buffer.sampleRate }
-  } catch (error) {
-    platformError = messageOf(error)
-  }
-  if (format === 'wav' || format === 'aiff') {
+  const pure = async (kind: 'wav' | 'aiff', source: ArrayBuffer): Promise<LoadedAudio> => {
     try {
-      const decoded = format === 'wav' ? decodeWav(bytes) : decodeAiff(bytes)
+      const decoded = await decodePcm(source, kind)
       const channels = decoded.channels.slice(0, 2)
       if (channels.length === 0 || channels[0].length === 0) throw new Error('the file contains no audio frames')
       return { channels, sampleRate: decoded.sampleRate, durationSec: channels[0].length / decoded.sampleRate }
     } catch (error) {
-      throw new Error(`Could not decode the ${what} (${format.toUpperCase()}): ${messageOf(error)}`)
+      throw new Error(`Could not decode the ${what} (${kind.toUpperCase()}): ${messageOf(error)}`)
     }
   }
-  throw new Error(
-    `Could not decode the ${what}${format ? ` (${format})` : ' (unrecognised format)'}: ${platformError || 'the decoder rejected the file'}.`,
-  )
+  if (format === 'aiff') return pure('aiff', bytes)
+  // A WAV the pure decoder can read (plain PCM or float, which is nearly all of them) is read by it, in the
+  // worker, at the file's own rate, exactly like AIFF: the file is handed over instead of copied, and Chromium's
+  // working copies (some 400 MB at the peak for seven minutes, measured) never exist. The rest (compressed audio
+  // in a WAV container) is Chromium's alone, like every other format, so no copy is kept for a second attempt.
+  if (format === 'wav' && plainWavSampleRate(bytes) !== null) return pure('wav', bytes)
+  try {
+    return await decodeWithPlatform(bytes)
+  } catch (error) {
+    throw new Error(
+      `Could not decode the ${what}${format ? ` (${format})` : ' (unrecognised format)'}: ${messageOf(error) || 'the decoder rejected the file'}.`,
+    )
+  }
 }
 
 /**
@@ -103,5 +146,6 @@ export async function loadRecordAudio(recordId: RecordId, cacheBust?: string, ti
     )
   }
   const bytes = await response.arrayBuffer()
-  return decodeAudioBytes(bytes, `audio of ${name}`)
+  // Decoded here and now for this caller alone.
+  return { ...(await decodeAudioBytes(bytes, `audio of ${name}`)), owned: true }
 }

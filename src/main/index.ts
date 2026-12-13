@@ -5,6 +5,7 @@ import type { ProviderWindows } from './providers'
 import { broadcast, handle, registerHandlers, trustWindow } from './ipc'
 import { installMediaProtocol, registerMediaScheme } from './media'
 import { PRODUCT_NAME, installAppMenu } from './menu'
+import type { MenuCommand } from '@shared/ipc'
 import { SmokeRun } from './smoke'
 import { LibraryStore } from './store/LibraryStore'
 import { SecretStore } from './store/SecretStore'
@@ -43,7 +44,11 @@ let started = false
 let providerWindows: ProviderWindows | null = null
 
 function openMainWindow(): BrowserWindow {
-  const win = createMainWindow({ show: !isSmoke && !isHidden })
+  // The smoke run always gets the default window and leaves no state behind.
+  const win = createMainWindow({
+    show: !isSmoke && !isHidden,
+    ...(isSmoke ? {} : { stateFile: join(app.getPath('userData'), 'window-state.json') }),
+  })
   mainWindow = win
   trustWindow(win)
   smoke?.watch(win)
@@ -164,8 +169,9 @@ async function start(): Promise<void> {
     })
   })
 
-  // The menu only asks: the renderer owns the import (target playlist, progress, summary), as for its own buttons.
-  const menuCommand = (command: 'import-files' | 'import-folder'): void => {
+  // The menu only asks: the renderer carries it out (the import's target playlist, progress and summary; the
+  // Settings screen), as for its own buttons.
+  const menuCommand = (command: MenuCommand): void => {
     showMainWindow()
     broadcast({ type: 'menu-command', command })
   }
@@ -173,6 +179,7 @@ async function start(): Promise<void> {
     revealLibrary: () => void shell.openPath(library.libraryDir),
     importFiles: () => menuCommand('import-files'),
     importFolder: () => menuCommand('import-folder'),
+    openSettings: () => menuCommand('open-settings'),
   })
   started = true
   openMainWindow()

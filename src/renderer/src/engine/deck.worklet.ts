@@ -24,6 +24,8 @@ class DeckProcessor extends AudioWorkletProcessor implements WorkletProcessorBas
   private loaded = false
   private endedSent = false
   private scratch = new Float32Array(128)
+  /** The audio as it was handed over, kept to be handed back on `dispose`. */
+  private channels: Float32Array[] = []
 
   constructor() {
     super()
@@ -38,6 +40,7 @@ class DeckProcessor extends AudioWorkletProcessor implements WorkletProcessorBas
     switch (command.type) {
       case 'load':
         this.core.load(command.channels, command.sampleRate, command.beatFrames)
+        this.channels = command.channels
         this.loaded = true
         this.endedSent = false
         this.send({ type: 'loaded', frames: command.channels[0]?.length ?? 0 })
@@ -77,9 +80,16 @@ class DeckProcessor extends AudioWorkletProcessor implements WorkletProcessorBas
         break
       case 'dispose':
         this.alive = false
-        // Drop the reference to the audio so the memory goes as soon as the node does.
         this.core.load([new Float32Array(0)], sampleRate, 0)
         this.port.onmessage = null
+        // The audio goes back to the page, which can free it at once. Left here it would wait for this scope's
+        // garbage collector, which has little reason to run: a rerolled seven-minute deck is 160 MB.
+        {
+          const channels = this.channels
+          this.channels = []
+          const buffers = [...new Set(channels.map((channel) => channel.buffer as ArrayBuffer))].filter((buffer) => buffer.byteLength > 0)
+          if (buffers.length > 0) this.port.postMessage({ type: 'returned', channels } satisfies DeckReport, buffers)
+        }
         break
     }
   }

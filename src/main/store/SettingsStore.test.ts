@@ -112,4 +112,21 @@ describe('SettingsStore', () => {
     expect(store.get()).toMatchObject({ targetBpm: 129, lockLeadBeats: 36 })
     expect((await open()).get()).toEqual(store.get())
   })
+
+  it('keeps the chosen audio output across a restart, clears it with null or an empty id, and refuses a malformed one', async () => {
+    const store = await open()
+    const chosen = { deviceId: 'abc123', label: 'Speakers (USB Audio Interface)' }
+    expect((await store.set({ audioOutput: chosen })).audioOutput).toEqual(chosen)
+    expect((await open()).get().audioOutput).toEqual(chosen)
+    // Another setting does not disturb it.
+    expect((await store.set({ targetBpm: 128 })).audioOutput).toEqual(chosen)
+    await expect(store.set({ audioOutput: { deviceId: 5 } as never })).rejects.toThrow(/audioOutput/)
+    await expect(store.set({ audioOutput: { deviceId: 'x'.repeat(300), label: 'too long' } })).rejects.toThrow(/audioOutput/)
+    expect(store.get().audioOutput).toEqual(chosen)
+    expect((await store.set({ audioOutput: null as never })).audioOutput).toBeUndefined()
+    await store.set({ audioOutput: chosen })
+    // "System default" is the absence of a choice, not a device called ''.
+    expect((await store.set({ audioOutput: { deviceId: '', label: '' } })).audioOutput).toBeUndefined()
+    expect((await open()).get().audioOutput).toBeUndefined()
+  })
 })

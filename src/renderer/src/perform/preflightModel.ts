@@ -51,6 +51,28 @@ export function summarisePlaylist(
   return summary
 }
 
+/**
+ * What a deck is doing while the first records load, in words rather than in
+ * the engine's own ("stretching 0%" told a DJ nothing they could act on). The
+ * first half of the progress is reading and decoding the file, the second is
+ * fitting it to the session tempo.
+ */
+export function deckLoadingWords(status: string, progress: number, targetBpm: number): string {
+  if (status === 'failed') return 'could not be loaded'
+  if (status !== 'preparing') return 'ready'
+  if (progress < 0.5) return 'reading the file…'
+  return `matching ${Number.isFinite(targetBpm) && targetBpm > 0 ? `${targetBpm} BPM` : 'the tempo'}… ${Math.round(((progress - 0.5) / 0.5) * 100)}%`
+}
+
+/** The line next to Start while the first records of the session are loaded ahead of the click. */
+export function primeWords(primed: { total: number; ready: number; progress: number; settled: boolean }): string {
+  const records = `${primed.total} record${primed.total === 1 ? '' : 's'}`
+  if (!primed.settled) return `Loading ${primed.total === 1 ? 'the first record' : `the first ${records}`}… ${Math.round(primed.progress * 100)}%`
+  if (primed.ready === primed.total) return primed.total === 1 ? 'The first record is loaded.' : `The first ${records} are loaded.`
+  // Whatever could not be loaded is reported, with its reason, by the start itself.
+  return primed.ready > 0 ? `${primed.ready} of ${records} loaded.` : ''
+}
+
 /** Records that could enter a mix as far as can be told without loading analyses. */
 export const likelyPlayable = (summary: PlaylistSummary): number => summary.playable + summary.unchecked
 

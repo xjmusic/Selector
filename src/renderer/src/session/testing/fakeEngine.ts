@@ -63,7 +63,11 @@ export class FakeEngine implements SessionEngine {
     playEnds: [] as Play[],
     started: 0,
     stopped: 0,
+    init: 0,
+    dropSpare: 0,
   }
+  /** The record each prepared play id was for, in the order the preparations were asked for. */
+  readonly preparedRecords: Array<{ playId: PlayId; recordId: RecordId }> = []
   /** Decks that were scheduled, by play id, with whether they joined late. */
   readonly scheduled = new Map<PlayId, { late: boolean; atBeat: number }>()
   /** Play ids whose deck reached its end and released itself. */
@@ -87,6 +91,19 @@ export class FakeEngine implements SessionEngine {
     return () => {
       this.listeners.delete(listener)
     }
+  }
+
+  async init(): Promise<void> {
+    this.calls.init += 1
+  }
+
+  dropSparePrepared(): void {
+    this.calls.dropSpare += 1
+  }
+
+  /** Something the engine did by itself and wants in the session log (an output that changed under it). */
+  notice(message: string): void {
+    this.emit({ type: 'notice', message })
   }
 
   async start(targetBpm: number): Promise<number> {
@@ -136,6 +153,7 @@ export class FakeEngine implements SessionEngine {
     }
     if (existing) this.releaseDeck(play.id)
     this.calls.prepare.push(play.id)
+    this.preparedRecords.push({ playId: play.id, recordId: record.id })
     let resolve: () => void = () => undefined
     let reject: (error: Error) => void = () => undefined
     const settled = new Promise<void>((res, rej) => {

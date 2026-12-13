@@ -3,7 +3,7 @@ import { detectTransients, timeStretch } from '@dsp/stretch'
 import { synthesizeDemoTrack } from '@dsp/synth'
 import { toMono } from '@dsp/util'
 import type { SelectorRecord } from '@shared/types'
-import { LEAD_IN_BEATS, bufferFrameOfBeat, prepareDeckBuffer, prepareKey, stretchSpan } from './prepare'
+import { LEAD_IN_BEATS, bufferFrameOfBeat, cutForStretch, finishPreparedDeck, prepareDeckBuffer, prepareKey, stretchSpan } from './prepare'
 
 const record = (grid: { bpm: number; firstBeatSec: number }): SelectorRecord => ({
   id: 'r1',
@@ -92,5 +92,40 @@ describe('prepareDeckBuffer', () => {
     expect(prepareKey(base, 32, 126)).not.toBe(key)
     expect(prepareKey(base, 16, 127)).not.toBe(key)
     expect(prepareKey({ ...base, analysisKey: 'v1:y' }, 16, 126)).not.toBe(key)
+  })
+})
+
+describe('cutForStretch', () => {
+  const grid = { bpm: 120, firstBeatSec: 0 }
+  const ramp = (frames: number): Float32Array => Float32Array.from({ length: frames }, (_, i) => i)
+  const play = { startRecordBeat: 8 }
+
+  it('copies the span out by default, leaving the decoded audio alone', () => {
+    const audio = { channels: [ramp(48000 * 6), ramp(48000 * 6)], sampleRate: 48000 }
+    const cut = cutForStretch(record(grid), play, 120, audio)
+    expect(cut.skipFrames).toBe(0)
+    expect(cut.channels[0]).not.toBe(audio.channels[0])
+    expect(cut.channels[0].buffer).not.toBe(audio.channels[0].buffer)
+    expect(cut.channels[0].length).toBe(audio.channels[0].length - cut.span.startFrame)
+    expect(cut.channels[0][0]).toBe(cut.span.startFrame)
+    expect(audio.channels[0].length).toBe(48000 * 6)
+  })
+
+  it('hands on audio it may take as it is, with the frames to skip, and both ways stretch the same audio', () => {
+    const audio = { channels: [ramp(48000 * 6), ramp(48000 * 6), ramp(48000 * 6)], sampleRate: 48000 }
+    const copied = cutForStretch(record(grid), play, 126, audio)
+    const taken = cutForStretch(record(grid), play, 126, audio, { take: true })
+    expect(taken.channels).toHaveLength(2)
+    expect(taken.channels[0]).toBe(audio.channels[0])
+    expect(taken.skipFrames).toBe(taken.span.startFrame)
+    expect(taken.skipFrames).toBeGreaterThan(0)
+    expect(taken.span).toEqual(copied.span)
+    // What the worker does with `skipFrames`: a view from there on is the copy, sample for sample.
+    expect(taken.channels[0].subarray(taken.skipFrames)).toEqual(copied.channels[0])
+    const viaCopy = finishPreparedDeck(record(grid), play, 126, copied, timeStretch(copied.channels, 48000, copied.span.ratio))
+    const viaView = finishPreparedDeck(record(grid), play, 126, taken, timeStretch(taken.channels.map((c) => c.subarray(taken.skipFrames)), 48000, taken.span.ratio))
+    expect(viaView.channels[0]).toEqual(viaCopy.channels[0])
+    expect(viaView.beatZeroFrame).toBe(viaCopy.beatZeroFrame)
+    expect(viaView.bytes).toBe(viaCopy.bytes)
   })
 })

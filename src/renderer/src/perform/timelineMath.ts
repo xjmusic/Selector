@@ -181,3 +181,26 @@ export function assignLanes(playIds: readonly PlayId[], previous: ReadonlyMap<Pl
   }
   return lanes
 }
+
+/** A session that has played for less than this is stopped without asking. */
+export const STOP_CONFIRM_AFTER_SEC = 10
+
+/**
+ * Whether Stop should ask first: only once a session has really been playing,
+ * when stopping by accident would cost a set and its log.
+ */
+export function stopNeedsConfirmation(masterBeat: number, bpm: number): boolean {
+  if (!(bpm > 0) || !Number.isFinite(masterBeat)) return false
+  return (masterBeat * 60) / bpm > STOP_CONFIRM_AFTER_SEC
+}
+
+/**
+ * The record beat the deck's close-up strip shows. A deck whose play has not
+ * begun is cued: the needle waits on the first beat that will be heard,
+ * instead of running through the part of the record before it, which never
+ * sounds (it showed as a flat band of whatever that part happened to hold).
+ * While an effect is held the read head is wherever the hand put it.
+ */
+export function stripBeat(startRecordBeat: number, positionRecordBeat: number, effectHeld: boolean): number {
+  return effectHeld ? positionRecordBeat : Math.max(startRecordBeat, positionRecordBeat)
+}

@@ -18,6 +18,9 @@ import {
   zoomStep,
   type LaneIndex,
   type TimelineView,
+  STOP_CONFIRM_AFTER_SEC,
+  stopNeedsConfirmation,
+  stripBeat,
 } from './timelineMath'
 
 const view: TimelineView = { width: 1000, beatsVisible: 100, nowBeat: 64 }
@@ -142,5 +145,43 @@ describe('lanes', () => {
     ])
     const lanes = assignLanes(['play-1', 'play-2', 'play-3'], stale)
     expect([...lanes.values()]).toEqual([0, 1, 0])
+  })
+})
+
+describe('stopNeedsConfirmation', () => {
+  it('stops a session that has barely begun without asking', () => {
+    expect(stopNeedsConfirmation(0, 126)).toBe(false)
+    expect(stopNeedsConfirmation(8, 126)).toBe(false)
+    // Exactly at the threshold nothing has been lost yet either.
+    expect(stopNeedsConfirmation((STOP_CONFIRM_AFTER_SEC * 126) / 60, 126)).toBe(false)
+  })
+
+  it('asks once the session has really been playing', () => {
+    expect(stopNeedsConfirmation((STOP_CONFIRM_AFTER_SEC * 126) / 60 + 1, 126)).toBe(true)
+    expect(stopNeedsConfirmation(400, 126)).toBe(true)
+    // The same number of beats is less time at a faster tempo.
+    expect(stopNeedsConfirmation(22, 126)).toBe(true)
+    expect(stopNeedsConfirmation(22, 200)).toBe(false)
+  })
+
+  it('does not ask on a clock it cannot read', () => {
+    expect(stopNeedsConfirmation(Number.NaN, 126)).toBe(false)
+    expect(stopNeedsConfirmation(100, 0)).toBe(false)
+  })
+})
+
+describe('stripBeat', () => {
+  it('holds a cued deck on the first beat that will be heard', () => {
+    expect(stripBeat(64, -150, false)).toBe(64)
+    expect(stripBeat(64, 63.9, false)).toBe(64)
+  })
+
+  it('follows the record once it plays', () => {
+    expect(stripBeat(64, 64.5, false)).toBe(64.5)
+    expect(stripBeat(64, 300, false)).toBe(300)
+  })
+
+  it('follows the hand while the record is held, even back past its start', () => {
+    expect(stripBeat(64, 62, true)).toBe(62)
   })
 })

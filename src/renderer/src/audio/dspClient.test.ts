@@ -131,6 +131,38 @@ describe('DspClient', () => {
     expect(worker().transfers[0]).toHaveLength(0)
   })
 
+  it('gives the file to the worker for decoding instead of copying it', async () => {
+    const { client, worker } = setup()
+    const bytes = new ArrayBuffer(64)
+    const job = client.decode({ bytes, format: 'aiff' })
+    expect(worker().received[0].job).toMatchObject({ op: 'decode', format: 'aiff' })
+    expect(worker().transfers[0]).toEqual([bytes])
+    const channels = [new Float32Array(4), new Float32Array(4)]
+    worker().reply({ id: worker().received[0].id, type: 'result', result: { channels, sampleRate: 44100 } })
+    await expect(job).resolves.toEqual({ channels, sampleRate: 44100 })
+  })
+
+  it('replaces the worker after the jobs it is told to, with the next one already started', async () => {
+    FakeWorker.created = []
+    const client = new DspClient(() => new FakeWorker(), { recycleAfter: (job) => job.op === 'stretch' })
+    const first = client.stretch({ channels: clip(), sampleRate: 48000, ratio: 1.02 })
+    const second = client.synth({ bpm: 126, bars: 8, keyTonic: 0, mode: 'minor', seed: 1 })
+    const stretchWorker = FakeWorker.created[0]
+    const out = clip()
+    stretchWorker.reply({ id: stretchWorker.received[0].id, type: 'result', result: out })
+    await expect(first).resolves.toBe(out)
+    // The stretch's worker is gone with everything it held; the queued job runs on a new one.
+    expect(stretchWorker.terminated).toBe(true)
+    expect(FakeWorker.created).toHaveLength(2)
+    const next = FakeWorker.created[1]
+    expect(next.received.map((r) => r.job.op)).toEqual(['synth'])
+    next.reply({ id: next.received[0].id, type: 'error', message: 'stop here' })
+    await expect(second).rejects.toThrow('stop here')
+    // A job that is not marked leaves its worker alone.
+    expect(next.terminated).toBe(false)
+    expect(FakeWorker.created).toHaveLength(2)
+  })
+
   it('reset rejects everything outstanding', async () => {
     const { client, worker } = setup()
     const first = client.stretch({ channels: clip(), sampleRate: 48000, ratio: 1.1 })

@@ -21,7 +21,7 @@ export type DeckCommand =
   | { type: 'loop'; beats: number | null }
   /** Answered with `synced` once every earlier command has been handled. */
   | { type: 'sync'; id: number }
-  /** Frees the buffer and lets the processor be collected. */
+  /** Gives the audio back (`returned`) and lets the processor be collected. */
   | { type: 'dispose' }
 
 export type DeckReport =
@@ -29,3 +29,5 @@ export type DeckReport =
   | { type: 'state'; state: DeckCoreState }
   | { type: 'ended'; frame: number }
   | { type: 'synced'; id: number }
+  /** Answer to `dispose`: the audio comes back (transferred) so the page can free it at once. */
+  | { type: 'returned'; channels: Float32Array[] }
