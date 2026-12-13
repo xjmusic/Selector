@@ -5,6 +5,7 @@ import type { ProviderWindows } from './providers'
 import { broadcast, handle, registerHandlers, trustWindow } from './ipc'
 import { installMediaProtocol, registerMediaScheme } from './media'
 import { PRODUCT_NAME, installAppMenu } from './menu'
+import type { MenuCommand } from '@shared/ipc'
 import { SmokeRun } from './smoke'
 import { LibraryStore } from './store/LibraryStore'
 import { SecretStore } from './store/SecretStore'
@@ -15,6 +16,10 @@ const isSmoke = process.env.SELECTOR_SMOKE === '1'
 // Only meaningful together with SELECTOR_SMOKE: the smoke run then never opens an audio output (see AppInfo.smokeNoAudio).
 const isSmokeNoAudio = isSmoke && process.env.SELECTOR_SMOKE_NO_AUDIO === '1'
 const userDataOverride = process.env.SELECTOR_USER_DATA
+// The app runs as usual (background analysis and all) but never shows its window: for scripts that drive the real
+// thing over the DevTools protocol (scripts/verify-formats.mjs). Honoured only together with SELECTOR_USER_DATA,
+// so it can never hide the window of someone's own library.
+const isHidden = process.env.SELECTOR_HIDDEN === '1' && !!userDataOverride
 
 // The product name decides the userData folder (%APPDATA%/XJ Selector, ~/Library/Application
 // Support/XJ Selector, ~/.config/XJ Selector). Electron already takes it from productName in
@@ -40,7 +45,10 @@ let providerWindows: ProviderWindows | null = null
 
 function openMainWindow(): BrowserWindow {
   // The smoke run always gets the default window and leaves no state behind.
-  const win = createMainWindow({ show: !isSmoke, ...(isSmoke ? {} : { stateFile: join(app.getPath('userData'), 'window-state.json') }) })
+  const win = createMainWindow({
+    show: !isSmoke && !isHidden,
+    ...(isSmoke ? {} : { stateFile: join(app.getPath('userData'), 'window-state.json') }),
+  })
   mainWindow = win
   trustWindow(win)
   smoke?.watch(win)
@@ -161,12 +169,17 @@ async function start(): Promise<void> {
     })
   })
 
+  // The menu only asks: the renderer carries it out (the import's target playlist, progress and summary; the
+  // Settings screen), as for its own buttons.
+  const menuCommand = (command: MenuCommand): void => {
+    showMainWindow()
+    broadcast({ type: 'menu-command', command })
+  }
   installAppMenu({
     revealLibrary: () => void shell.openPath(library.libraryDir),
-    openSettings: () => {
-      showMainWindow()
-      broadcast({ type: 'menu-command', command: 'open-settings' })
-    },
+    importFiles: () => menuCommand('import-files'),
+    importFolder: () => menuCommand('import-folder'),
+    openSettings: () => menuCommand('open-settings'),
   })
   started = true
   openMainWindow()

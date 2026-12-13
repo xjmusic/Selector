@@ -5,9 +5,19 @@ const HOMEPAGE = 'https://github.com/xjmusic/Selector'
 
 /**
  * Deliberately small: the standard roles the OS expects (clipboard shortcuts
- * only work on macOS if an Edit menu exists) and nothing that duplicates the UI.
+ * only work on macOS if an Edit menu exists), plus the one thing every music
+ * program is expected to have under File: adding music (Ctrl/Cmd+O).
  */
-export function installAppMenu(actions: { revealLibrary(): void; openSettings(): void }): void {
+export interface AppMenuActions {
+  revealLibrary(): void
+  /** File → Add Files… / Add Folder…: the renderer shows the picker and runs the import, as its own buttons do. */
+  importFiles(): void
+  importFolder(): void
+  /** Settings… (Ctrl/Cmd+,): the renderer opens its Settings screen. */
+  openSettings(): void
+}
+
+export function installAppMenu(actions: AppMenuActions): void {
   const isMac = process.platform === 'darwin'
   // Where each platform keeps it: the application menu on macOS, the end of Edit elsewhere. Ctrl/Cmd+, is the
   // shortcut every DJ application and most others use for their preferences.
@@ -41,6 +51,9 @@ export function installAppMenu(actions: { revealLibrary(): void; openSettings():
     {
       label: 'File',
       submenu: [
+        { label: 'Add Files…', accelerator: 'CmdOrCtrl+O', click: () => actions.importFiles() },
+        { label: 'Add Folder…', accelerator: 'CmdOrCtrl+Shift+O', click: () => actions.importFolder() },
+        { type: 'separator' },
         { label: 'Show Library Folder', click: () => actions.revealLibrary() },
         { type: 'separator' },
         isMac ? { role: 'close' } : { role: 'quit' },

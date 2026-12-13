@@ -19,21 +19,30 @@ import { GridPanel } from './GridPanel'
 import { canRedo, canUndo } from './history'
 import { Glyph } from './icons'
 import { MarkersPanel } from './MarkersPanel'
+import { PrepareSteps } from './PrepareStepStrip'
+import { currentPrepareStep, prepareStepCopy, prepareSteps, type PrepareStepId, type PrepareStepInput } from './prepareSteps'
 import { DEFAULT_METER, samePrep } from './prepEdit'
 import { Queue } from './Queue'
 import { nextUnprepared } from './queueModel'
 import {
   adoptDetectedGrid,
+  clearSuggested,
   closeRecord,
   confirmPrepared,
   flushSave,
   isDirty,
+  markGridChecked,
   openRecord,
+  placeSuggestions,
+  publishStep,
   redoEdit,
+  setAutoNext,
   setSnapToBar,
+  suggestAgain,
   undoEdit,
   usePrepare,
 } from './session'
+import { suggestFor, suggestedMarkers } from './suggestEdit'
 import { Transport } from './Transport'
 import { auditionBlock } from './auditionGate'
 import { controlKeepsKey, modalIsOpen } from '../components/keyTarget'
@@ -44,7 +53,7 @@ import { Workbench } from './workbench'
 import './prepare.css'
 import './smokeChecks'
 
-/** Narrow windows show Labels and Verdict as two tabs; wide ones show them side by side. */
+/** Narrow windows show Markers and Check as two tabs; wide ones show them side by side. */
 function useWide(query: string): boolean {
   const [matches, setMatches] = useState(() => window.matchMedia(query).matches)
   useEffect(() => {
@@ -75,10 +84,11 @@ const SHORTCUTS: [string, string][] = [
   ['Space', 'play / pause'],
   ['← →', 'move one beat (Shift: one bar, Ctrl: four bars)'],
   ['Home End', 'start / end of the record'],
-  ['[ ]', 'previous / next label'],
-  ['D B', 'label a Drop / a Break at the playhead'],
-  ['P', 'make the selected Drop the Prime Drop'],
-  ['Del', 'delete the selected label'],
+  ['Enter', 'do the highlighted step'],
+  ['[ ]', 'previous / next marker'],
+  ['D B', 'mark a Drop / a Break at the playhead'],
+  ['P', 'this is my favourite part: the Drop at the playhead becomes the Prime Drop'],
+  ['Del', 'delete the selected marker'],
   ['Shift+D', 'downbeat at the playhead'],
   ['T', 'tap tempo'],
   ['C', 'click on / off'],
@@ -86,9 +96,12 @@ const SHORTCUTS: [string, string][] = [
   ['L', 'jump to the last 16 bars'],
   ['+ − 0', 'zoom in / out / whole record'],
   ['Ctrl+Z', 'undo (Ctrl+Shift+Z: redo)'],
-  ['Ctrl+Enter', 'confirm prepared'],
+  ['Ctrl+Enter', 'confirm: ready to play'],
   ['N', 'next unprepared record'],
 ]
+
+/** Beats of uninterrupted playback with the click on after which the human can be taken to have heard the grid. */
+const GRID_HEARD_BEATS = 4
 
 type AudioState = { status: 'loading' } | { status: 'ready'; audio: AuditionAudio } | { status: 'error'; message: string }
 
@@ -107,13 +120,19 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
   const dirty = usePrepare(isDirty)
   const confirming = usePrepare((s) => s.confirming)
   const confirmStage = usePrepare((s) => s.confirmStage)
+  const gridChecked = usePrepare((s) => s.gridChecked)
+  const meterIsHumans = usePrepare((s) => s.meterIsHumans)
+  const suggestionsPlaced = usePrepare((s) => s.suggestionsPlaced)
+  const suggestionNotes = usePrepare((s) => s.suggestionNotes)
+  const autoNext = usePrepare((s) => s.autoNext)
+  const go = useNav((s) => s.go)
   const job = useAnalysis((s) => s.jobs[record.id])
   // Subscribing to the revision is what makes the two cache reads below re-run when the caches change.
   useAnalysis((s) => s.revision)
   const analysis = getAnalysisCached(record.id)
   const waveform = getWaveformCached(record.id)
   const wide = useWide('(min-width: 1420px)')
-  const [tab, setTab] = useState<'labels' | 'verdict'>('labels')
+  const [tab, setTab] = useState<'markers' | 'check'>('markers')
   const [tapSignal, setTapSignal] = useState(0)
   const [showKeys, setShowKeys] = useState(false)
 
@@ -183,10 +202,22 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
   }, [structure])
   const flagged = useMemo(() => new Set(structure.issues.filter((i) => i.severity === 'error' && i.markerId).map((i) => i.markerId as MarkerId)), [structure])
   const markers = useMemo<MarkerDraw[]>(
-    () => prep.markers.map((m) => ({ id: m.id, beat: m.beat, role: roles.get(m.id) ?? m.kind, ...(m.label ? { label: m.label } : {}) })),
+    () => prep.markers.map((m) => ({ id: m.id, beat: m.beat, role: roles.get(m.id) ?? m.kind, ...(m.label ? { label: m.label } : {}), ...(m.suggested ? { suggested: true } : {}) })),
     [prep.markers, roles],
   )
   const pyramid = useMemo(() => (waveform ? buildPyramid(waveform) : null), [waveform])
+
+  // README 8c: suggested Drops and Breaks, from the analysis made against the grid in use. Only a draft is
+  // ever placed, and only on a record that has no labels; the human accepts, moves, deletes or redoes them.
+  const proposal = useMemo(
+    () => (analysisCurrent && analysis ? suggestFor(analysis, meter, !meterIsHumans) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the meter by value: a new object with the same numbers suggests the same
+    [analysisCurrent, analysis, meter.beatsPerBar, meter.beatUnit, meter.downbeatOffset, meterIsHumans],
+  )
+  useEffect(() => {
+    if (proposal && !suggestionsPlaced && prep.markers.length === 0 && !prep.confirmed) placeSuggestions(record.id, proposal)
+  }, [record.id, proposal, suggestionsPlaced, prep.markers.length, prep.confirmed])
+  const suggestedCount = useMemo(() => suggestedMarkers(prep).length, [prep])
 
   const facts = useRef<Facts>({ grid, meter, beatCount, durationSec })
   facts.current = { grid, meter, beatCount, durationSec }
@@ -229,17 +260,74 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
   const status = statusOf(record)
   const isPrepared = status === 'prepared' && prep.confirmed && !dirty
   const canConfirm = structure.valid && !confirming && !isPrepared
+  const nextRef = useRef(onNextUnprepared)
+  nextRef.current = onNextUnprepared
   const confirm = (): void => {
     if (!canConfirm) return
     confirmPrepared().then(
-      () => toast.success(`"${record.title}" is prepared and can be played.`),
+      () => {
+        // Read at the moment it finishes: the list of what is left has changed with this very confirmation.
+        const next = usePrepare.getState().autoNext ? nextRef.current : null
+        toast.success(next ? `"${record.title}" is ready to play. On to the next record.` : `"${record.title}" is ready to play.`)
+        next?.()
+      },
       (error: unknown) => toast.error(`Could not confirm: ${errorMessage(error)}`),
     )
   }
   const confirmRef = useRef(confirm)
   confirmRef.current = confirm
-  const nextRef = useRef(onNextUnprepared)
-  nextRef.current = onNextUnprepared
+
+  // The four steps, from real state (prepareSteps.ts). Published so the tutorial can follow along.
+  const analysing = job !== undefined && job.phase !== 'done' && job.phase !== 'error'
+  const stepInput: PrepareStepInput = { prep, structure, isPrepared, gridChecked, analysing, audioReady: audio.status === 'ready' }
+  const steps = prepareSteps(stepInput)
+  const step = currentPrepareStep(steps)
+  const stepCopy = prepareStepCopy(step, stepInput, suggestedCount, meter.beatsPerBar)
+  useEffect(() => publishStep(record.id, step ?? 'done'), [record.id, step])
+
+  // Listening is checking: a few beats of the record with the click on, and the grid counts as heard.
+  useEffect(() => {
+    if (!bench || gridChecked) return
+    let heardFrom: number | null = null
+    return bench.onPaint(() => {
+      const current = facts.current
+      if (!bench.audition.playing || !bench.audition.clickOn || !current.grid) {
+        heardFrom = null
+        return
+      }
+      const position = bench.audition.audiblePosition()
+      // A seek backwards while playing starts the count again.
+      if (heardFrom === null || position < heardFrom) heardFrom = position
+      if (((position - heardFrom) * current.grid.bpm) / 60 >= GRID_HEARD_BEATS) markGridChecked()
+    })
+  }, [bench, gridChecked])
+
+  const stepAction = (): void => {
+    // Enter does what the strip's button says, and nothing when the step offers no button.
+    if (!commands || !stepCopy.action || audio.status === 'error') return
+    if (step === 'grid') markGridChecked()
+    else if (step === 'prime') commands.markPrime()
+    else if (step === 'breaks') commands.addLabel('break')
+    else if (step === 'confirm') confirmRef.current()
+  }
+  const stepActionRef = useRef(stepAction)
+  stepActionRef.current = stepAction
+  const goToStep = (target: PrepareStepId): void => {
+    if (!bench || !commands) return
+    if (target === 'grid') {
+      commands.jumpToFirstBar()
+      bench.audition.setClick(true)
+      if (!bench.audition.playing) void bench.audition.play()
+    } else if (target === 'prime') {
+      // The most likely signature drop when the suggestions are in; otherwise the chosen one, otherwise stay put.
+      const candidate = proposal?.primeCandidates.map((c) => prep.markers.find((m) => m.kind === 'drop' && m.beat === c.beat)).find((m) => m !== undefined)
+      const drop = prep.markers.find((m) => m.id === prep.primeDropMarkerId) ?? candidate ?? prep.markers.find((m) => m.kind === 'drop')
+      if (drop) commands.jumpToMarker(drop.id)
+    } else {
+      commands.showPrime()
+      if (!wide) setTab('check')
+    }
+  }
 
   useEffect(() => {
     if (!bench || !commands) return
@@ -255,6 +343,7 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
         else undoEdit()
       } else if (mod && key === 'y') redoEdit()
       else if (mod && key === 'Enter') confirmRef.current()
+      else if (key === 'Enter' && !event.shiftKey && !event.altKey) stepActionRef.current()
       else if (key === 'ArrowLeft' || key === 'ArrowRight') {
         const direction = key === 'ArrowLeft' ? -1 : 1
         const bar = facts.current.meter.beatsPerBar
@@ -289,9 +378,29 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [bench, commands])
 
-  const analysing = job !== undefined && job.phase !== 'done' && job.phase !== 'error'
   const wasConfirmed = !prep.confirmed && (history.past.some((p) => p.confirmed) || history.future.some((p) => p.confirmed))
   const saveLabel = saveState === 'error' ? 'Not saved' : saveState === 'saving' ? 'Saving…' : dirty ? 'Unsaved changes' : prep.confirmed ? 'Saved' : 'Draft saved'
+
+  const markersPanel = commands && (
+    <MarkersPanel
+      prep={prep}
+      roles={roles}
+      selectedMarkerId={selectedMarkerId}
+      flagged={flagged}
+      commands={commands}
+      suggestedCount={suggestedCount}
+      suggestionNotes={suggestionNotes}
+      // Suggestions come from the analysis of the grid in use; while that is being redone there is nothing to suggest from.
+      canSuggest={proposal !== null && !confirming}
+      suggestWait={analysing ? 'The analysis is still running.' : proposal === null ? 'Waiting for the analysis of this grid.' : null}
+      onSuggest={() => {
+        if (!proposal) return
+        suggestAgain(proposal)
+        if (proposal.markers.length === 0) toast.info(proposal.notes[0] ?? 'Nothing stood out to suggest. Mark the Drop you like with P.')
+      }}
+      onClear={clearSuggested}
+    />
+  )
 
   return (
     <div className="prep-main" data-testid="prepare-workbench">
@@ -327,27 +436,31 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
             </div>
           )}
         </div>
-        <button type="button" className="btn" disabled={!onNextUnprepared} onClick={() => onNextUnprepared?.()} title="Open the next record that still needs preparing (N)">
-          Next unprepared <Glyph name="next" size={14} />
-        </button>
         <button
           type="button"
-          className="btn btn-primary"
-          disabled={!canConfirm}
-          onClick={confirm}
-          data-testid="prepare-confirm"
-          title={
-            isPrepared
-              ? 'This record is prepared. Editing its grid, meter or labels withdraws the confirmation.'
-              : structure.valid
-                ? 'Sign this record off as playable (Ctrl+Enter)'
-                : 'Fix the problems listed in the verdict first'
-          }
+          className="btn"
+          disabled={!onNextUnprepared}
+          onClick={() => onNextUnprepared?.()}
+          title="Open the next record that still needs preparing (N)"
+          data-tutorial="prepare-next"
+          data-testid="prepare-next"
         >
-          {confirming ? <span className="spinner prep-spinner-sm" /> : <Glyph name="check" size={14} />}
-          {isPrepared ? 'Prepared' : 'Confirm prepared'}
+          Next unprepared <Glyph name="next" size={14} />
         </button>
       </header>
+
+      <PrepareSteps
+        steps={steps}
+        current={step}
+        copy={audio.status === 'error' ? { help: 'This record cannot be prepared: its file cannot be read as audio.' } : stepCopy}
+        actionDisabled={confirming || (step === 'confirm' && !canConfirm) || (step !== 'grid' && step !== 'confirm' && !grid)}
+        confirming={confirming}
+        onAction={stepAction}
+        onStep={goToStep}
+        autoNext={autoNext}
+        onAutoNext={setAutoNext}
+        onNext={onNextUnprepared}
+      />
 
       {(analysing || job?.phase === 'error' || audio.status !== 'ready' || confirming || wasConfirmed || saveState === 'error') && (
         <div className="prep-notices">
@@ -381,7 +494,18 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
           {audio.status === 'error' && (
             <div className="prep-notice prep-notice-error" role="alert" data-testid="prepare-audio-error">
               <Glyph name="alert" size={14} />
-              <span className="selectable">This record cannot be played or analysed: {audio.message}</span>
+              <span className="grow selectable" title={audio.message}>
+                This file can't be read as audio: it may be damaged, or not really {/\.(\w+)$/.exec(record.audio?.fileName ?? '')?.[1]?.toUpperCase() ?? 'audio'}. Remove the record in the Library, or attach a
+                good copy of the file there. <span className="faint">({audio.message})</span>
+              </span>
+              <button type="button" className="btn btn-sm" onClick={() => go('library')}>
+                Go to Library
+              </button>
+              {onNextUnprepared && (
+                <button type="button" className="btn btn-sm" onClick={onNextUnprepared}>
+                  Next record
+                </button>
+              )}
             </div>
           )}
           {analysing && job && (
@@ -413,8 +537,8 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
           <div className="prep-overview">
             <OverviewCanvas bench={bench} scene={scene} />
           </div>
-          <div className="prep-detail">
-            <DetailCanvas bench={bench} scene={scene} />
+          <div className="prep-detail" data-tutorial="prepare-detail">
+            <DetailCanvas bench={bench} scene={scene} onFlagDoubleClick={commands.makePrime} />
             {!waveform && audio.status !== 'error' && (
               <div className="prep-detail-wait">
                 <span className="spinner" />
@@ -428,24 +552,24 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
             {!wide && (
               <div className="prep-tabbed">
                 <div className="tabs prep-tabs" role="tablist">
-                  <button type="button" role="tab" className="tab" aria-selected={tab === 'labels'} onClick={() => setTab('labels')}>
-                    Labels <span className="num">{prep.markers.length}</span>
+                  <button type="button" role="tab" className="tab" aria-selected={tab === 'markers'} onClick={() => setTab('markers')}>
+                    Markers <span className="num">{prep.markers.length}</span>
                   </button>
-                  <button type="button" role="tab" className="tab" aria-selected={tab === 'verdict'} onClick={() => setTab('verdict')}>
-                    Verdict{' '}
+                  <button type="button" role="tab" className="tab" aria-selected={tab === 'check'} onClick={() => setTab('check')} data-tutorial="prepare-verdict">
+                    Check{' '}
                     <span className={`num ${structure.valid ? 'prep-ok' : 'prep-bad'}`}>
                       {structure.valid ? '✓' : structure.issues.filter((i) => i.severity === 'error').length}
                     </span>
                   </button>
                 </div>
-                {tab === 'labels' ? (
-                  <MarkersPanel prep={prep} roles={roles} selectedMarkerId={selectedMarkerId} flagged={flagged} commands={commands} />
+                {tab === 'markers' ? (
+                  markersPanel
                 ) : (
                   <VerdictPanel prep={prep} structure={structure} analysis={analysis} analysisCurrent={analysisCurrent} commands={commands} />
                 )}
               </div>
             )}
-            {wide && <MarkersPanel prep={prep} roles={roles} selectedMarkerId={selectedMarkerId} flagged={flagged} commands={commands} />}
+            {wide && markersPanel}
             {wide && <VerdictPanel prep={prep} structure={structure} analysis={analysis} analysisCurrent={analysisCurrent} commands={commands} />}
           </div>
         </>
@@ -463,9 +587,9 @@ const DEMO_STAGE: Record<DemoProgress['stage'], string> = { synthesizing: 'synth
 function DemoButton() {
   const busy = useDemoJob((s) => s.running)
   return (
-    <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void addDemoRecords()} data-testid="prepare-add-demo">
+    <button type="button" className="btn" disabled={busy} onClick={() => void addDemoRecords()} data-testid="prepare-add-demo">
       {busy && <span className="spinner prep-spinner-sm" />}
-      Add demo records
+      Try the demo crate
     </button>
   )
 }
@@ -554,17 +678,16 @@ export function PrepareScreen() {
     <div className="screen prep" data-testid="prepare-screen">
       {withAudio.length === 0 || demoRunning ? (
         <div className="empty grow prep-empty">
-          <h2>{demoRunning ? 'Making the demo records' : 'No records to prepare yet'}</h2>
-          <p>
-            Every record must be prepared by hand before it can be played: a beat grid that fits the audio, the meter, about a dozen Drops and Breaks, and the Prime Drop.
-            A record shows up here as soon as it has an audio file.
+          <h2>{demoRunning ? 'Making the demo records' : 'Nothing to prepare yet'}</h2>
+          <p>Records appear here as soon as they have audio. Import your music in the Library, or try the demo crate.</p>
+          <p className="faint">
+            Preparing a record takes about a minute: check the beat grid, mark your favourite part, check the breaks either side of it, confirm. Drops and Breaks are suggested for you.
           </p>
-          <p className="faint">Import audio or acquire a wanted record in the library — or start with six synthesized demo records that arrive fully prepared.</p>
           <div className="row gap-4">
-            <DemoButton />
-            <button type="button" className="btn" onClick={() => go('library')}>
-              Go to the library
+            <button type="button" className="btn btn-primary" onClick={() => go('library')}>
+              Go to Library
             </button>
+            <DemoButton />
           </div>
           <DemoProgressLine />
         </div>

@@ -6,18 +6,24 @@ import { Toasts } from './components/Toasts'
 import { PerformScreen } from './perform/PerformScreen'
 import { PrepareScreen } from './prepare/PrepareScreen'
 import { ConnectionsScreen } from './screens/connections/ConnectionsScreen'
+import { ImportDrop } from './screens/library/ImportDrop'
+import { runImport } from './screens/library/importFlow'
 import { LibraryScreen } from './screens/library/LibraryScreen'
 import { SettingsScreen } from './screens/settings/SettingsScreen'
 import { useLibrary } from './state/library'
 import { pruneRestoredNav, useNav, type Screen } from './state/nav'
 import xjSymbol from './assets/xj-symbol.png'
 
-const SCREENS: { id: Screen; label: string; icon: IconName; render: () => ReactElement }[] = [
+/**
+ * In the order of the work: import, prepare, perform. The first three sit at the top of the rail; services and
+ * settings are things one visits now and then, at the bottom. Ctrl/Cmd+1…5 follow this order.
+ */
+const SCREENS: { id: Screen; label: string; icon: IconName; secondary?: true; render: () => ReactElement }[] = [
   { id: 'library', label: 'Library', icon: 'library', render: () => <LibraryScreen /> },
-  { id: 'connections', label: 'Connections', icon: 'connections', render: () => <ConnectionsScreen /> },
   { id: 'prepare', label: 'Prepare', icon: 'prepare', render: () => <PrepareScreen /> },
   { id: 'perform', label: 'Perform', icon: 'perform', render: () => <PerformScreen /> },
-  { id: 'settings', label: 'Settings', icon: 'settings', render: () => <SettingsScreen /> },
+  { id: 'connections', label: 'Connect', icon: 'connections', secondary: true, render: () => <ConnectionsScreen /> },
+  { id: 'settings', label: 'Settings', icon: 'settings', secondary: true, render: () => <SettingsScreen /> },
 ]
 
 function Rail() {
@@ -25,24 +31,28 @@ function Rail() {
   const go = useNav((s) => s.go)
   const version = useLibrary((s) => s.appInfo?.version)
   const modifier = navigator.platform.toLowerCase().includes('mac') ? '⌘' : 'Ctrl+'
+  const railButton = (item: (typeof SCREENS)[number]): ReactElement => (
+    <button
+      key={item.id}
+      type="button"
+      className="rail-item"
+      aria-current={screen === item.id ? 'page' : undefined}
+      title={`${item.label} (${modifier}${SCREENS.indexOf(item) + 1})`}
+      data-tutorial={`rail-${item.id}`}
+      data-testid={`rail-${item.id}`}
+      onClick={() => go(item.id)}
+    >
+      <Icon name={item.icon} size={20} />
+      <span>{item.label}</span>
+    </button>
+  )
   return (
     <nav className="rail" aria-label="Main">
       {/* The XJ music symbol; the product name is in the window title and under Settings → About. */}
       <img className="rail-brand" src={xjSymbol} alt="XJ Selector" title="XJ Selector — an XJ music product" width={40} height={40} draggable={false} />
-      {SCREENS.map((item, index) => (
-        <button
-          key={item.id}
-          type="button"
-          className="rail-item"
-          aria-current={screen === item.id ? 'page' : undefined}
-          title={`${item.label} (${modifier}${index + 1})`}
-          onClick={() => go(item.id)}
-        >
-          <Icon name={item.icon} size={20} />
-          <span>{item.label}</span>
-        </button>
-      ))}
+      {SCREENS.filter((item) => !item.secondary).map(railButton)}
       <span className="grow" />
+      {SCREENS.filter((item) => item.secondary).map(railButton)}
       {version && <span className="rail-version num">v{version}</span>}
     </nav>
   )
@@ -120,6 +130,17 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
+  // File → Add Files… / Add Folder… (and their shortcuts) arrive from the application menu.
+  useEffect(
+    () =>
+      window.selector.onEvent((event) => {
+        if (event.type !== 'menu-command' || modalIsOpen()) return
+        if (event.command === 'import-files') void runImport({ paths: null, pick: 'files' })
+        else if (event.command === 'import-folder') void runImport({ paths: null, pick: 'folder' })
+      }),
+    [],
+  )
+
   return (
     <div className="app" data-testid="app-root">
       <ErrorBoundary area="XJ Selector">
@@ -127,6 +148,7 @@ export function App() {
         <main className="app-main">
           <Main />
         </main>
+        <ImportDrop />
         <Toasts />
       </ErrorBoundary>
     </div>

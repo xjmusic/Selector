@@ -70,6 +70,8 @@ function sanitiseMarker(input: unknown, index: number): Marker {
     beat: asInteger(marker.beat, `${name}.beat`, { min: 0, max: 1_000_000 }),
     kind: asOneOf(marker.kind, `${name}.kind`, ['drop', 'break'] as const),
     ...(label ? { label } : {}),
+    // Anything but a literal true means "the human's own label", which is also what older libraries hold.
+    ...(marker.suggested === true ? { suggested: true } : {}),
   }
 }
 
@@ -285,6 +287,42 @@ export interface LibraryFile {
 }
 
 /**
+ * The optional fields v0.1.1 added to a record (tag hints, detected tempo,
+ * analysis failure, cover file, content key). They are conveniences: one that
+ * is malformed in a hand-edited or damaged library.json is dropped, in place,
+ * rather than failing the whole library or reaching a consumer in a shape it
+ * does not expect.
+ */
+function scrubImportFields(record: Record<string, unknown>): void {
+  const isText = (value: unknown, max: number): value is string => typeof value === 'string' && value !== '' && value.length <= max
+  const isBpm = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0 && value < 1000
+
+  if (record.detectedBpm !== undefined && !isBpm(record.detectedBpm)) delete record.detectedBpm
+  if (record.artworkFile !== undefined && !(isText(record.artworkFile, 16) && /^cover\.(jpg|png|webp|gif)$/.test(record.artworkFile))) delete record.artworkFile
+
+  if (record.tagHints !== undefined) {
+    const hints = typeof record.tagHints === 'object' && record.tagHints !== null ? (record.tagHints as Record<string, unknown>) : {}
+    const cleaned: { bpm?: number; key?: string } = {}
+    if (isBpm(hints.bpm)) cleaned.bpm = hints.bpm
+    if (isText(hints.key, 32)) cleaned.key = hints.key
+    if (cleaned.bpm === undefined && cleaned.key === undefined) delete record.tagHints
+    else record.tagHints = cleaned
+  }
+
+  if (record.analysisError !== undefined) {
+    const failure = typeof record.analysisError === 'object' && record.analysisError !== null ? (record.analysisError as Record<string, unknown>) : {}
+    if (isText(failure.message, 20_000) && isText(failure.audioImportedAt, 64)) {
+      record.analysisError = { message: failure.message, audioImportedAt: failure.audioImportedAt }
+    } else delete record.analysisError
+  }
+
+  if (typeof record.audio === 'object' && record.audio !== null) {
+    const audio = record.audio as Record<string, unknown>
+    if (audio.contentKey !== undefined && !isText(audio.contentKey, 128)) delete audio.contentKey
+  }
+}
+
+/**
  * Structural check of library.json, strict enough to tell a truncated or
  * foreign file from a real library (so the .bak is used instead) without
  * re-validating every field of a file this app wrote itself.
@@ -303,6 +341,7 @@ export function parseLibraryFile(raw: unknown): LibraryFile {
     asArray(record.sources, `records[${index}].sources`)
     const prep = asObject(record.prep, `records[${index}].prep`)
     asArray(prep.markers, `records[${index}].prep.markers`)
+    scrubImportFields(record)
     return item as SelectorRecord
   })
   const playlists = asArray(file.playlists, 'playlists', 1_000_000).map((item, index) => {

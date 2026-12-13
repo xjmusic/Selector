@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { synthesizeDemoTrack } from './synth'
+import { STEADY_GRID_CONFIDENCE } from '@shared/grid'
 import { MAX_BPM, MIN_BPM, detectGrid, onsetEnvelope } from './tempo'
-import { seededRandom, toMono } from './util'
+import { resampleLinear, seededRandom, toMono } from './util'
 
 /** Signed distance between two beat phases, seconds, wrapped to half a beat. */
 function phaseError(detected: number, truth: number, bpm: number): number {
@@ -60,6 +61,30 @@ describe('detectGrid', () => {
     const grid = detectGrid(toMono(track.channels), 48000)
     expect(grid.bpm).toBe(124)
     expect(Math.abs(phaseError(grid.firstBeatSec, 0.2, 124))).toBeLessThan(0.005)
+  })
+
+  it('calls a steady record locked: confidence is how well the grid holds, not how many onsets fall on the beat', () => {
+    // Hats, claps and off-beat bass sit between the beats of a perfect four-on-the-floor record.
+    for (const [bpm, seed] of [[124, 3], [128, 4], [140, 5]] as const) {
+      const track = synthesizeDemoTrack({ bpm, bars: 64, keyTonic: 9, mode: 'minor', seed, sampleRate: 22050 })
+      expect(detectGrid(toMono(track.channels), track.sampleRate).confidence).toBeGreaterThanOrEqual(STEADY_GRID_CONFIDENCE)
+    }
+  })
+
+  it('does not call a record steady when half of it runs at another tempo', () => {
+    const track = synthesizeDemoTrack({ bpm: 126, bars: 96, keyTonic: 9, mode: 'minor', seed: 3, sampleRate: 22050 })
+    const mono = toMono(track.channels)
+    const half = mono.length >> 1
+    for (const percent of [0.2, 1, 3]) {
+      // The second half sped up: a turntable rip, or a live drummer.
+      const fast = resampleLinear(mono.subarray(half), track.sampleRate * (1 + percent / 100), track.sampleRate)
+      const drifting = new Float32Array(half + fast.length)
+      drifting.set(mono.subarray(0, half))
+      drifting.set(fast, half)
+      const grid = detectGrid(drifting, track.sampleRate)
+      expect(grid.confidence).toBeLessThan(STEADY_GRID_CONFIDENCE)
+      expect(grid.confidence).toBeGreaterThan(0)
+    }
   })
 
   it('reports no confidence for silence, too-short audio and low confidence for noise', () => {

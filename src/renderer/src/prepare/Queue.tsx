@@ -26,7 +26,7 @@ function QueueRow({ record, active, onSelect }: { record: SelectorRecord; active
         {busy ? <span className="spinner prep-spinner-sm" aria-label="Analysing" /> : job?.phase === 'error' ? <span className="error-text">!</span> : formatBpm(record.prep.grid?.bpm)}
       </span>
       <span className="prep-queue-sub truncate">{record.artists.join(', ') || 'Unknown artist'}</span>
-      <span className="prep-queue-meta faint num">{labels > 0 ? `${labels} label${labels === 1 ? '' : 's'}` : ''}</span>
+      <span className="prep-queue-meta faint num">{labels > 0 ? `${labels} marker${labels === 1 ? '' : 's'}` : ''}</span>
     </button>
   )
 }

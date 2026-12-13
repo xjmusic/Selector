@@ -107,7 +107,51 @@ export function filterRecords(records: readonly SelectorRecord[], filter: Record
   )
 }
 
-export type SortKey = 'order' | 'title' | 'artists' | 'status' | 'bpm' | 'markers'
+export type SortKey = 'order' | 'title' | 'artists' | 'album' | 'status' | 'bpm' | 'key' | 'duration' | 'markers'
+
+/** Where the tempo shown for a record comes from, most trusted first. */
+export type BpmSource = 'grid' | 'detected' | 'tag'
+
+/**
+ * The tempo to show in a list: the grid the human set, else what analysis
+ * detected, else what the file's tag claims. A record is useful to look at
+ * (and to sort) long before anyone has opened it in Prepare.
+ */
+export function displayBpmOf(record: Pick<SelectorRecord, 'prep' | 'detectedBpm' | 'tagHints'>): { bpm: number; source: BpmSource } | undefined {
+  const usable = (bpm: number | undefined): bpm is number => bpm !== undefined && Number.isFinite(bpm) && bpm > 0
+  if (usable(record.prep.grid?.bpm)) return { bpm: record.prep.grid.bpm, source: 'grid' }
+  if (usable(record.detectedBpm)) return { bpm: record.detectedBpm, source: 'detected' }
+  if (usable(record.tagHints?.bpm)) return { bpm: record.tagHints.bpm, source: 'tag' }
+  return undefined
+}
+
+/**
+ * The tag's tempo when it says something else than what is shown: beside a
+ * detected 70 a tagged 140 is exactly the hint that saves a trip through the
+ * grid panel. Within 1% (126 against 126.02) it is the same tempo and not worth a line.
+ */
+export function tagBpmHintOf(record: Pick<SelectorRecord, 'prep' | 'detectedBpm' | 'tagHints'>): number | undefined {
+  const shown = displayBpmOf(record)
+  const tag = record.tagHints?.bpm
+  if (!shown || shown.source === 'tag' || tag === undefined || !Number.isFinite(tag) || tag <= 0) return undefined
+  return Math.abs(tag - shown.bpm) / shown.bpm > 0.01 ? tag : undefined
+}
+
+/** Camelot codes in wheel order: 1A, 1B, 2A … 12B. Anything else sorts after them. */
+function camelotRank(camelot: string | undefined): number | undefined {
+  const match = camelot ? /^(\d{1,2})([AB])$/.exec(camelot) : null
+  return match ? Number(match[1]) * 2 + (match[2] === 'B' ? 1 : 0) : undefined
+}
+
+/** "6:05" (or "1:02:03" for a mix); a dash for a length that is not known yet. */
+export function formatDuration(seconds: number | undefined): string {
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds <= 0) return '—'
+  const total = Math.round(seconds)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = String(total % 60).padStart(2, '0')
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`
+}
 
 export interface RecordSort {
   key: SortKey
@@ -117,13 +161,20 @@ export interface RecordSort {
 const STATUS_RANK: Record<RecordStatus, number> = { wanted: 0, acquired: 1, prepared: 2 }
 
 /**
- * Stable sort. `order` keeps the incoming (playlist) order. Records with no BPM
- * always sort last, whatever the direction, so the known values stay together.
+ * Stable sort. `order` keeps the incoming (playlist) order. Records without a
+ * value (no BPM, key, length or album yet) always sort last, whatever the
+ * direction, so the known values stay together.
  */
 export function sortRecords(records: readonly SelectorRecord[], sort: RecordSort): SelectorRecord[] {
   if (sort.key === 'order') return sort.dir === 'asc' ? [...records] : [...records].reverse()
   const sign = sort.dir === 'asc' ? 1 : -1
   const text = (a: string, b: string): number => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true })
+
+  /** Unknowns last in both directions. */
+  const numbers = (x: number | undefined, y: number | undefined): number => {
+    if (x === undefined || y === undefined) return x === y ? 0 : x === undefined ? 1 : -1
+    return sign * (x - y)
+  }
 
   const compare = (a: SelectorRecord, b: SelectorRecord): number => {
     switch (sort.key) {
@@ -135,11 +186,18 @@ export function sortRecords(records: readonly SelectorRecord[], sort: RecordSort
         return sign * (STATUS_RANK[statusOf(a)] - STATUS_RANK[statusOf(b)])
       case 'markers':
         return sign * (a.prep.markers.length - b.prep.markers.length)
-      case 'bpm': {
-        const x = a.prep.grid?.bpm
-        const y = b.prep.grid?.bpm
+      case 'bpm':
+        // What the column shows, so a freshly imported folder sorts by tempo before anything is prepared.
+        return numbers(displayBpmOf(a)?.bpm, displayBpmOf(b)?.bpm)
+      case 'key':
+        return numbers(camelotRank(a.key?.camelot), camelotRank(b.key?.camelot))
+      case 'duration':
+        return numbers(a.audio?.durationSec || undefined, b.audio?.durationSec || undefined)
+      case 'album': {
+        const x = a.album?.trim() || undefined
+        const y = b.album?.trim() || undefined
         if (x === undefined || y === undefined) return x === y ? 0 : x === undefined ? 1 : -1
-        return sign * (x - y)
+        return sign * text(x, y)
       }
       default:
         return 0

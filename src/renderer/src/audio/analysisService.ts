@@ -7,7 +7,8 @@
  * - `useAnalysis` exposes per-record progress to React;
  * - `getAnalysisCached` / `getWaveformCached` are synchronous reads (the
  *   planner needs a synchronous lookup), filled by `loadAnalysis` / `loadWaveform`;
- * - `startBackgroundAnalysis` analyses newly acquired records one at a time.
+ * - `startBackgroundAnalysis` analyses newly acquired records one at a time,
+ *   and `useAnalysisQueue` says how far along that is.
  */
 import { create } from 'zustand'
 import { gridKey } from '@shared/grid'
@@ -38,6 +39,24 @@ interface AnalysisStore {
 }
 
 export const useAnalysis = create<AnalysisStore>(() => ({ jobs: {}, revision: 0 }))
+
+/**
+ * Progress of the background queue through the current batch. A batch starts
+ * when the queue finds work after being idle and ends when it runs dry, so
+ * "4 of 13" counts the folder that was just imported and not the whole library.
+ */
+export interface AnalysisQueueState {
+  /** False under the automated smoke test, where nothing is analysed unasked: nothing is "queued" then. */
+  active: boolean
+  /** The record being analysed, if any. */
+  currentId: RecordId | null
+  /** Records finished (or given up on) in this batch. */
+  done: number
+  /** Records in this batch: finished, in hand and waiting. */
+  total: number
+}
+
+export const useAnalysisQueue = create<AnalysisQueueState>(() => ({ active: false, currentId: null, done: 0, total: 0 }))
 
 function setJob(recordId: RecordId, job: AnalysisJobState): void {
   useAnalysis.setState((state) => ({ jobs: { ...state.jobs, [recordId]: job } }))
@@ -369,11 +388,33 @@ let backgroundBusy = false
 /** Records whose last automatic attempt failed, by attempt identity: not retried until the audio or grid changes. */
 const failedAttempts = new Map<RecordId, string>()
 
+/**
+ * A failure that was written to the library (`analysisError`) keeps the record
+ * out of the queue across restarts: a file the decoder cannot read is not going
+ * to read better tomorrow, and retrying it at every launch would stall the
+ * queue in front of everything behind it. "Try again" clears it.
+ */
+const failedForGood = (record: SelectorRecord): boolean => record.analysisError !== undefined && record.analysisError.audioImportedAt === record.audio?.importedAt
+
+const waitsForBackground = (record: SelectorRecord): boolean =>
+  analysisNeedOf(record) !== 'none' && !failedForGood(record) && failedAttempts.get(record.id) !== analysisAttemptKey(record)
+
+/** Whether the background queue will get to this record by itself. For the "Queued" label of a row. */
+export function isQueuedForAnalysis(record: SelectorRecord): boolean {
+  return useAnalysisQueue.getState().active && waitsForBackground(record)
+}
+
 function nextBackgroundRecord(): SelectorRecord | undefined {
-  return useLibrary.getState().library.records.find((record) => {
-    if (analysisNeedOf(record) === 'none') return false
-    return failedAttempts.get(record.id) !== analysisAttemptKey(record)
-  })
+  return useLibrary.getState().library.records.find(waitsForBackground)
+}
+
+let batchDone = 0
+function publishQueue(currentId: RecordId | null): void {
+  const waiting = useLibrary.getState().library.records.filter(waitsForBackground).length
+  if (waiting === 0 && currentId === null) batchDone = 0
+  const next: AnalysisQueueState = { active: backgroundStarted, currentId, done: batchDone, total: batchDone + waiting }
+  const now = useAnalysisQueue.getState()
+  if (now.active !== next.active || now.currentId !== next.currentId || now.done !== next.done || now.total !== next.total) useAnalysisQueue.setState(next)
 }
 
 async function pumpBackground(): Promise<void> {
@@ -385,6 +426,7 @@ async function pumpBackground(): Promise<void> {
       const record = nextBackgroundRecord()
       if (!record) break
       const attempt = analysisAttemptKey(record)
+      publishQueue(record.id)
       if (!useAnalysis.getState().jobs[record.id] || useAnalysis.getState().jobs[record.id].phase === 'done') {
         setJob(record.id, { phase: 'queued', progress: 0 })
       }
@@ -396,14 +438,44 @@ async function pumpBackground(): Promise<void> {
           const current = recordOf(record.id)
           return !current || analysisNeedOf(current) === 'none' || analysisAttemptKey(current) !== attempt
         })
-      } catch {
+      } catch (error) {
         // The error is on the record's job state for the UI; one automatic attempt per audio file and grid is enough.
         failedAttempts.set(record.id, attempt)
+        // Written down so the row still says why after a restart. Not for a result that was merely overtaken by new
+        // audio, and best effort: main refuses it if the audio changed meanwhile, which is the right outcome too.
+        if (!(error instanceof SupersededAudioError) && recordOf(record.id)?.audio?.importedAt === record.audio?.importedAt) {
+          await window.selector.library.setAnalysisFailure(record.id, messageOf(error), record.audio?.importedAt).catch(() => undefined)
+        }
       }
+      batchDone += 1
     }
   } finally {
     backgroundBusy = false
+    publishQueue(null)
   }
+}
+
+/**
+ * Forgets that a record's analysis failed and puts it back in the queue: the
+ * "Try again" of a row that says "Can't read file".
+ */
+export async function retryAnalysis(recordId: RecordId): Promise<void> {
+  failedAttempts.delete(recordId)
+  useAnalysis.setState((state) => {
+    if (state.jobs[recordId]?.phase !== 'error') return state
+    const jobs = { ...state.jobs }
+    delete jobs[recordId]
+    return { jobs }
+  })
+  if (recordOf(recordId)?.analysisError) await window.selector.library.setAnalysisFailure(recordId, null)
+  // Without the background queue (the smoke run) the retry is done here and now.
+  if (!backgroundStarted) {
+    const record = recordOf(recordId)
+    if (record) await ensureAnalyzed(record)
+    return
+  }
+  publishQueue(useAnalysisQueue.getState().currentId)
+  void pumpBackground()
 }
 
 function waitFor(done: () => boolean, timeoutMs = 3000): Promise<void> {
@@ -435,8 +507,12 @@ export function startBackgroundAnalysis(): void {
       }
       watchLibrary()
       useLibrary.subscribe((state, previous) => {
-        if (state.library.records !== previous.library.records) void pumpBackground()
+        if (state.library.records === previous.library.records) return
+        // Records that arrive while a batch is running join it: "4 of 13" becomes "4 of 20".
+        publishQueue(useAnalysisQueue.getState().currentId)
+        void pumpBackground()
       })
+      publishQueue(null)
       void pumpBackground()
     })
     .catch(() => {

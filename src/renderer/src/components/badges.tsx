@@ -1,7 +1,12 @@
 import type { ConnectionProvider, PlaylistProvider, RecordStatus } from '@shared/types'
 import { PROVIDER_LABEL } from '@renderer/state/recordView'
 
-const STATUS_LABEL: Record<RecordStatus, string> = { wanted: 'Wanted', acquired: 'Acquired', prepared: 'Prepared' }
+/**
+ * What the three states are called on screen. The data model keeps its names
+ * (`wanted` / `acquired` / `prepared`): those describe the buy-as-you-go flow,
+ * while someone who imports their own files only ever meets "To prepare" and "Prepared".
+ */
+export const STATUS_LABEL: Record<RecordStatus, string> = { wanted: 'No audio', acquired: 'To prepare', prepared: 'Prepared' }
 
 export function StatusPill({ status }: { status: RecordStatus }) {
   return <span className={`pill pill-dot pill-${status}`}>{STATUS_LABEL[status]}</span>

@@ -3,12 +3,13 @@
  * command that needs "a beat" takes it from the playhead, which is also the
  * edit cursor: click to place it, or just hit the key while the record plays.
  */
-import { beatToSec } from '@core/grid'
+import { barNumberOf, beatToSec, secToBeat } from '@core/grid'
 import type { BeatGrid, MarkerId, MarkerKind, Meter } from '@shared/types'
 import { toast } from '../state/toasts'
 import { alignBeatTo, lastBarsStartBeat, nearestBeat, snapToBeat } from './gridMath'
-import { addMarker, deleteMarker, findMarker, markerAtBeat, setDownbeatAt, setFirstBeatAt, setGrid, setPrimeDrop } from './prepEdit'
+import { addMarker, deleteMarker, findMarker, markerAtBeat, setDownbeatAt, setFirstBeatAt, setGrid } from './prepEdit'
 import { currentPrep, editPrep, selectMarker, usePrepare } from './session'
+import { pickPrime, type PickPrimeResult } from './suggestEdit'
 import type { Workbench } from './workbench'
 
 export interface Facts {
@@ -20,7 +21,14 @@ export interface Facts {
 
 export interface Commands {
   addLabel(kind: MarkerKind): void
+  /** "This is my favourite part": the Drop the playhead is in (or about to reach) becomes the Prime Drop; see `pickPrime`. */
   markPrime(): void
+  /** Makes this Drop the Prime Drop, wherever the playhead is. */
+  makePrime(markerId: MarkerId): void
+  /** Shows the Preprime Break, the Prime Drop and the Postprime Break together. */
+  showPrime(): void
+  /** Moves the playhead to the first bar line of the record. */
+  jumpToFirstBar(): void
   deleteSelected(): void
   setDownbeatHere(): void
   setFirstBeatHere(): void
@@ -43,6 +51,42 @@ export function createCommands(bench: Workbench, facts: () => Facts): Commands {
     return beatCount > 0 ? beatCount - 1 : Number.MAX_SAFE_INTEGER
   }
 
+  /** The stretch a DJ needs to see once the Prime Drop is chosen: the break it comes in on, the drop, the break it leaves on. */
+  function showPrime(): void {
+    const { grid, meter, durationSec } = facts()
+    const prep = currentPrep()
+    const prime = findMarker(prep, prep.primeDropMarkerId)
+    if (!grid || !prime) return
+    const before = [...prep.markers].reverse().find((m) => m.kind === 'break' && m.beat < prime.beat)
+    const after = prep.markers.find((m) => m.kind === 'break' && m.beat > prime.beat)
+    const bar = meter.beatsPerBar
+    const from = beatToSec(grid, (before?.beat ?? prime.beat) - 4 * bar)
+    const to = beatToSec(grid, (after?.beat ?? prime.beat + 16 * bar) + 8 * bar)
+    bench.showRange(Math.max(0, from), Math.min(durationSec, to))
+  }
+
+  function designate(beat: number, selectedMarkerId: MarkerId | null): void {
+    const { meter, beatCount } = facts()
+    let result: PickPrimeResult | undefined
+    editPrep((prep) => {
+      result = pickPrime(prep, beat, { meter, beatCount, selectedMarkerId })
+      return result.prep
+    })
+    if (!result?.markerId) return void toast.info('Put the playhead inside the record first.')
+    selectMarker(result.markerId)
+    showPrime()
+    const marker = findMarker(currentPrep(), result.markerId)
+    if (result.createdDrop && marker) {
+      toast.info(
+        result.addedBreaks > 0
+          ? `Prime Drop set at bar ${barNumberOf(meter, marker.beat)}, with a Break before and after it. Drag them to where the record really changes.`
+          : `Prime Drop set at bar ${barNumberOf(meter, marker.beat)}.`,
+      )
+    } else if (result.addedBreaks > 0) {
+      toast.info('A Break was placed on a phrase line so the Prime Drop has one on each side. Drag it to where the record really changes.')
+    }
+  }
+
   return {
     addLabel(kind) {
       const { grid, meter, beatCount } = facts()
@@ -59,14 +103,21 @@ export function createCommands(bench: Workbench, facts: () => Facts): Commands {
     },
 
     markPrime() {
-      const { grid, meter, beatCount } = facts()
-      const prep = currentPrep()
-      const selected = findMarker(prep, usePrepare.getState().selectedMarkerId ?? undefined)
-      const underPlayhead = grid ? markerAtBeat(prep, snapToBeat(grid, meter, playhead(), { toBar: false, beatCount })) : undefined
-      const target = selected?.kind === 'drop' ? selected : underPlayhead?.kind === 'drop' ? underPlayhead : undefined
-      if (!target) return void toast.info('Select a Drop (or put the playhead on one) to make it the Prime Drop.')
-      editPrep((current) => setPrimeDrop(current, target.id))
-      selectMarker(target.id)
+      const { grid } = facts()
+      if (!grid) return void toast.info(NEED_GRID)
+      designate(secToBeat(grid, playhead()), usePrepare.getState().selectedMarkerId)
+    },
+
+    makePrime(markerId) {
+      const marker = findMarker(currentPrep(), markerId)
+      if (marker?.kind === 'drop') designate(marker.beat, markerId)
+    },
+
+    showPrime,
+
+    jumpToFirstBar() {
+      const { grid, meter } = facts()
+      bench.seek(grid ? beatToSec(grid, meter.downbeatOffset) : 0)
     },
 
     deleteSelected() {

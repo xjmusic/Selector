@@ -8,6 +8,8 @@ export interface MenuAction {
   danger?: boolean
   /** Draws a separator above this item. */
   separated?: boolean
+  /** Shown dimmed after the label: the keyboard shortcut that does the same. */
+  hint?: string
 }
 
 interface Props {
@@ -15,13 +17,17 @@ interface Props {
   label: string
   actions: MenuAction[]
   trigger?: ReactNode
+  /** Classes of the trigger button, for a menu that hangs off a labelled button instead of the "more" icon. */
+  triggerClassName?: string
+  /** `data-tutorial` / `data-testid` of the trigger, so guides and tests can point at it. */
+  triggerAnchor?: string
 }
 
 /**
  * A "more actions" button with a popover list. The popover is position: fixed
  * (computed from the trigger) so scrolling table containers cannot clip it.
  */
-export function Menu({ label, actions, trigger }: Props) {
+export function Menu({ label, actions, trigger, triggerClassName, triggerAnchor }: Props) {
   const [open, setOpen] = useState(false)
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
@@ -82,8 +88,10 @@ export function Menu({ label, actions, trigger }: Props) {
       <button
         ref={buttonRef}
         type="button"
-        className="btn btn-ghost btn-sm btn-icon"
+        className={triggerClassName ?? 'btn btn-ghost btn-sm btn-icon'}
         aria-label={label}
+        data-tutorial={triggerAnchor}
+        data-testid={triggerAnchor}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => {
@@ -117,6 +125,7 @@ export function Menu({ label, actions, trigger }: Props) {
                 }}
               >
                 {action.label}
+                {action.hint && <span className="menu-hint">{action.hint}</span>}
               </button>
             </div>
           ))}

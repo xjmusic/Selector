@@ -4,8 +4,10 @@ import { analysisKeyFor } from '@shared/grid'
 import type { LibrarySnapshot, Playlist, SelectorRecord } from '@shared/types'
 import {
   countStatuses,
+  displayBpmOf,
   filterRecords,
   formatBpm,
+  formatDuration,
   groupPlaylists,
   keyOf,
   markerSummary,
@@ -16,6 +18,7 @@ import {
   relativeTime,
   sortRecords,
   statusOf,
+  tagBpmHintOf,
 } from './recordView'
 
 function record(id: string, over: Partial<SelectorRecord> = {}): SelectorRecord {
@@ -233,5 +236,60 @@ describe('formatting', () => {
     expect(relativeTime('2026-06-01T11:30:00Z', now)).toBe('30 min ago')
     expect(relativeTime('2026-06-01T07:00:00Z', now)).toBe('5 h ago')
     expect(relativeTime('2026-05-29T12:00:00Z', now)).toBe('3 d ago')
+  })
+})
+
+describe('what a list shows before a record is prepared', () => {
+  const withGrid = record('g', { prep: { grid: { bpm: 126, firstBeatSec: 0 }, markers: [], confirmed: false }, detectedBpm: 63, tagHints: { bpm: 126 } })
+  const detected = record('d', { audio, detectedBpm: 70.02, tagHints: { bpm: 140 } })
+  const tagged = record('t', { audio, tagHints: { bpm: 174 } })
+  const nothing = record('n', { audio })
+
+  it('prefers the grid, then the detected tempo, then the tag', () => {
+    expect(displayBpmOf(withGrid)).toEqual({ bpm: 126, source: 'grid' })
+    expect(displayBpmOf(detected)).toEqual({ bpm: 70.02, source: 'detected' })
+    expect(displayBpmOf(tagged)).toEqual({ bpm: 174, source: 'tag' })
+    expect(displayBpmOf(nothing)).toBeUndefined()
+    expect(displayBpmOf(record('z', { detectedBpm: 0, tagHints: { bpm: Number.NaN } }))).toBeUndefined()
+  })
+
+  it('mentions the tag only when it disagrees with what is shown', () => {
+    expect(tagBpmHintOf(detected)).toBe(140)
+    expect(tagBpmHintOf(withGrid)).toBeUndefined()
+    expect(tagBpmHintOf(tagged)).toBeUndefined()
+    expect(tagBpmHintOf(record('c', { detectedBpm: 126.02, tagHints: { bpm: 126 } }))).toBeUndefined()
+    expect(tagBpmHintOf(nothing)).toBeUndefined()
+  })
+
+  it('sorts by the tempo shown, with unknowns last either way', () => {
+    const ids = (dir: 'asc' | 'desc'): string[] => sortRecords([nothing, tagged, withGrid, detected], { key: 'bpm', dir }).map((r) => r.id)
+    expect(ids('asc')).toEqual(['d', 'g', 't', 'n'])
+    expect(ids('desc')).toEqual(['t', 'g', 'd', 'n'])
+  })
+
+  it('sorts keys round the Camelot wheel, and by length and album', () => {
+    const key = (id: string, camelot?: string, durationSec?: number, album?: string): SelectorRecord =>
+      record(id, {
+        ...(camelot ? { key: { tonic: 0, mode: camelot.endsWith('A') ? 'minor' : 'major', camelot } } : {}),
+        audio: { ...audio, ...(durationSec !== undefined ? { durationSec } : {}) },
+        ...(album !== undefined ? { album } : {}),
+      })
+    const records = [key('a', '10B', 300, 'beta'), key('b', '2A', 200), key('c'), key('d', '10A', 0, 'Alpha'), key('e', '1B', 400, ' ')]
+    const ids = (sortKey: 'key' | 'duration' | 'album', dir: 'asc' | 'desc'): string[] => sortRecords(records, { key: sortKey, dir }).map((r) => r.id)
+    expect(ids('key', 'asc')).toEqual(['e', 'b', 'd', 'a', 'c'])
+    expect(ids('key', 'desc')).toEqual(['a', 'd', 'b', 'e', 'c'])
+    // A length of 0 is "not measured yet", not the shortest record.
+    expect(ids('duration', 'asc')).toEqual(['b', 'a', 'e', 'c', 'd'])
+    expect(ids('duration', 'desc')).toEqual(['e', 'a', 'b', 'c', 'd'])
+    expect(ids('album', 'asc')).toEqual(['d', 'a', 'b', 'c', 'e'])
+  })
+
+  it('formats lengths as a DJ reads them', () => {
+    expect(formatDuration(365)).toBe('6:05')
+    expect(formatDuration(59.6)).toBe('1:00')
+    expect(formatDuration(3723)).toBe('1:02:03')
+    expect(formatDuration(undefined)).toBe('—')
+    expect(formatDuration(0)).toBe('—')
+    expect(formatDuration(Number.NaN)).toBe('—')
   })
 })

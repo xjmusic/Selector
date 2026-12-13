@@ -360,6 +360,105 @@ function attackOffset(signal: Float32Array, rate: number, bpm: number, coarseFir
   return null
 }
 
+/** Positions per beat that count as "on the grid": sixteenth notes. */
+const LATTICE_STEPS = 4
+/** The record is judged in stretches of this many beats. */
+const STEADY_WINDOW_BEATS = 16
+/**
+ * A stretch has a pulse to judge when this share of its onset weight sits on a sixteenth lattice. Scattered onsets
+ * give about 0.16; a dense four-on-the-floor section measures 0.3 to 0.4, drums alone above 0.9.
+ */
+const PULSE_MIN_SHARE = 0.25
+/** How far (in beats) a stretch's pulse may sit from the grid's sixteenths and still be on it: about 14 ms at 126 BPM. */
+const ON_GRID_TOLERANCE_BEATS = 0.03
+/** A stretch with no pulse still counts against the grid when it is at least this busy compared with the stretches that have one. */
+const BUSY_SHARE = 0.5
+
+const medianOf = (values: number[]): number => {
+  if (values.length === 0) return 0
+  const sorted = [...values].sort((x, y) => x - y)
+  return sorted[sorted.length >> 1]
+}
+
+/**
+ * How well the grid holds over the whole record, 0..1: the share of the
+ * record's rhythmic stretches whose pulse sits where the grid says.
+ *
+ * This is what "the grid fits" means to a DJ. The share of all onsets that
+ * fall on the beat itself (which is what finds the phase) under-reports
+ * badly: hats, off-beat bass and claps sit between the beats of a perfectly
+ * steady record, and a flawless four-on-the-floor grid read as a one-in-four
+ * guess. Instead each 16-beat stretch is folded on its own and asked whether
+ * it has a pulse, and whether that pulse sits on a sixteenth of the grid
+ * (whichever instrument carries it there). Quiet stretches without a pulse
+ * (breaks, beatless intros) say nothing and are left out; busy ones without a
+ * pulse are what a wrong tempo looks like, and count against. A tempo that
+ * drifts, or a BPM a few hundredths out over a long record, walks the later
+ * stretches off the grid and the share falls.
+ */
+function gridSteadiness(peaks: Peaks, bpm: number, phase: number): number {
+  const { times, weights } = peaks
+  const beatsPerSec = bpm / 60
+  const hist = new Float64Array(FOLD_BINS)
+  const step = 1 / LATTICE_STEPS
+  const pulsedTotals: number[] = []
+  const scattered: number[] = []
+  let onGrid = 0
+  let windows = 0
+  let i = 0
+  const last = times.length > 0 ? times[times.length - 1] * beatsPerSec : 0
+  for (let from = 0; from < last; from += STEADY_WINDOW_BEATS) {
+    hist.fill(0)
+    let total = 0
+    for (; i < times.length && times[i] * beatsPerSec < from + STEADY_WINDOW_BEATS; i++) {
+      const b = times[i] * beatsPerSec
+      // The weights are square roots (so a few huge hits cannot outvote the pulse when the tempo is searched);
+      // squared again here, the many small ripples of a pad or a noise tail stop diluting the drum hits.
+      const w = weights[i] * weights[i]
+      hist[((b - Math.floor(b)) * FOLD_BINS) | 0] += w
+      total += w
+    }
+    windows++
+    if (total <= 0) continue
+    let best = -1
+    let bestBin = 0
+    for (let k = 0; k < FOLD_BINS; k++) {
+      const v = hist[(k + FOLD_BINS - 1) % FOLD_BINS] + 2 * hist[k] + hist[(k + 1) % FOLD_BINS]
+      if (v > best) {
+        best = v
+        bestBin = k
+      }
+    }
+    let num = 0
+    let den = 0
+    for (let d = -2; d <= 2; d++) {
+      const w = hist[(bestBin + d + FOLD_BINS) % FOLD_BINS]
+      num += w * d
+      den += w
+    }
+    // The pulse is whatever repeats every sixteenth from the stretch's own strongest phase: kick, hats, bass, claps together.
+    let lattice = 0
+    for (let k = 0; k < LATTICE_STEPS; k++) {
+      for (let d = -2; d <= 2; d++) lattice += hist[(bestBin + (k * FOLD_BINS) / LATTICE_STEPS + d + FOLD_BINS) % FOLD_BINS]
+    }
+    if (lattice / total < PULSE_MIN_SHARE) {
+      scattered.push(total)
+      continue
+    }
+    pulsedTotals.push(total)
+    const windowPhase = (bestBin + 0.5 + (den > 0 ? num / den : 0)) / FOLD_BINS
+    // Distance to the nearest sixteenth of the grid: in a stretch without a kick the pulse is the hats or the bass.
+    const within = (((windowPhase - phase) % step) + step) % step
+    if (Math.min(within, step - within) <= ON_GRID_TOLERANCE_BEATS) onGrid++
+  }
+  if (pulsedTotals.length === 0) return 0
+  const busy = BUSY_SHARE * medianOf(pulsedTotals)
+  const offTempo = scattered.filter((total) => total >= busy).length
+  // A record that is mostly without a pulse gives little to go on, however well the rest fits.
+  const coverage = Math.min(1, pulsedTotals.length / windows / 0.25)
+  return (onGrid / (pulsedTotals.length + offTempo)) * coverage
+}
+
 const NO_GRID: GridSuggestion = { bpm: 120, firstBeatSec: 0, confidence: 0 }
 
 /** Detects the constant-tempo beat grid of a record. */
@@ -385,9 +484,7 @@ export function detectGrid(mono: Float32Array, sampleRate: number): GridSuggesti
   // A beat a hair before the file start is the beat at 0, not one a full period later.
   if (period - firstBeat < 0.003) firstBeat = 0
 
-  // Share of onset weight on the beat, relative to what a random spread would give.
-  const uniform = 5 / FOLD_BINS
-  const confidence = clamp((fold.share - uniform) / (0.45 - uniform), 0, 1)
+  const confidence = gridSteadiness(peaks, bpm, fold.phase)
 
   return {
     bpm,

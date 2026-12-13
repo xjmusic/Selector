@@ -92,14 +92,16 @@ let dragCounter = 0
 interface DetailProps {
   bench: Workbench
   scene: RefObject<SceneData>
+  /** A flag was double-clicked: on a Drop, that is "this is the one". */
+  onFlagDoubleClick?: (markerId: MarkerId) => void
 }
 
 /**
  * The zoomable view. Pointer: click seeks, drag scrolls; a label's flag drags
- * the label; the ruler drags the grid (phase), and Alt-drag pulls a far beat
+ * the label (double-click a Drop's flag to make it the Prime Drop); the ruler drags the grid (phase), and Alt-drag pulls a far beat
  * to stretch the tempo. Wheel zooms around the pointer, Shift-wheel scrolls.
  */
-export function DetailCanvas({ bench, scene }: DetailProps) {
+export function DetailCanvas({ bench, scene, onFlagDoubleClick }: DetailProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const boxes = useRef<FlagBox[]>([])
   const hover = useRef<{ x: number | null; markerId: MarkerId | null; note: string | null }>({ x: null, markerId: null, note: null })
@@ -304,6 +306,11 @@ export function DetailCanvas({ bench, scene }: DetailProps) {
       onPointerMove={onPointerMove}
       onPointerUp={(event) => endDrag(event, false)}
       onPointerCancel={(event) => endDrag(event, true)}
+      onDoubleClick={(event) => {
+        const rect = event.currentTarget.getBoundingClientRect()
+        const flag = hitFlag(boxes.current, event.clientX - rect.left, event.clientY - rect.top)
+        if (flag) onFlagDoubleClick?.(flag.id)
+      }}
       // Also fires after an ordinary pointerup (endDrag releases the capture); nothing is armed by then.
       onLostPointerCapture={cancelDrag}
       onPointerLeave={() => {
@@ -315,14 +322,18 @@ export function DetailCanvas({ bench, scene }: DetailProps) {
   )
 }
 
-/** The whole record at a glance; click or drag to move the detail view there. */
+/**
+ * The whole record at a glance. A click is the needle drop: the playhead goes
+ * there (and the detail view with it), as on every DJ deck. Dragging moves the
+ * detail view only, so the record can be looked over without losing the place.
+ */
 export function OverviewCanvas({ bench, scene }: DetailProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const size = useCanvasSize(canvasRef, () => bench.invalidate())
-  const dragging = useRef(false)
+  const press = useRef<{ startX: number; moved: boolean } | null>(null)
   // Same rule as the detail canvas: a drag whose pointerup was lost must not go on steering the view.
   const stop = (): void => {
-    dragging.current = false
+    press.current = null
     bench.dragging = false
   }
   const stopRef = useRef(stop)
@@ -361,11 +372,11 @@ export function OverviewCanvas({ bench, scene }: DetailProps) {
     })
   }, [bench, scene, size])
 
-  const navigate = (event: React.PointerEvent<HTMLCanvasElement>): void => {
+  const secAt = (event: React.PointerEvent<HTMLCanvasElement>): number | null => {
     const data = scene.current
-    if (!data || !(data.durationSec > 0)) return
+    if (!data || !(data.durationSec > 0)) return null
     const rect = event.currentTarget.getBoundingClientRect()
-    bench.center(((event.clientX - rect.left) / rect.width) * data.durationSec)
+    return Math.min(data.durationSec, Math.max(0, ((event.clientX - rect.left) / rect.width) * data.durationSec))
   }
 
   return (
@@ -373,7 +384,8 @@ export function OverviewCanvas({ bench, scene }: DetailProps) {
       ref={canvasRef}
       className="prep-canvas prep-canvas-overview"
       data-testid="prepare-overview-canvas"
-      aria-label="Overview of the whole record"
+      aria-label="Overview of the whole record: click to move the playhead, drag to look around"
+      title="Click to move the playhead here. Drag to look around without moving it."
       onPointerDown={(event) => {
         if (event.button !== 0) return
         try {
@@ -381,18 +393,28 @@ export function OverviewCanvas({ bench, scene }: DetailProps) {
         } catch {
           // Without capture the drag ends when a move arrives with the button up.
         }
-        dragging.current = true
-        bench.dragging = true
-        navigate(event)
+        press.current = { startX: event.clientX, moved: false }
       }}
       onPointerMove={(event) => {
-        if (!dragging.current) return
-        if (primaryButtonHeld(event.buttons)) navigate(event)
-        else stop()
+        const active = press.current
+        if (!active) return
+        if (!primaryButtonHeld(event.buttons)) return void stop()
+        if (!active.moved && Math.abs(event.clientX - active.startX) < DRAG_THRESHOLD_PX) return
+        active.moved = true
+        bench.dragging = true
+        const sec = secAt(event)
+        if (sec !== null) bench.center(sec)
       }}
       onPointerUp={(event) => {
+        const active = press.current
         stop()
         if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+        if (!active || active.moved) return
+        const sec = secAt(event)
+        if (sec === null) return
+        // The needle drop: the playhead moves, playing or not, and the detail view shows where it landed.
+        bench.audition.seek(sec)
+        bench.center(bench.audition.position())
       }}
       onPointerCancel={stop}
       onLostPointerCapture={stop}

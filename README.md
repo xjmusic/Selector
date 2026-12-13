@@ -42,24 +42,30 @@ Prerequisites: Node 22 and pnpm. `packageManager` in `package.json` pins pnpm 9.
 | `pnpm test` | Runs the unit tests (vitest; pure logic in `src/core`, `src/dsp`, `src/main`, and the renderer's models). |
 | `pnpm typecheck` | Type-checks the main/preload code and the renderer code against their own tsconfigs. |
 | `pnpm build` | Builds main, preload and renderer into `out/`. |
-| `pnpm smoke` | Builds, launches the built app headless on a temporary library and runs the renderer's self-checks (bridge, library, DSP worker, audio worklet, an offline-rendered mix that is measured, a live session, the Perform and Prepare screens). Exits non-zero on any failed check or renderer console error. |
+| `pnpm smoke` | Builds, launches the built app headless on a temporary library and runs the renderer's self-checks (bridge, library, DSP worker, audio worklet, an offline-rendered mix that is measured, a live session, the Perform and Prepare screens, the empty Library and a folder import with tags, junk and duplicates). Exits non-zero on any failed check or renderer console error. |
+| `pnpm verify:formats` | Builds, generates a DJ's folder of synthesized tracks in every supported format (needs `ffmpeg` on `PATH`; `scripts/gen-fixture.mjs`), imports it by folder into the built app with its window hidden, waits for the background analysis and checks names, cover art, skip reasons, detected tempo and length against the ground truth. About three minutes. |
 | `pnpm dist` | Builds and packages installers for the current platform with electron-builder (`pnpm dist:dir` for an unpacked app only). |
 
-Three environment variables exist for tests and tooling: `SELECTOR_USER_DATA=<dir>` puts settings, secrets and the default library in that folder instead of the real ones; `SELECTOR_SMOKE=1` runs the self-checks and exits (`pnpm smoke` sets both); and `SELECTOR_SMOKE_NO_AUDIO=1`, which only has an effect together with `SELECTOR_SMOKE=1`, keeps the audio engine from opening an output and runs it on its simulated clock, as on a machine without an audio device (`SELECTOR_SMOKE_NO_AUDIO=1 pnpm smoke`). Without it the engine probes the audio clock and falls back to the simulated one only when that clock stands still. On the simulated clock the live-session checks still run, but the meters, the worklet effects and the Prepare audition are not checked.
+Four environment variables exist for tests and tooling: `SELECTOR_USER_DATA=<dir>` puts settings, secrets and the default library in that folder instead of the real ones; `SELECTOR_SMOKE=1` runs the self-checks and exits (`pnpm smoke` sets both); and `SELECTOR_SMOKE_NO_AUDIO=1`, which only has an effect together with `SELECTOR_SMOKE=1`, keeps the audio engine from opening an output and runs it on its simulated clock, as on a machine without an audio device (`SELECTOR_SMOKE_NO_AUDIO=1 pnpm smoke`). Without it the engine probes the audio clock and falls back to the simulated one only when that clock stands still. On the simulated clock the live-session checks still run, but the meters, the worklet effects and the Prepare audition are not checked. `SELECTOR_HIDDEN=1`, which only has an effect together with `SELECTOR_USER_DATA`, runs the app as usual but never shows its window, for scripts that drive it over the DevTools protocol (`scripts/verify-formats.mjs`).
 
 Without the override, settings and secrets live in the per-user application data folder named after the product — `%APPDATA%\XJ Selector` on Windows, `~/Library/Application Support/XJ Selector` on macOS, `~/.config/XJ Selector` on Linux — the same folder whether the app runs from source or from an installed package. The library of a new installation is created in `<Music>/XJ Selector` and can be moved under Settings. (The npm package, the `window.selector` bridge, the `selector-media://` scheme and the `SELECTOR_*` variables keep the short internal name.)
 
 ## Using XJ Selector
 
-The quickest way to hear it: on first launch the Library is empty and offers **Add demo records** (so do the Prepare and Perform screens). That creates a "Demo Crate" playlist of six synthesized records, already prepared. Open **Perform**, press **Start**, and it mixes by itself.
+On first launch the Library is empty and is one big place to put your music.
 
-With your own music the journey is:
+1. **Library — import your music.** Drop a folder or files anywhere on the window (on any screen), or use **Add music…** (*Add files…* `Ctrl/Cmd+O`, *Add folder…* `Ctrl/Cmd+Shift+O`, also in the File menu). Folders are searched to any depth. The files are **copied** into the library folder (Settings → Library); your originals are not touched. A folder becomes a local playlist of the same name, loose files go into a playlist called "Imports", and anything added while a local playlist is showing goes into that playlist. Title, artists, album and cover art come from the file's tags (ID3v2.2–2.4 and ID3v1, WAV `LIST/INFO` and `id3` chunks, AIFF `ID3` chunks, FLAC and Ogg Vorbis comments, MP4 atoms), and from the file name where there are none. A banner shows progress with a **Cancel** button, and afterwards says what was imported and, file by file, what was skipped and why: not audio, empty, damaged, in a format that cannot be played, or already in your library (the same file is never copied twice).
+2. **Library — analysis.** Each imported record is analysed in the background: tempo, key, loudness and length appear in its row as it finishes, and a line above the table counts the batch ("Analysing your music — 4 of 13"). A file that cannot be decoded says *Can't read file* with the reason; *Try analysing again* is in its row menu. A tempo or key found in the file's tag is shown as a hint beside the detected one, never used in its place.
+3. **Prepare** — open a record by double-clicking its row (or `Enter`, or its **Prepare** button). A beat grid is suggested from the analysis, and so are Drops and Breaks, drawn dashed with a `?` until you touch or confirm them. A strip at the top walks through four steps, each with one button: **1 Check the grid** (press `Space` and listen to the click on the kick; the grid panel says "Steady tempo · locked" or "Check this grid"), **2 Mark your favourite part** (click the overview strip to drop the playhead in the drop you would play this record for, then press `P`: that Drop becomes the Prime Drop and the Breaks either side of it become the Preprime and Postprime Breaks), **3 Check the breaks** (drag them if they are off), **4 Confirm** (`Ctrl/Cmd+Enter`), which opens the next unprepared record unless you turn that off. When the suggestions are right that is four actions a record. Nothing is ever confirmed for you. Everything can still be done by hand: `D` and `B` mark a Drop or a Break at the playhead, **Suggest again** and **Clear suggestions** redo or remove the draft, and the Check panel says what is still missing. Editing a confirmed record withdraws the confirmation until you confirm again.
+4. **Perform** — pick a playlist and a target tempo and press Start. The timeline scrolls right to left; the next record, why it was chosen, and every fade of the coming transition are shown. Until the next record is locked in you can **Reroll**, pick another record by hand, or switch to another playlist; fade handles on the timeline can be dragged at any time before they play. Each deck has EQ knobs, kill switches, filter, echo, fader, pitch dip/push, brake, echo out, loop rolls and a scratch strip; momentary effects slip back into place when released. `?` lists the keyboard shortcuts.
 
-1. **Connections** — connect Spotify and/or YouTube, and Beatport (see below).
-2. **Connections → playlists** — tick the playlists to sync. Every track becomes a *wanted* record in the Library, linked to its playlist. You can also create local playlists and import audio files you already own (button, or drop files on the Library window). Records already in the library go into a local playlist with **Add to playlist** (tick rows and use the selection bar, or the row menu), and come out of one with *Remove from this playlist*.
-3. **Library** — for each wanted record choose *Find on Beatport* (or attach a file yourself). A record with audio is *acquired*.
-4. **Prepare** — the record is analysed in the background and a beat grid is suggested. Check the grid against the waveform and the metronome click, set the meter, label Drops (`D`) and Breaks (`B`) on the playhead, mark the Prime Drop (`P`), and press **Confirm prepared** (`Ctrl/Cmd+Enter`). The verdict panel says what is still missing. Editing a confirmed record withdraws the confirmation until you confirm again.
-5. **Perform** — pick a playlist and a target tempo and press Start. The timeline scrolls right to left; the next record, why it was chosen, and every fade of the coming transition are shown. Until the next record is locked in you can **Reroll**, pick another record by hand, or switch to another playlist; fade handles on the timeline can be dragged at any time before they play. Each deck has EQ knobs, kill switches, filter, echo, fader, pitch dip/push, brake, echo out, loop rolls and a scratch strip; momentary effects slip back into place when released. `?` lists the keyboard shortcuts.
+**Formats.** MP3, WAV, AIFF, FLAC, M4A (AAC) and OGG (Vorbis) are imported, decoded and analysed; this is checked on generated files by `pnpm verify:formats` (see "Status"). **Apple Lossless (ALAC) in `.m4a` cannot be played** and is refused at import with a message saying so: convert it to AIFF, FLAC or WAV. A record needs one constant tempo.
+
+No files to hand? **Try the demo crate** in the empty Library (the empty Prepare and Perform screens offer the same records) creates a "Demo Crate" playlist of six synthesized records, already prepared. Open **Perform**, press **Start**, and it mixes by itself.
+
+The rail follows the work: **Library** (`Ctrl/Cmd+1`), **Prepare** (`2`), **Perform** (`3`), then **Connect** (`4`) and **Settings** (`5`). In the Library a record is *To prepare* until you have confirmed its grid and markers, then *Prepared*; a record that came from a synced playlist and has no file yet is *No audio*.
+
+Buying as you go is optional: under **Connect** you can link Spotify and/or YouTube, and Beatport (see below), and tick the playlists to sync. Every track of a synced playlist becomes a record without audio, linked to its playlist; choose *Find on Beatport* on it, or attach a file yourself. Records already in the library go into a local playlist with **Add to playlist** (tick rows and use the selection bar, or the row menu), and come out of one with *Remove from this playlist*.
 
 **Audio output.** *Settings → Audio* (`Ctrl/Cmd+,` opens Settings from anywhere; the item is in the application menu on macOS and at the end of *Edit* elsewhere) lists the output devices with a **Test tone** and the sample rate and latency the device reports. The same picker is in the Perform pre-flight panel and in the master bar while a session plays; switching there interrupts the sound for a moment and nothing else. The choice is remembered by device, with its name as a fallback. If the chosen device is unplugged, playback continues on the system default, a notice says so (also in the session log), and the device is used again when it is back. The mix and the Prepare audition share this one output; there is no separate headphone cue output yet.
 
@@ -67,14 +73,14 @@ With your own music the journey is:
 
 ### Spotify and YouTube developer apps
 
-XJ Selector does not ship with API credentials: you register your own developer app once and paste its client id into the Connections screen. The redirect URIs are fixed and must be registered exactly as written (the Connections screen shows them with a copy button):
+XJ Selector does not ship with API credentials: you register your own developer app once and paste its client id into the Connect screen. The redirect URIs are fixed and must be registered exactly as written (the Connect screen shows them with a copy button):
 
 | Service | Where | Redirect URI to register | What to paste into XJ Selector |
 |---|---|---|---|
 | Spotify | developer.spotify.com → Dashboard → Create app (Web API) | `http://127.0.0.1:43821/callback` | Client ID (no secret; PKCE is used) |
 | YouTube | console.cloud.google.com → enable "YouTube Data API v3" → OAuth consent screen → Credentials → OAuth client ID | `http://127.0.0.1:43822/callback` | Client ID and, if Google issued one, the client secret |
 
-Sign-in opens your browser; the app listens on that loopback port only while a sign-in is in progress. Scopes requested: Spotify `playlist-read-private playlist-read-collaborative`, YouTube `youtube.readonly`. Spotify answers the Web API only when the account that owns the developer app has an active Premium subscription; an app on the Personal tier (formerly development mode) can only read playlists you own or collaborate on, and any account other than the owner's must be listed under the app's User Management. For YouTube, publish the Google project's OAuth consent screen (Audience → Publish app, "In production"): left in "Testing", Google ends the sign-in every 7 days. The Connections screen walks through each step. Tokens are stored encrypted with the operating system's keychain (the Connections screen warns when that is unavailable).
+Sign-in opens your browser; the app listens on that loopback port only while a sign-in is in progress. Scopes requested: Spotify `playlist-read-private playlist-read-collaborative`, YouTube `youtube.readonly`. Spotify answers the Web API only when the account that owns the developer app has an active Premium subscription; an app on the Personal tier (formerly development mode) can only read playlists you own or collaborate on, and any account other than the owner's must be listed under the app's User Management. For YouTube, publish the Google project's OAuth consent screen (Audience → Publish app, "In production"): left in "Testing", Google ends the sign-in every 7 days. The Connect screen walks through each step. Tokens are stored encrypted with the operating system's keychain (the Connect screen warns when that is unavailable).
 
 ### Beatport
 
@@ -95,12 +101,13 @@ src/renderer/src/
   audio/        DSP Web Worker client, decode, background analysis service, demo records
   engine/       MixEngine: AudioContext clock, deck AudioWorklet, isolator/effects graph, automation
   session/      SessionController: drives MixEngine from SessionPlanner in real time; the session store
-  prepare/      Prepare screen (waveform workbench, grid, meter, labels, verdict)
+  prepare/      Prepare screen (waveform workbench, step strip, grid, meter, markers and their suggestions, check)
   perform/      Perform screen (timeline, decision panel, deck strips, log)
-  screens/      Library, Connections, Settings
+  screens/      Library (import, records table), Connections, Settings
   state/, components/, styles/   stores, shared widgets, design tokens (the XJ music palette and type)
   assets/       the XJ symbol and the bundled Roboto / Roboto Mono fonts
 scripts/smoke.mjs   launches the built app headless and collects the self-check result
+scripts/gen-fixture.mjs, verify-formats.mjs   generate a DJ's folder in every format and verify import and analysis on it
 ```
 
 **Playback model.** Every record is pre-rendered offline, in a Web Worker, to the session's target tempo with a pitch-preserving time-stretch, so one record beat equals one master beat. Decks are AudioWorklet players pinned sample-accurately to one AudioContext clock: a record's Preprime Break is placed on the previous record's Postprime Break, its Prime Drop plays alone, and the per-band gains of both decks follow the planned transition. Live effects (pitch dip, scratch, brake, loop roll) are rate and position manipulations with *slip*: on release the deck is exactly where it would have been, so the automatic mix stays aligned whatever the human does. The plan (plays, transitions, selection decisions, log) is owned by `SessionPlanner` in `src/core`; the renderer's `SessionController` prepares decks ahead of time, applies the plan to the engine, and reports the playhead back.
@@ -115,7 +122,7 @@ scripts/smoke.mjs   launches the built app headless and collects the self-check 
 | 6 choose playlists to sync | `src/main/providers/sync.ts`; `screens/connections/RemotePlaylists.tsx` |
 | 7a–7b records from playlists | `sync.ts` → `LibraryStore` (records with sources and playlist links) |
 | 7c acquire from Beatport | `beatport.ts`, `beatport/capture.ts`; Library record menu and the kept-downloads banner |
-| 7d, 8a–8d preparation | `src/renderer/src/prepare/*`; validation in `src/core/structure.ts` |
+| 7d, 8a–8d preparation | `src/renderer/src/prepare/*`; validation in `src/core/structure.ts`; suggested Drops and Breaks (a draft, never confirmed for the human) in `src/core/suggest.ts` |
 | 8e structure insights | `src/core/structure.ts`, `src/core/insights.ts`; Prepare verdict panel, Perform deck strips |
 | 9a target tempo, time-stretch | `src/dsp/stretch.ts`, `engine/prepare.ts`, `audio/dsp.worker.ts` |
 | 9b–9d selection | `src/core/selection.ts`, `harmony.ts`, `similarity.ts`; analysis precached by `audio/analysisService.ts` with `src/dsp/analyze.ts` |
@@ -142,6 +149,27 @@ XJ Selector is an XJ music product. XJ music is the property of Outright Mental 
 - Unit tests of the domain logic, DSP, library store, provider clients (against recorded/fake HTTP), and the session controller (against a fake engine, including 50 consecutive transitions).
 - In the real built app, headless: library and settings round trips through the bridge; the DSP worker and deck worklet load from the production `file://` build under the Content-Security-Policy; an offline render of a two-record mix through the real engine, measured: beat alignment within 3 ms, no simultaneous low band, the Prime Drop solo; a live session on a real AudioContext with reroll, override, playlist switch and a move edit; the Perform and Prepare screens against a running session.
 
+**Audio formats, verified on generated files** (`pnpm verify:formats`, Windows 11, ffmpeg 7.1 encoders; a folder of twelve synthesized tracks of 3 to 7 minutes plus junk, imported by folder into the built app and analysed by its background queue):
+
+| Format | Title, artist, album | Cover art | Tempo detected | Result |
+|---|---|---|---|---|
+| MP3 320 kbps CBR, ID3v2.3 | from tags | shown | exact | pass |
+| MP3 V0 VBR, ID3v2.4 | from tags | shown | exact | pass |
+| MP3 128 kbps mono, no tags | from the file name | — | exact | pass |
+| AAC 256 kbps `.m4a`, iTunes atoms | from tags | shown | exact | pass |
+| FLAC 16-bit/44.1 kHz, Vorbis comments | from tags | shown | exact | pass |
+| FLAC 24-bit/96 kHz | from tags | — | exact | pass |
+| WAV 16-bit/44.1 kHz, no tags | from the file name | — | exact | pass |
+| WAV 24-bit/48 kHz and 16-bit/44.1 kHz, `LIST/INFO` | from tags | — | exact | pass |
+| AIFF 16-bit/44.1 kHz, `ID3` chunk | from tags | shown | exact | pass |
+| AIFF 24-bit/48 kHz (`.aif`), Cyrillic names | from tags | — | exact | pass |
+| OGG Vorbis q6, 48 kHz | from tags | — | exact | pass |
+| Apple Lossless (ALAC) `.m4a` | | | | **not supported**: refused at import with a message |
+
+"Exact" means within 0.05 BPM of the tempo the track was synthesized at (every one came out to two decimals), and each decoded length was within 0.25 s of the source. In the same run a cover image, a text file and a playlist file were reported as not audio, a zero-byte `.mp3` as empty, an HTML page named `.mp3` as damaged, a second copy of a track as already in the library, and `.DS_Store` / `Thumbs.db` were passed over without a word; importing the folder a second time copied nothing. The tag reader is also unit-tested on hand-built files of every container, including ID3v2.2, unsynchronised ID3v2.3, ID3v1, the WAV `id3` chunk and Ogg Opus, and on truncated and corrupted input. Not covered: Ogg Opus and raw `.aac` decoding (their tags and recognition are tested; their decoding is left to Chromium and was not run through the format check), and MP4 files whose `moov` atom is larger than 24 MiB.
+
+**Import and Library at size, measured** (same machine, built app): a folder of 500 small WAV files (65 MB, in ten subfolders) was imported in under a second with 32 writes of the library index and a longest gap between frames of 133 ms; with 1,000 records the table keeps at most about 35 rows in the document, and scrolling, sorting and searching each completed within two frames of the 30 frames per second the test window ran at. The background queue then analysed all 1,000 six-second clips, about 0.11 s each, with every tempo right.
+
 **Verified by hand-driven runs of the built app** (scripted real mouse and keyboard input, screenshots; Windows 11): first launch → demo records → Library → Prepare (un-confirm, re-confirm) → a nine-minute session of twelve records with reroll, manual override, a dragged fade handle, reset to auto, kills, filter, pitch dip/push, brake, scratch, loop roll, echo out, a playlist switch into records imported from WAV files on disk and prepared by keyboard, navigation to other screens and a window resize while playing, and stop. The renderer console stayed empty, memory did not grow over the session, and CPU use returned to near zero after stopping.
 
 **Not verified:**
@@ -149,7 +177,7 @@ XJ Selector is an XJ music product. XJ music is the property of Outright Mental 
 - **Nobody has listened to it.** Every statement about the sound comes from measurements of rendered audio and from the engine's state, not from ears.
 - **Live services.** Spotify, YouTube and Beatport were never contacted: the OAuth flow, playlist listing and sync are tested against fakes built from the providers' documentation, and the Beatport flow (sign-in detection, download capture) is tested with a fake download. Expect to find differences on first contact.
 - **Packaging beyond Windows.** Packaging is configured in `electron-builder.yml`, and `scripts/check-asar.mjs` verifies that a package holds only the built app (`package.json` and `out/**`, including the bundled fonts and the XJ symbol), not sources or `node_modules`, and that the Roboto licence text lies beside it. On Windows 11 the unpacked app (`XJ Selector.exe`, which passes the same self-checks as `pnpm smoke`), the portable zip and the NSIS installer were built locally; the installer itself was not run through an install and uninstall. The macOS and Linux packages are only ever built on CI runners (`ci.yml` builds the unpacked app on all three systems) and have not been started by a person on those systems. No build has been code-signed with a real certificate or notarised.
-- **Real records.** Only synthesized audio (up to about two minutes, WAV) was played. Long files, MP3/FLAC/M4A decoding (left to Chromium), tempo detection on real music and memory use with six-minute records are unmeasured.
+- **Real records.** Every file that was imported, decoded and analysed was synthesized: the format check above uses generated tracks with a steady four-on-the-floor kick, which is the easiest case for tempo detection. Commercial releases, files written by other encoders and taggers (iTunes, Rekordbox, Traktor, Mp3tag), tempo detection on real music, and memory use while analysing a large library of full-length records are unmeasured.
 
 **Known limitations:**
 
