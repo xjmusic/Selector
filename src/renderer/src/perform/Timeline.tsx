@@ -12,7 +12,10 @@ import { LOW_MATCH_TITLE, drawTimeline, overLowMatchLabel, readPalette, type Pal
 import { onFrame } from './frame'
 import { registerVirtualAnchors } from '../onboarding/anchorRegistry'
 import type { VirtualAnchorId } from '../onboarding/model'
-import { dragPatch, editedBands, handlePoint, handlesOf, hitTestHandle, type Handle } from './handles'
+import { COARSE_HIT_RADIUS, HIT_RADIUS, dragPatch, editedBands, handlePoint, handlesOf, hitTestHandle, type Handle } from './handles'
+
+/** A touch screen or pen is the main pointer: fade handles are grabbed from further away. */
+const coarsePointer = (): boolean => typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
 import { transitionsOf, userBandGains } from './mixModel'
 import { markerLabels } from './recordFacts'
 import { assignLanes, layoutTimeline, pxPerBeat, xOfBeat, zoomByWheel, zoomStep, type LaneIndex, type TimelineLayout, type TimelineView } from './timelineMath'
@@ -295,7 +298,8 @@ export function Timeline() {
     return { x: event.clientX - rect.left, y: event.clientY - rect.top }
   }
 
-  const hit = (x: number, y: number): Handle | null => hitTestHandle(lastLive.current.handles, lastLive.current.view, layoutTimeline(size.current.height), x, y)
+  const hit = (x: number, y: number): Handle | null =>
+    hitTestHandle(lastLive.current.handles, lastLive.current.view, layoutTimeline(size.current.height), x, y, coarsePointer() ? COARSE_HIT_RADIUS : HIT_RADIUS)
 
   const applyDrag = (x: number, fine: boolean): void => {
     const drag = pointer.current.drag

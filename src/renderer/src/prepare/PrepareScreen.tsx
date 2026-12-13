@@ -9,7 +9,7 @@ import { StatusPill } from '../components/badges'
 import { ConfirmDialog } from '../components/Modal'
 import { statusOf, tagBpmHintOf, useLibrary } from '../state/library'
 import { useNav } from '../state/nav'
-import { errorMessage, toast } from '../state/toasts'
+import { errorMessage, toast, useToasts } from '../state/toasts'
 import { createCommands, type Commands, type Facts } from './actions'
 import type { AuditionAudio } from './audition'
 import { DetailCanvas, OverviewCanvas, type SceneData } from './Canvases'
@@ -102,8 +102,10 @@ const SHORTCUTS: [string, string][] = [
   ['N', 'next unprepared record'],
 ]
 
-/** Beats of uninterrupted playback with the click on after which the human can be taken to have heard the grid. */
+/** Beats with drums, played with the click on, after which the human can be taken to have heard the grid. */
 const GRID_HEARD_BEATS = 4
+/** A toast shown this recently before another record opens is about that change ("… is ready to play"), and stays. */
+const RECORD_TOAST_GRACE_MS = 600
 
 type AudioState = { status: 'loading' } | { status: 'ready'; audio: AuditionAudio } | { status: 'error'; message: string }
 
@@ -130,6 +132,11 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
   const autoNext = usePrepare((s) => s.autoNext)
   const go = useNav((s) => s.go)
   const job = useAnalysis((s) => s.jobs[record.id])
+  // Notes about the record that was open before ("Prime Drop: the suggested drop at bar 81…") go when another opens;
+  // the one that said it was confirmed, shown the moment before, stays to be read.
+  useEffect(() => {
+    useToasts.getState().dismissBefore(performance.now() - RECORD_TOAST_GRACE_MS)
+  }, [record.id])
   // Subscribing to the revision is what makes the two cache reads below re-run when the caches change.
   useAnalysis((s) => s.revision)
   const analysis = getAnalysisCached(record.id)

@@ -28,6 +28,15 @@ describe('toasts', () => {
     vi.advanceTimersByTime(6000)
     expect(useToasts.getState().toasts).toEqual([])
   })
+  it('dismisses the notes shown before a moment, but keeps errors and later ones', () => {
+    const { push } = useToasts.getState()
+    push('info', 'about the previous record')
+    push('error', 'a failure')
+    const cut = performance.now() + 1
+    useToasts.setState((state) => ({ toasts: [...state.toasts, { id: 999, kind: 'success', message: 'later', at: cut + 5 }] }))
+    useToasts.getState().dismissBefore(cut)
+    expect(useToasts.getState().toasts.map((t) => t.message)).toEqual(['a failure', 'later'])
+  })
   it('attempt returns the value, or toasts and returns undefined', async () => {
     expect(await attempt('Doing', async () => 7)).toBe(7)
     expect(

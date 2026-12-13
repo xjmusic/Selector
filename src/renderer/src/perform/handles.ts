@@ -68,8 +68,12 @@ export function handlesOf(transition: Transition, context: HandleContext): Handl
 /** Inset of a handle from the top/bottom edge of its automation lane, CSS px. */
 export const HANDLE_INSET = 4
 export const HANDLE_RADIUS = 4.5
-/** Generous: handles are small and the timeline moves under the pointer. */
-export const HIT_RADIUS = 10
+/** Generous, like a cue pad: handles are small, the timeline moves under the pointer and the booth is dark. */
+export const HIT_RADIUS = 14
+/** For a touch screen or pen (a coarse pointer), where a fingertip covers a handle. */
+export const COARSE_HIT_RADIUS = 22
+/** Radius of the ring drawn around a handle under the pointer, so it is plain what a press will grab. */
+export const HOVER_RING_RADIUS = 11
 
 export function levelY(lane: { y: number; h: number }, level: number): number {
   const top = lane.y + HANDLE_INSET

@@ -11,7 +11,7 @@ import { BANDS } from '@shared/types'
 import type { Band, BeatGrid, MarkerId, Meter, Play, PlayId, Section, SectionRole, Transition, TransitionId, WaveformData } from '@shared/types'
 import type { DeckEffect } from '../engine/deckCore'
 import type { HoldView, LockInfo } from '../session/store'
-import { HANDLE_LABEL, HANDLE_RADIUS, editedBands, handlePoint, levelY, rampPoints, type Handle } from './handles'
+import { HANDLE_LABEL, HANDLE_RADIUS, HOVER_RING_RADIUS, editedBands, handlePoint, levelY, rampPoints, type Handle } from './handles'
 import { gainBreakpoints, plannedGain, soloSpan, type PlayTransitions } from './mixModel'
 import { flagText, sectionLabel } from './recordFacts'
 import {
@@ -641,6 +641,16 @@ function drawHandles(ctx: Ctx, palette: Palette, layout: TimelineLayout, view: T
     const hot = handle.id === live.hoverId || handle.id === live.dragId
     const r = hot && !handle.disabled ? HANDLE_RADIUS + 1.5 : HANDLE_RADIUS
     ctx.globalAlpha = handle.disabled ? 0.35 : 1
+    if (hot && !handle.disabled) {
+      // A wide ring around the handle under the pointer: the target a press will grab, as big as the hit area.
+      ctx.beginPath()
+      ctx.arc(x, y, HOVER_RING_RADIUS, 0, Math.PI * 2)
+      ctx.strokeStyle = color
+      ctx.lineWidth = 1.5
+      ctx.globalAlpha = 0.55
+      ctx.stroke()
+      ctx.globalAlpha = 1
+    }
     ctx.beginPath()
     // Squares end or start an outgoing fade, circles an incoming one: they stay apart even where they share a beat.
     if (handle.key === 'outStart' || handle.key === 'outEnd') ctx.rect(x - r, y - r, r * 2, r * 2)
