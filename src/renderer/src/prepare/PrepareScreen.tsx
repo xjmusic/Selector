@@ -220,7 +220,7 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
   const suggestedCount = useMemo(() => suggestedMarkers(prep).length, [prep])
 
   const facts = useRef<Facts>({ grid, meter, beatCount, durationSec })
-  facts.current = { grid, meter, beatCount, durationSec }
+  facts.current = { grid, meter, beatCount, durationSec, candidateBeats: proposal?.primeCandidates.map((c) => c.beat) ?? [] }
   const scene = useRef<SceneData>({
     durationSec,
     pyramid,

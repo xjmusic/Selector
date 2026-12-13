@@ -344,6 +344,8 @@ export async function confirmPrepared(): Promise<void> {
     usePrepare.setState({ confirmStage: 'Confirming…' })
     // The human has looked at the labels and signs the record off: suggestions they kept are their labels now (README 8c).
     const confirmed: Preparation = { ...acceptSuggestions(prep), confirmed: true }
+    // Confirmed here, with the record open: whatever was accepted unheard before has now been looked at.
+    delete confirmed.quick
     // Not an undo step: confirming is a sign-off, not an edit. Undoing the last edit afterwards withdraws it again.
     usePrepare.setState({ history: replacePresent(state().history, confirmed) })
     if (!(await flushSave())) throw new Error(`Could not save the confirmation: ${state().saveError ?? 'unknown error'}`)

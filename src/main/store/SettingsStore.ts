@@ -38,6 +38,7 @@ export const SETTINGS_LIMITS = {
   lockLeadBeats: { min: 4, max: 256, integer: true },
   masterGain: { min: 0, max: 1 },
   recentExclusionRatio: { min: 0, max: 0.9 },
+  maxStretchPercent: { min: 2, max: 50, integer: true },
 } as const satisfies Record<string, NumericRule>
 
 type NumericKey = keyof typeof SETTINGS_LIMITS

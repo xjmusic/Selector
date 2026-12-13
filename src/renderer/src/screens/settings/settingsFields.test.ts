@@ -57,6 +57,7 @@ describe('display helpers', () => {
       lockLeadBeats: 32,
       masterGain: 0.9,
       recentExclusionRatio: 0.5,
+      maxStretchPercent: 10,
     })
   })
 })

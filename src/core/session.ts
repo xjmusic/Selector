@@ -227,6 +227,7 @@ export class SessionPlanner {
         history: [],
         mode: 'first-random',
         recentExclusionRatio: this.settings.recentExclusionRatio,
+        ...this.tempoLimit(),
         rng: this.rng,
         excluded: this.excluded,
       })
@@ -658,6 +659,7 @@ export class SessionPlanner {
         outgoing: this.plays[this.currentIndex],
         mode,
         recentExclusionRatio: this.settings.recentExclusionRatio,
+        ...this.tempoLimit(),
         rng: this.rng,
         excluded: this.excluded,
         ...extra,
@@ -743,6 +745,12 @@ export class SessionPlanner {
       endRecordBeat: prime.postprimeBreakBeat + prime.mixOutBeats,
       selection: decision,
     }
+  }
+
+  /** README 9a: what the selection needs to keep to records that stretch to the session tempo without sounding stretched. */
+  private tempoLimit(): { targetBpm: number; maxStretch?: number } {
+    const percent = this.settings.maxStretchPercent
+    return { targetBpm: this.settings.targetBpm, ...(Number.isFinite(percent) && percent > 0 ? { maxStretch: percent / 100 } : {}) }
   }
 
   private beatsPerBarOf(recordId: RecordId, library: SessionLibrary): number {

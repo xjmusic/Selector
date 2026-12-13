@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RecordId } from '@shared/types'
-import { InvalidOverrideError, NoPlayableRecordsError, SELECTION_WEIGHTS, freshnessOf, selectNext } from './selection'
+import { InvalidOverrideError, NoPlayableRecordsError, SELECTION_WEIGHTS, freshnessOf, selectNext, suggestTargetBpm, tempoExclusion } from './selection'
 import type { SelectionInput } from './selection'
 import {
   KICK_PATTERNS,
@@ -386,5 +386,58 @@ for (const id of ids) expect(playCount.get(id) ?? 0).toBeGreaterThanOrEqual(Math
       // harmony still drives the choice wherever there is a choice to make
       if (scored > 0 && size >= 7) expect(harmonicChosen / scored).toBeGreaterThan(harmonicPool / scored + 0.02)
     }
+  })
+})
+
+describe('tempo (README 9a)', () => {
+  it('says when a record is too far from the session tempo, and when half or double time would fit', () => {
+    expect(tempoExclusion(124, 126, 0.1)).toBeUndefined()
+    expect(tempoExclusion(174, 126, 0.1)).toMatch(/174 BPM would be stretched −27\.6% to 126, beyond the ±10% limit\./)
+    expect(tempoExclusion(174, 90, 0.1)).toMatch(/half time \(87\)/)
+    expect(tempoExclusion(64, 126, 0.1)).toMatch(/double time \(128\)/)
+    expect(tempoExclusion(174, 126, undefined)).toBeUndefined()
+  })
+
+  it('suggests the whole BPM that fits the most records and stretches the furthest least', () => {
+    expect(suggestTargetBpm([118, 122, 130], 0.1)?.bpm).toBe(124)
+    const mixed = suggestTargetBpm([124, 122, 128, 174], 0.1)
+    expect(mixed).toMatchObject({ fits: 3, total: 4 })
+    expect(mixed?.bpm).toBe(125)
+    // A tempo the human set stands when it does as well.
+    expect(suggestTargetBpm([118, 122, 130], 0.1, 124.5)?.bpm).toBe(124.5)
+    expect(suggestTargetBpm([118, 122, 130], 0.1, 140)?.bpm).toBe(124)
+    expect(suggestTargetBpm([], 0.1)).toBeNull()
+  })
+})
+
+describe('selection keeps to records that stretch to the session tempo', () => {
+  const lib = libraryOf([
+    buildRecord(standardSpec('house', { bpm: 124 })),
+    buildRecord(standardSpec('deep', { bpm: 122 })),
+    buildRecord(standardSpec('dnb', { bpm: 174, title: 'Amen Pressure' })),
+  ])
+
+  it('leaves a record beyond the stretch limit out of automatic picks, and logs why', () => {
+    const outgoing = outgoingPlay(lib, 'house')
+    for (let seed = 1; seed < 20; seed++) {
+      const decision = selectNext(inputFor(lib, { outgoing, mode: 'reroll', rng: seededRng(seed), targetBpm: 126, maxStretch: 0.1, recentExclusionRatio: 0 }))
+      expect(decision.chosen).not.toBe('dnb')
+      expect(decision.excludedOther.find((e) => e.recordId === 'dnb')?.reason).toMatch(/beyond the ±10% limit/)
+      expect(decision.rationale.join(' ')).toMatch(/Left out for tempo .*"Amen Pressure"/)
+    }
+    const first = selectNext(inputFor(lib, { mode: 'first-random', rng: () => 0.99, targetBpm: 126, maxStretch: 0.1 }))
+    expect(first.chosen).not.toBe('dnb')
+  })
+
+  it('still plays it when a human asks for it, and says it is stretched far', () => {
+    const decision = selectNext(inputFor(lib, { outgoing: outgoingPlay(lib, 'house'), mode: 'manual', forced: 'dnb', targetBpm: 126, maxStretch: 0.1 }))
+    expect(decision.chosen).toBe('dnb')
+    expect(decision.rationale.join(' ')).toMatch(/further from the session tempo than the machine would go/)
+  })
+
+  it('notes each candidate’s stretch, and refuses honestly when nothing is near the tempo', () => {
+    const decision = selectNext(inputFor(lib, { outgoing: outgoingPlay(lib, 'house'), targetBpm: 126, maxStretch: 0.1 }))
+    expect(decision.candidates[0].notes.join(' ')).toMatch(/stretched \+/)
+    expect(() => selectNext(inputFor(lib, { mode: 'first-random', targetBpm: 160, maxStretch: 0.05 }))).toThrow(/too far from 160 BPM/)
   })
 })

@@ -17,6 +17,8 @@ export interface Facts {
   meter: Meter
   beatCount: number
   durationSec: number
+  /** Beats of the suggested Drops, most likely signature drop first; empty without suggestions. */
+  candidateBeats?: readonly number[]
 }
 
 export interface Commands {
@@ -66,17 +68,21 @@ export function createCommands(bench: Workbench, facts: () => Facts): Commands {
   }
 
   function designate(beat: number, selectedMarkerId: MarkerId | null): void {
-    const { meter, beatCount } = facts()
+    const { meter, beatCount, candidateBeats, grid } = facts()
     let result: PickPrimeResult | undefined
     editPrep((prep) => {
-      result = pickPrime(prep, beat, { meter, beatCount, selectedMarkerId })
+      result = pickPrime(prep, beat, { meter, beatCount, selectedMarkerId, candidateBeats })
       return result.prep
     })
     if (!result?.markerId) return void toast.info('Put the playhead inside the record first.')
     selectMarker(result.markerId)
-    showPrime()
     const marker = findMarker(currentPrep(), result.markerId)
-    if (result.createdDrop && marker) {
+    // Taken from the intro: the playhead goes to the drop, so the next Space plays what was chosen.
+    if (result.tookSuggested && marker && grid) bench.seek(beatToSec(grid, marker.beat))
+    showPrime()
+    if (result.tookSuggested && marker) {
+      toast.info(`Prime Drop: the suggested drop at bar ${barNumberOf(meter, marker.beat)}. Not your favourite? Play to the one you like and press P there.`)
+    } else if (result.createdDrop && marker) {
       toast.info(
         result.addedBreaks > 0
           ? `Prime Drop set at bar ${barNumberOf(meter, marker.beat)}, with a Break before and after it. Drag them to where the record really changes.`

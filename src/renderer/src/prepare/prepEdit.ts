@@ -23,7 +23,10 @@ export function newMarkerId(): MarkerId {
 }
 
 function structural(prep: Preparation, patch: Partial<Preparation>): Preparation {
-  return { ...prep, ...patch, confirmed: false }
+  const next: Preparation = { ...prep, ...patch, confirmed: false }
+  // "Accepted without being heard" describes a sign-off; with the sign-off gone there is nothing left for it to say.
+  delete next.quick
+  return next
 }
 
 const byBeat = (a: Marker, b: Marker): number => a.beat - b.beat
@@ -229,6 +232,7 @@ export function setDownbeatAt(prep: Preparation, beat: number): Preparation {
 export function samePrep(a: Preparation, b: Preparation): boolean {
   if (a === b) return true
   if (a.confirmed !== b.confirmed || a.primeDropMarkerId !== b.primeDropMarkerId || (a.notes ?? '') !== (b.notes ?? '')) return false
+  if (Boolean(a.confirmed && a.quick) !== Boolean(b.confirmed && b.quick)) return false
   if (!sameGrid(a.grid, b.grid)) return false
   if (!a.meter !== !b.meter) return false
   if (a.meter && b.meter && (a.meter.beatsPerBar !== b.meter.beatsPerBar || a.meter.beatUnit !== b.meter.beatUnit || a.meter.downbeatOffset !== b.meter.downbeatOffset)) {

@@ -72,6 +72,16 @@ export interface SelectionInput {
   avoid?: readonly RecordId[]
   /** The record a human insists on (mode 'manual'). */
   forced?: RecordId
+  /** README 9a: the session tempo every record is stretched to. Without it tempo is not considered. */
+  targetBpm?: number
+  /**
+   * Largest time-stretch, as a share (0.1 = ±10%), a record may be played at.
+   * Further than that a stretch sounds like an effect, and a record that far
+   * from the set's tempo (drum & bass in a house set) is not what a DJ would
+   * play next. Such records are left out like recently played ones, with the
+   * reason; a human may still pick one by hand.
+   */
+  maxStretch?: number
   /**
    * Records that may not be chosen for a reason the library does not show
    * (say, the file would not decode when its deck was prepared), with that
@@ -87,6 +97,31 @@ export interface EligibleRecord {
   prime: PrimeStructure
   beatsPerBar: number
 }
+
+/** Time-stretch that brings `bpm` to `targetBpm`, as a share: +0.05 = played 5% faster. */
+export const stretchOf = (bpm: number, targetBpm: number): number => targetBpm / bpm - 1
+
+/**
+ * Why a record is too far from the session tempo, or undefined when it is not
+ * (or tempo is not being considered). Says when the record would fit at half
+ * or double time, which is a grid choice the human makes in Prepare.
+ */
+export function tempoExclusion(bpm: number | undefined, targetBpm: number | undefined, maxStretch: number | undefined): string | undefined {
+  if (bpm === undefined || !(bpm > 0) || targetBpm === undefined || !(targetBpm > 0) || maxStretch === undefined || !(maxStretch > 0)) return undefined
+  const stretch = stretchOf(bpm, targetBpm)
+  if (Math.abs(stretch) <= maxStretch + 1e-9) return undefined
+  const limit = `${Math.round(maxStretch * 100)}%`
+  const fits = (candidate: number): boolean => Math.abs(stretchOf(candidate, targetBpm)) <= maxStretch + 1e-9
+  const hint = fits(bpm / 2)
+    ? ` At half time (${formatBpm(bpm / 2)}) it would fit: halve its grid (÷2) in Prepare.`
+    : fits(bpm * 2)
+      ? ` At double time (${formatBpm(bpm * 2)}) it would fit: double its grid (×2) in Prepare.`
+      : ''
+  return `${formatBpm(bpm)} BPM would be stretched ${formatSignedPercent(stretch)} to ${formatBpm(targetBpm)}, beyond the ±${limit} limit.${hint}`
+}
+
+const formatBpm = (bpm: number): string => (Math.abs(bpm - Math.round(bpm)) < 0.005 ? String(Math.round(bpm)) : bpm.toFixed(2))
+const formatSignedPercent = (share: number): string => `${share >= 0 ? '+' : '−'}${Math.abs(share * 100).toFixed(1)}%`
 
 function lookup(analyses: AnalysisLookup, recordId: RecordId): RecordAnalysis | undefined {
   const found = typeof analyses === 'function' ? analyses(recordId) : analyses.get(recordId)
@@ -266,6 +301,9 @@ export function selectNext(input: SelectionInput): SelectionDecision {
   // --- the eligible collection -------------------------------------------------
   const excludedOther: { recordId: RecordId; reason: string }[] = []
   const eligible = new Map<RecordId, EligibleRecord>()
+  // Playable, but too far from the session tempo: out of the machine's reach, still within a human's.
+  const offTempo = new Map<RecordId, EligibleRecord>()
+  const tempoOf = (e: EligibleRecord): string | undefined => tempoExclusion(e.record.prep.grid?.bpm, input.targetBpm, input.maxStretch)
   for (const recordId of new Set(playlist.recordIds)) {
     const record = byId.get(recordId)
     if (!record) {
@@ -274,8 +312,15 @@ export function selectNext(input: SelectionInput): SelectionDecision {
     }
     const barred = input.excluded?.get(recordId)
     const result = barred ?? toEligible(record, analyses)
-    if (typeof result === 'string') excludedOther.push({ recordId, reason: result })
-    else eligible.set(recordId, result)
+    if (typeof result === 'string') {
+      excludedOther.push({ recordId, reason: result })
+      continue
+    }
+    const tempo = tempoOf(result)
+    if (tempo) {
+      excludedOther.push({ recordId, reason: tempo })
+      offTempo.set(recordId, result)
+    } else eligible.set(recordId, result)
   }
   if (eligible.size === 0) {
     throw new NoPlayableRecordsError(
@@ -285,7 +330,14 @@ export function selectNext(input: SelectionInput): SelectionDecision {
         : excludedOther.some((entry) => input.excluded?.has(entry.recordId))
           ? // Some were prepared but barred by the caller; say why, since the library shows them as ready.
             `none of its ${plural(excludedOther.length, 'record')} can be played (${excludedOther.filter((entry) => input.excluded?.has(entry.recordId)).map((entry) => `${title(entry.recordId)}: ${entry.reason}`).join('; ')}).`
-          : `none of its ${plural(excludedOther.length, 'record')} is prepared and analysed.`,
+          : offTempo.size > 0
+            ? `every playable record is too far from ${input.targetBpm} BPM to stretch (more than ±${Math.round((input.maxStretch ?? 0) * 100)}%). Choose a target tempo nearer the records'.`
+            : `none of its ${plural(excludedOther.length, 'record')} is prepared and analysed.`,
+    )
+  }
+  if (offTempo.size > 0) {
+    rationale.push(
+      `Left out for tempo (more than ±${Math.round((input.maxStretch ?? 0) * 100)}% from ${input.targetBpm} BPM): ${[...offTempo.keys()].map(title).join(', ')}.`,
     )
   }
   rationale.push(
@@ -342,8 +394,12 @@ export function selectNext(input: SelectionInput): SelectionDecision {
     if (!playsAgo.has(history[i])) playsAgo.set(history[i], history.length - i)
   }
   const freshness = (id: RecordId): Freshness => freshnessOf(playsAgo.get(id), eligible.size, excludeCount)
-  const score = (e: EligibleRecord): CandidateScore =>
-    outgoingContext ? scoreCandidate(outgoingContext, e, freshness(e.record.id)) : unscored(e.record.id, freshness(e.record.id))
+  const score = (e: EligibleRecord): CandidateScore => {
+    const scored = outgoingContext ? scoreCandidate(outgoingContext, e, freshness(e.record.id)) : unscored(e.record.id, freshness(e.record.id))
+    const bpm = e.record.prep.grid?.bpm
+    if (bpm && input.targetBpm && input.targetBpm > 0) scored.notes.push(`Tempo ${formatBpm(bpm)} → ${formatBpm(input.targetBpm)} BPM: stretched ${formatSignedPercent(stretchOf(bpm, input.targetBpm))}.`)
+    return scored
+  }
   const candidates = pool.map(score)
   // Stable sort: equal totals keep playlist order, so the result never depends on engine quirks.
   candidates.sort((a, b) => b.total - a.total)
@@ -359,6 +415,11 @@ export function selectNext(input: SelectionInput): SelectionDecision {
     if (!found) {
       // A human may reach past the exclusion, and even outside the playlist, but never to an unplayable record.
       let entry = eligible.get(forcedId)
+      const stretched = offTempo.get(forcedId)
+      if (!entry && stretched) {
+        entry = stretched
+        rationale.push(`${title(forcedId)} is further from the session tempo than the machine would go (${tempoOf(stretched) ?? ''}); played anyway because a human asked for it.`)
+      }
       if (!entry) {
         const record = byId.get(forcedId)
         if (!record) throw new InvalidOverrideError(`Cannot play record ${forcedId}: it is not in the library.`)
@@ -426,4 +487,52 @@ export function selectNext(input: SelectionInput): SelectionDecision {
     candidates,
     rationale,
   }
+}
+
+export interface TempoSuggestion {
+  /** A whole BPM. */
+  bpm: number
+  /** How many of the tempos it brings within the stretch limit. */
+  fits: number
+  total: number
+  /** Largest stretch, as a share, among the records that fit. */
+  largestStretch: number
+}
+
+/**
+ * The session tempo to offer for a crate (README 9a asks for one to be set
+ * ahead of time; this is a starting point for that choice, never applied by
+ * itself): the whole BPM that brings the most records within `maxStretch`,
+ * and among those the one that stretches the furthest of them least. With a
+ * crate of 118, 122 and 130 that is 124. `current` wins a tie, so a tempo the
+ * human set is not argued with for nothing.
+ */
+export function suggestTargetBpm(bpms: readonly number[], maxStretch: number, current?: number, limits: { min: number; max: number } = { min: 60, max: 200 }): TempoSuggestion | null {
+  const tempos = bpms.filter((bpm) => Number.isFinite(bpm) && bpm > 0)
+  if (tempos.length === 0 || !(maxStretch > 0)) return null
+  const lo = Math.max(limits.min, Math.floor(Math.min(...tempos) * (1 - maxStretch)))
+  const hi = Math.min(limits.max, Math.ceil(Math.max(...tempos) * (1 + maxStretch)))
+  const judge = (target: number): TempoSuggestion => {
+    let fits = 0
+    let largestStretch = 0
+    for (const bpm of tempos) {
+      const stretch = Math.abs(stretchOf(bpm, target))
+      if (stretch > maxStretch + 1e-9) continue
+      fits++
+      largestStretch = Math.max(largestStretch, stretch)
+    }
+    return { bpm: target, fits, total: tempos.length, largestStretch }
+  }
+  const better = (a: TempoSuggestion, b: TempoSuggestion): boolean => a.fits > b.fits || (a.fits === b.fits && a.largestStretch < b.largestStretch - 1e-9)
+  let best: TempoSuggestion | null = null
+  for (let target = lo; target <= hi; target++) {
+    const candidate = judge(target)
+    if (!best || better(candidate, best)) best = candidate
+  }
+  if (best && current !== undefined && Number.isFinite(current) && current > 0) {
+    const mine = judge(current)
+    // The human's tempo stands unless the suggestion fits more records, or the same records clearly better (a percent less stretch).
+    if (mine.fits > best.fits || (mine.fits === best.fits && mine.largestStretch <= best.largestStretch + 0.01)) return mine
+  }
+  return best
 }

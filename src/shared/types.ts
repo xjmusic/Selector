@@ -131,6 +131,13 @@ export interface Preparation {
   primeDropMarkerId?: MarkerId
   /** The human has signed off: this record may be played. Requires a valid structure. */
   confirmed: boolean
+  /**
+   * Signed off from the suggestions in one go ("Accept suggestions" for a
+   * whole crate) without the record being opened: the human chose to trust
+   * the analysis, but has not checked it by ear. Only meaningful while
+   * `confirmed`; a confirmation in Prepare clears it.
+   */
+  quick?: boolean
   notes?: string
 }
 
@@ -270,6 +277,12 @@ export interface Settings {
   /** Share of the collection (most recently played) excluded from selection (README 9c). */
   recentExclusionRatio: number
   /**
+   * Largest time-stretch, in percent either way, at which the machine picks a
+   * record (README 9a). Records further from the target tempo are left out of
+   * automatic selection, with the reason; a human can still pick one by hand.
+   */
+  maxStretchPercent: number
+  /**
    * Last playlist used for playback. Only a hint: the playlist may have been
    * deleted since, or belong to a library that is no longer the open one, so
    * every reader must look it up and carry on without it when it is not there.
@@ -294,6 +307,7 @@ export const DEFAULT_SETTINGS: Settings = {
   lockLeadBeats: 32,
   masterGain: 0.9,
   recentExclusionRatio: 0.5,
+  maxStretchPercent: 10,
 }
 
 // ---------------------------------------------------------------------------

@@ -107,6 +107,8 @@ export function sanitisePrep(input: unknown, context: { hasAudio: boolean }): Pr
     markers,
     ...(primeDropMarkerId ? { primeDropMarkerId } : {}),
     confirmed,
+    // Only a confirmed record can have been confirmed without being heard.
+    ...(confirmed && prep.quick === true ? { quick: true } : {}),
     ...(notes ? { notes } : {}),
   }
 }

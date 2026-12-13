@@ -144,6 +144,18 @@ describe('pickPrime: "this is my favourite part" in one act', () => {
     expect(valid(result.prep)).toBe(true)
   })
 
+  it('pressed in the intro, before every label, takes the most likely signature drop instead of making bar 1 a drop', () => {
+    const prep = drafted()
+    const result = pickPrime(prep, 0, { ...context, candidateBeats: [48 * 4, 24 * 4] })
+    expect(shape(result.prep)).toBe('b16? d24? b40? d48* b80?')
+    expect(result).toMatchObject({ createdDrop: false, addedBreaks: 0, tookSuggested: true })
+    expect(valid(result.prep)).toBe(true)
+    // Without a ranking, the first suggested drop.
+    expect(shape(pickPrime(drafted(), 3 * 4, context).prep)).toBe('b16? d24* b40? d48? b80?')
+    // With nothing suggested there is nothing to take: the drop is made where the human is.
+    expect(pickPrime(empty(), 0, context)).toMatchObject({ createdDrop: true, tookSuggested: false })
+  })
+
   it('always leaves a valid structure when there is room: near the start, near the end, off the default downbeat', () => {
     expect(valid(pickPrime(empty(), 2 * 4, context).prep)).toBe(true)
     expect(shape(pickPrime(empty(), 2 * 4, context).prep)).toBe('b0? d2* b18?')
