@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing tag to build and upload, e.g. v0.1.0
+        description: Existing tag to build and upload, e.g. v0.1.1
         required: true
         type: string
 
@@ -280,6 +280,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Only the release notes are needed from the repository: docs/release-notes/<tag>.md
+      # becomes the body of a new release (see the last step).
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          sparse-checkout: docs/release-notes
+          sparse-checkout-cone-mode: true
+
       - name: Download the binaries of all platforms
         uses: actions/download-artifact@v8
         with:
@@ -308,7 +316,21 @@ jobs:
           if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
             echo "Release $RELEASE_TAG exists; its notes and settings are kept and its assets replaced."
           else
+            # The written notes for this tag lead the release body; a prerelease such as
+            # v0.2.0-rc.1 uses the notes of v0.2.0 when it has none of its own, so a rehearsal
+            # shows what the release will say. GitHub appends its generated list of pull
+            # requests below a given body, and uses only that list when there is no file.
             flags=(--title "XJ Selector $APP_VERSION" --generate-notes --verify-tag)
+            notes=""
+            for candidate in "docs/release-notes/$RELEASE_TAG.md" "docs/release-notes/${RELEASE_TAG%%-*}.md"; do
+              if [[ -f "$candidate" ]]; then notes="$candidate"; break; fi
+            done
+            if [[ -n "$notes" ]]; then
+              echo "Release notes: $notes, followed by the generated notes."
+              flags+=(--notes-file "$notes")
+            else
+              echo "::notice::No docs/release-notes/$RELEASE_TAG.md; the release gets generated notes only."
+            fi
             if [[ "$PRERELEASE" == "true" ]]; then flags+=(--prerelease); fi
             gh release create "$RELEASE_TAG" "${flags[@]}"
           fi
