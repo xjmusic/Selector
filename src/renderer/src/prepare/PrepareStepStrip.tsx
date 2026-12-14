@@ -27,7 +27,7 @@ const ACTION_TEST_ID: Record<PrepareStepId, string> = {
 }
 
 const STEP_HINT: Record<PrepareStepId, string> = {
-  grid: 'Go to the first bar and play it with the click',
+  grid: 'Go to where the drums come in and play it with the click',
   prime: 'Jump to the most likely Prime Drop',
   breaks: 'Show the breaks either side of the Prime Drop',
   confirm: 'Show the breaks either side of the Prime Drop',
@@ -81,7 +81,7 @@ export function PrepareSteps({ steps, current, copy, actionDisabled, confirming,
             <Glyph name="check" size={14} />
           </span>
         )}
-        <span className="prep-steps-text" data-testid="prepare-step-help" title={copy.help}>
+        <span className="prep-steps-text" data-testid="prepare-step-help" data-keep-clear title={copy.help}>
           {copy.help}
         </span>
         {current === null ? (

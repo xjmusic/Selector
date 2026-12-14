@@ -9,7 +9,8 @@ import { clamp01 } from './format'
 
 export type KeyMode = KeyEstimate['mode']
 
-export const NOTE_NAMES: readonly string[] = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
+/** Flat-leaning spellings (Db, Eb, Ab, Bb), as Serato, Rekordbox and Beatport show keys; the same as the key detector's. */
+export const NOTE_NAMES: readonly string[] = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B']
 
 export interface CamelotCode {
   /** 1..12 */

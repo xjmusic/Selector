@@ -238,10 +238,11 @@ describe('loading the first records ahead of Start', () => {
     await settle()
     expect(r.engine.calls.init).toBeGreaterThan(0)
     expect(r.view().status).toBe('idle')
-    expect(r.view().primed).toEqual({ playlistId: r.lib.playlist.id, total: 2, ready: 2, progress: 1, settled: true })
+    expect(r.view().primed).toEqual({ playlistId: r.lib.playlist.id, total: 2, ready: 2, progress: 1, settled: true, firstRecordId: expect.any(String) })
     const primedRecords = r.engine.preparedRecords.map((p) => p.recordId)
     const primedPlays = r.engine.preparedRecords.map((p) => p.playId)
     expect(primedRecords).toHaveLength(2)
+    expect(r.view().primed?.firstRecordId).toBe(primedRecords[0])
 
     expect(await r.controller.start(r.lib.playlist.id)).toEqual({ ok: true })
     await settle()
@@ -253,6 +254,22 @@ describe('loading the first records ahead of Start', () => {
     for (const playId of primedPlays) expect(r.engine.calls.release).toContain(playId)
     expect(view.primed).toBeNull()
     expect([...r.engine.decks.keys()].sort()).toEqual([view.currentPlayId, view.upcomingPlayId].sort())
+  })
+
+  it('draws another opener on request, and Start opens with that one', async () => {
+    const r = rig(randomLibrary(7, 8), { seed: 3 })
+    await r.controller.prime(r.lib.playlist.id)
+    await settle()
+    const before = r.view().primed?.firstRecordId
+    expect(before).toBeTruthy()
+    await r.controller.rerollOpener(r.lib.playlist.id)
+    await settle()
+    const after = r.view().primed?.firstRecordId
+    expect(after).toBeTruthy()
+    expect(after).not.toBe(before)
+    expect(await r.controller.start(r.lib.playlist.id)).toEqual({ ok: true })
+    await settle()
+    expect(r.view().session.plays[0].recordId).toBe(after)
   })
 
   it('reports honest progress while it loads, and a record that could not be loaded', async () => {
@@ -302,6 +319,32 @@ describe('loading the first records ahead of Start', () => {
     expect(r.engine.calls.prepare).toHaveLength(4)
     expect(r.engine.calls.release).toHaveLength(2)
     expect(r.engine.decks.size).toBe(2)
+  })
+
+  it('draws the opener again when more records become playable before Start (suggestions accepted one by one)', async () => {
+    const r = rig(standardLibrary(), { seed: 4 })
+    const confirmed = new Map(r.lib.records.map((record) => [record.id, record.prep.confirmed]))
+    // Only the first record is playable yet: the opener can be nothing else.
+    r.lib.records.forEach((record, index) => {
+      if (index > 0) record.prep.confirmed = false
+    })
+    await r.controller.prime(r.lib.playlist.id)
+    await settle()
+    expect(r.view().primed?.firstRecordId).toBe(r.lib.records[0].id)
+    const firstPrepares = r.engine.calls.prepare.length
+
+    // The same records still: left alone.
+    await r.controller.prime(r.lib.playlist.id)
+    await settle()
+    expect(r.engine.calls.prepare).toHaveLength(firstPrepares)
+
+    // The others are accepted: what was loaded is let go and the picks are drawn again from all of them.
+    for (const record of r.lib.records) record.prep.confirmed = confirmed.get(record.id) ?? true
+    await r.controller.prime(r.lib.playlist.id)
+    await settle()
+    expect(r.engine.calls.prepare.length).toBeGreaterThan(firstPrepares)
+    expect(r.engine.calls.release.length).toBeGreaterThan(0)
+    expect(r.view().primed?.total).toBe(2)
   })
 
   it('does nothing while a session is playing, and nothing for a playlist with nothing to play', async () => {
@@ -1076,7 +1119,8 @@ describe('live controls', () => {
     expect(userLog()).toHaveLength(3)
     expect(userLog().join('\n')).toContain('Mid EQ of')
     expect(userLog().join('\n')).toContain('62%')
-    expect(userLog().join('\n')).toContain('low-pass 50%')
+    // The same units the knob shows (a cutoff in Hz), not a share of its travel.
+    expect(userLog().join('\n')).toMatch(/Filter of "Track B" set to low-pass \d+(\.\d)? k?Hz\./)
 
     r.controller.pitchDip('current', 0.92)
     r.controller.pitchDip('current', 0.88)

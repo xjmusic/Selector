@@ -7,7 +7,14 @@ import { SHORT_CHOICE_SEC, choiceWindowSec } from '../session/plan'
 import { sessionActions, useSession } from '../session/store'
 import { matchesText, useLibrary } from '../state/library'
 import { isTypeAheadKey } from '../components/keyTarget'
-import { toast } from '../state/toasts'
+import { attempt, toast } from '../state/toasts'
+import { ConfirmDialog } from '../components/Modal'
+import { acceptQuick, planQuickAccept } from '../prepare/quickAccept'
+import { usePrepare } from '../prepare/session'
+import { formatStretch, stretchPercent } from './mixModel'
+
+/** A hand pick stretched further than this (as a share) is asked about first: it sounds like an effect, not a mix. */
+export const CONFIRM_STRETCH = 0.15
 
 const MODE_LABEL: Record<SelectionMode, string> = {
   'first-random': 'First record · random',
@@ -55,6 +62,9 @@ export function DecisionPanel() {
   const [search, setSearch] = useState('')
   const [expanded, setExpanded] = useState<RecordId | null>(null)
   const [busy, setBusy] = useState(false)
+  const [confirmPick, setConfirmPick] = useState<{ recordId: RecordId; stretch: number; bpm: number } | null>(null)
+  const history = useSession((s) => s.session.history)
+  const openInPrepare = usePrepare((s) => s.recordId)
 
   const upcoming = plays.find((p) => p.id === upcomingPlayId)
   const current = plays.find((p) => p.id === currentPlayId)
@@ -73,8 +83,14 @@ export function DecisionPanel() {
       ? `Locked in: its transition starts in ${lock?.beatsUntilStart ?? 0} beats, too close to change the record. The fades stay editable on the timeline.`
       : ''
 
-  const pick = async (recordId: RecordId): Promise<void> => {
+  const pick = async (recordId: RecordId, confirmed = false): Promise<void> => {
     if (!canChange || busy) return
+    const bpm = byId.get(recordId)?.prep.grid?.bpm
+    const stretch = bpm && targetBpm > 0 ? targetBpm / bpm - 1 : 0
+    if (!confirmed && bpm && Math.abs(stretch) > CONFIRM_STRETCH) {
+      setConfirmPick({ recordId, stretch, bpm })
+      return
+    }
     setBusy(true)
     try {
       const result = await sessionActions.overrideNext(recordId)
@@ -86,7 +102,8 @@ export function DecisionPanel() {
   }
   const reroll = (): void => {
     const result = sessionActions.reroll()
-    if (!result.ok) toast.error(result.reason)
+    // Nothing went wrong: there was simply nothing else to offer. Said as information, not as an error.
+    if (!result.ok) toast.info(result.reason)
   }
   const switchPlaylist = async (playlistId: PlaylistId): Promise<void> => {
     if (playlistId === sessionPlaylistId) return
@@ -127,6 +144,34 @@ export function DecisionPanel() {
 
   const selection = shown?.selection
   const chosenRecord = shown ? byId.get(shown.recordId) : undefined
+  // The chosen record is the only candidate: a reroll could only offer it again.
+  const nothingElse = Boolean(upcoming && selection && selection.candidates.length <= 1)
+  const rerollTitle = !canChange
+    ? lockReason
+    : nothingElse
+      ? 'Nothing else to offer: every other playable record was played too recently or is too far from the tempo. Accept suggestions or prepare more records.'
+      : 'Ask for a different next record (R)'
+  // A record heard earlier in this set is coming round again: say so, and offer the quickest way to more records.
+  const repeatsNext = Boolean(upcoming && current && upcoming.recordId !== current.recordId && history.includes(upcoming.recordId))
+  const playlistRecords = useMemo(() => {
+    if (!sessionPlaylist) return []
+    const ids = new Set(sessionPlaylist.recordIds)
+    return library.records.filter((record) => ids.has(record.id))
+  }, [sessionPlaylist, library.records])
+  const quickPlan = repeatsNext ? planQuickAccept(playlistRecords, getAnalysisCached, openInPrepare) : null
+  const acceptMore = async (): Promise<void> => {
+    if (!quickPlan || quickPlan.ready.length === 0 || busy) return
+    setBusy(true)
+    try {
+      await attempt('Could not accept the suggestions', async () => {
+        const result = await acceptQuick(quickPlan.ready)
+        if (result.accepted.length > 0) toast.success(`${result.accepted.length} more ${result.accepted.length === 1 ? 'record is' : 'records are'} ready to play, marked "not heard". The next pick can use them.`)
+        else if (result.refused.length > 0) toast.info(`No record could be prepared from its suggestions: ${result.refused[0].reason}.`)
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
 
   return (
     <section className="pf-panel pf-decision" aria-label="Next record" data-testid="perform-decision">
@@ -150,7 +195,7 @@ export function DecisionPanel() {
             data-tutorial="perform-lock"
             title={`${locked ? `Locked: the transition starts in ${lock.beatsUntilStart} beats.` : `Locks in ${lock.beatsUntilLock} beats (${lock.secondsUntilLock} s).`} The choice of record can change until there is no longer enough time before it starts (README 10).`}
           >
-            {locked ? `LOCKED · starts in ${lock.beatsUntilStart}` : `locks in ${lock.secondsUntilLock}s · ${lock.beatsUntilLock} beats`}
+            {locked ? `LOCKED · ${lock.beatsUntilStart} beats` : `locks in ${lock.secondsUntilLock}s`}
           </span>
         )}
       </header>
@@ -168,10 +213,41 @@ export function DecisionPanel() {
                 {chosenRecord?.prep.grid ? ` · ${chosenRecord.prep.grid.bpm.toFixed(1)} BPM` : ''}
               </div>
             </div>
-            <button type="button" className="btn btn-primary btn-sm" onClick={reroll} disabled={!canChange || busy} title={canChange ? 'Ask for a different next record (R)' : lockReason} data-testid="perform-reroll" data-tutorial="perform-reroll">
+            <button type="button" className="btn btn-primary btn-sm" onClick={reroll} disabled={!canChange || busy || nothingElse} title={rerollTitle} data-testid="perform-reroll" data-tutorial="perform-reroll">
               Reroll
             </button>
           </div>
+        )}
+        {repeatsNext && upcoming && (
+          <div className="pf-note pf-note-warn pf-running-low" data-testid="perform-running-low">
+            <span>
+              <strong>Running low:</strong> “{recordLabel(byId.get(upcoming.recordId), upcoming.recordId)}” repeats next. It was already played in this set.
+            </span>
+            {quickPlan && quickPlan.ready.length > 0 && (
+              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void acceptMore()} data-testid="perform-running-low-accept">
+                Accept suggestions for {quickPlan.ready.length} {quickPlan.ready.length === 1 ? 'record' : 'records'}
+              </button>
+            )}
+          </div>
+        )}
+        {confirmPick && (
+          <ConfirmDialog
+            title={`Play “${recordLabel(byId.get(confirmPick.recordId), confirmPick.recordId)}” at ${formatStretch(stretchPercent(confirmPick.bpm, targetBpm))}?`}
+            message={
+              <p>
+                It is <span className="num">{confirmPick.bpm.toFixed(confirmPick.bpm % 1 === 0 ? 0 : 1)}</span> BPM. Stretched to <span className="num">{targetBpm}</span> BPM it plays{' '}
+                <span className="num">{Math.abs(confirmPick.stretch * 100).toFixed(1)}%</span> {confirmPick.stretch > 0 ? 'faster' : 'slower'}, which is heard as an effect, and its groove is unlikely to line up for the
+                low swap.
+              </p>
+            }
+            confirmLabel="Play it next anyway"
+            onConfirm={() => {
+              const recordId = confirmPick.recordId
+              setConfirmPick(null)
+              void pick(recordId, true)
+            }}
+            onClose={() => setConfirmPick(null)}
+          />
         )}
         {upcoming && locked && <p className="pf-note pf-note-warn">{lockReason}</p>}
 

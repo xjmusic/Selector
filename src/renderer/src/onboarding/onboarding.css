@@ -177,7 +177,8 @@ body:has(.modal-scrim) .coach-layer,
   color: var(--text-1);
   font-size: var(--text-s);
   line-height: 1.45;
-  pointer-events: auto;
+  /* Clicks go through the tip to whatever is under it: someone who clicks before reading still hits the control. */
+  pointer-events: none;
 }
 
 .coach-callout[hidden] {
@@ -225,6 +226,8 @@ body:has(.modal-scrim) .coach-layer,
 .coach-callout-close {
   position: relative;
   flex: none;
+  /* The one part of a tip that takes clicks. */
+  pointer-events: auto;
   width: 20px;
   height: 20px;
   margin: -2px -2px 0 0;

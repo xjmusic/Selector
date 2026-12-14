@@ -377,6 +377,13 @@
   --pill-bg: var(--status-prepared-dim);
 }
 
+/* Plays, but nobody has checked it by ear yet: an amber outline, so it reads as "needs a check", not as done. */
+.pill-unheard {
+  --pill-fg: var(--status-acquired);
+  --pill-bg: transparent;
+  box-shadow: inset 0 0 0 1px var(--status-acquired);
+}
+
 .pill-ok {
   --pill-fg: var(--ok);
   --pill-bg: var(--ok-dim);

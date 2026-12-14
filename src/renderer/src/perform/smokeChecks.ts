@@ -83,10 +83,22 @@ registerSmokeCheck(
       // --- the first records are loaded while pre-flight is on screen -------------------------
       const primedLine = (): HTMLElement | null => query<HTMLElement>('[data-testid="perform-primed"]')
       const loadedLine = await smokeWaitFor('the first two records to be loaded ahead of Start', () => (primedLine()?.dataset.settled === 'true' ? primedLine() : null), 20000)
-      smokeAssert(loadedLine.textContent === 'The first 2 records are loaded.', `the loading line reads "${loadedLine.textContent}"`)
+      const loadedWords = loadedLine.firstElementChild?.textContent
+      smokeAssert(loadedWords === 'The first 2 records are loaded.', `the loading line reads "${loadedWords}"`)
       smokeAssert(!/stretching\s*\d|\d\s*%\s*stretch/i.test(query('[data-testid="perform-screen"]')?.textContent ?? ''), 'pre-flight reports progress as a percentage of stretching')
       smokeAssert(view().primed?.ready === 2 && view().status !== 'preparing', 'loading ahead changed the session status')
       smokeAssert(preparedBytes() > 0, 'nothing is held prepared although two records were loaded')
+      // Start stays on screen at any window height (the guide's "press Start" must never point below the fold).
+      const startBox = query<HTMLElement>('[data-testid="perform-start"]')?.getBoundingClientRect()
+      smokeAssert(startBox && startBox.bottom <= window.innerHeight && startBox.top >= 0, `Start is off screen (top ${startBox?.top}, bottom ${startBox?.bottom}, window ${window.innerHeight})`)
+      // The opener is named before Start, and another can be drawn: the records are let go and loaded again.
+      const opener = query<HTMLElement>('[data-testid="perform-opener"]')?.textContent ?? ''
+      smokeAssert(SPECS.some((spec) => spec.title === opener), `pre-flight names the opener "${opener}"`)
+      smokeAssert(opener === useLibrary.getState().library.records.find((r) => r.id === view().primed?.firstRecordId)?.title, 'the opener named is not the record loaded first')
+      query<HTMLButtonElement>('[data-testid="perform-reroll-opener"]')?.click()
+      await smokeWaitFor('another opener to be drawn and loaded', () => primedLine()?.dataset.settled === 'true' && view().primed?.ready === 2 && view().primed?.firstRecordId !== undefined, 20000)
+      const reopened = query<HTMLElement>('[data-testid="perform-opener"]')?.textContent ?? ''
+      smokeAssert(reopened !== opener, `"Another opener" kept "${opener}" although three records are playable`)
       // Leaving without starting gives the memory back; coming back loads again.
       useNav.getState().go('library')
       await smokeWaitFor('the loaded records to be let go on leaving Perform', () => view().primed === null && preparedBytes() === 0)
@@ -128,6 +140,15 @@ registerSmokeCheck(
       smokeAssert(query('[data-testid="perform-candidates"] tr.is-chosen'), 'the chosen candidate is not highlighted')
       smokeAssert(query<HTMLButtonElement>('[data-testid="perform-reroll"]')?.disabled === false, 'Reroll is disabled although the next record is not locked in')
       smokeAssert(query('[data-testid="perform-deck-current"]') && query('[data-testid="perform-deck-upcoming"]'), 'the current and upcoming deck strips are not both shown')
+      // The live surface fits the window: nothing scrolls the whole screen, and every strip shows its kills and roll pads.
+      const surface = query<HTMLElement>('[data-testid="perform-screen"]')
+      const main = surface?.closest<HTMLElement>('.app-main')
+      smokeAssert(surface && main && main.scrollHeight <= main.clientHeight + 1, `the live surface scrolls the screen (${main?.scrollHeight} px in ${main?.clientHeight})`)
+      for (const deck of document.querySelectorAll<HTMLElement>('.pf-deck')) {
+        smokeAssert(deck.scrollHeight <= deck.clientHeight + 1, `a deck strip scrolls (${deck.scrollHeight} px in ${deck.clientHeight}) at a ${window.innerWidth} x ${window.innerHeight} window`)
+        const roll = deck.querySelector<HTMLElement>('.pf-pad-roll')?.getBoundingClientRect()
+        smokeAssert(roll && roll.bottom <= window.innerHeight, 'the roll pads are below the bottom of the window')
+      }
 
       // --- drag a fade corner through the canvas -----------------------------------------------
       const transitionNow = (): Transition => {
@@ -187,6 +208,15 @@ registerSmokeCheck(
       smokeAssert(controls().kill.high === true, 'the kill switch did not engage')
       kill.click()
       smokeAssert(controls().kill.high === false, 'the kill switch did not release')
+      // A mouse kill cuts on press, not on release (a held press was late by the length of the hold).
+      const killRect = kill.getBoundingClientRect()
+      pointer(kill, 'pointerdown', killRect.left + 4, killRect.top + 4)
+      smokeAssert(controls().kill.high === true, 'the kill switch did not engage the moment it was pressed')
+      pointer(kill, 'pointerup', killRect.left + 4, killRect.top + 4)
+      kill.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+      smokeAssert(controls().kill.high === true, 'releasing the mouse after a press toggled the kill a second time')
+      pointer(kill, 'pointerdown', killRect.left + 4, killRect.top + 4)
+      smokeAssert(controls().kill.high === false, 'a second press did not release the kill')
 
       const dip = query<HTMLButtonElement>('[data-testid="perform-dip-current"]')
       smokeAssert(dip, 'the pitch-dip pad of the current deck is missing')

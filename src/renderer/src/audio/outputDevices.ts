@@ -206,7 +206,20 @@ function noteToSinks(message: string): void {
 
 const mediaDevices = (): MediaDevices | undefined => (typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined)
 
-async function refreshNow(choice: AudioOutputChoice | null): Promise<void> {
+/**
+ * The choice the last enumeration resolved, to tell "the hardware changed under the same choice" (worth a warning)
+ * from "the human chose another device" (not).
+ */
+let resolvedChoice: AudioOutputChoice | null = null
+let resolvedOnce = false
+
+/**
+ * Lists the devices and routes to the choice held in the store *when the list arrives*. It never writes the choice:
+ * a choice that arrives while `enumerateDevices` is pending (the saved setting at start-up, racing a picker's mount
+ * refresh) must not be overwritten by the value this run started with. That overwrite was how the saved device was
+ * forgotten on every relaunch.
+ */
+async function refreshNow(): Promise<void> {
   const media = mediaDevices()
   let infos: DeviceInfoLike[] = []
   try {
@@ -216,11 +229,12 @@ async function refreshNow(choice: AudioOutputChoice | null): Promise<void> {
   }
   const devices = outputsOf(infos)
   const previous = useOutputDevices.getState()
+  const choice = previous.choice
   const resolved = resolveSink(choice ?? undefined, devices)
   const cueChoice = previous.cueChoice
   const cue = cueChoice ? resolveSink(cueChoice, devices) : null
   const cueSinkId = cue && !cue.missing ? cue.sinkId : null
-  useOutputDevices.setState({ devices, choice, sinkId: resolved.sinkId, missing: resolved.missing, listed: true, cueSinkId, cueMissing: cue?.missing ?? false })
+  useOutputDevices.setState({ devices, sinkId: resolved.sinkId, missing: resolved.missing, listed: true, cueSinkId, cueMissing: cue?.missing ?? false })
   if (cue?.rewrite) void window.selector.settings.set({ cueOutput: cue.rewrite }).catch(() => undefined)
   const auditionBefore = auditionSinkOf(previous)
   const auditionNow = auditionSinkOf({ sinkId: resolved.sinkId, cueSinkId })
@@ -233,8 +247,11 @@ async function refreshNow(choice: AudioOutputChoice | null): Promise<void> {
     // Found under a new id: remember it, so the next launch matches without the detour.
     void window.selector.settings.set({ audioOutput: resolved.rewrite }).catch(() => undefined)
   }
-  const sameChoice = previous.choice?.deviceId === choice?.deviceId || (previous.choice?.label !== undefined && previous.choice.label === choice?.label)
-  if (previous.listed && sameChoice && choice) {
+  const sameChoice = resolvedChoice?.deviceId === choice?.deviceId || (resolvedChoice?.label !== undefined && resolvedChoice.label === choice?.label)
+  const hardwareOnly = resolvedOnce && sameChoice
+  resolvedChoice = choice
+  resolvedOnce = true
+  if (previous.listed && hardwareOnly && choice) {
     // The human did nothing; the hardware changed under the session. Say so wherever they may be looking.
     if (resolved.missing && !previous.missing) {
       const message = `Audio output "${choice.label}" was disconnected. Playing through the system default until it is back.`
@@ -262,7 +279,7 @@ export function refreshOutputDevices(choice: AudioOutputChoice | null = useOutpu
     try {
       do {
         refreshQueued = false
-        await refreshNow(useOutputDevices.getState().choice)
+        await refreshNow()
       } while (refreshQueued)
     } finally {
       refreshing = null

@@ -101,8 +101,9 @@ function publish(view: GuideView | null): void {
     lastViewJson = json
     useOnboarding.setState({ view })
   }
-  // Both bonus prompts done: the completion moment has made its point; it leaves by itself a little later.
-  const finished = view?.tone === 'done' && view.bonus?.touched === true && view.bonus.planEdited === true
+  // Both bonus prompts done: the completion moment has made its point; it leaves by itself a little later, but never
+  // while a set is playing: the bar going would move every control under the DJ's hand by its height.
+  const finished = view?.tone === 'done' && view.bonus?.touched === true && view.bonus.planEdited === true && useSession.getState().status !== 'playing'
   if (finished && celebrationTimer === null) celebrationTimer = setTimeout(() => void finishCelebration(), 8000)
   if (!finished && celebrationTimer !== null) {
     clearTimeout(celebrationTimer)

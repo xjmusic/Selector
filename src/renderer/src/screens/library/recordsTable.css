@@ -122,6 +122,15 @@
     width: 56px;
   }
 
+  /* "130?" and "10A" in the mono face with this padding; every pixel saved here goes to the titles. */
+  .records-table .col-bpm {
+    width: 58px;
+  }
+
+  .records-table .col-key {
+    width: 50px;
+  }
+
   /* Wide enough for the longest pill, "Can't read file". */
   .records-table .col-status {
     width: 138px;
@@ -135,4 +144,9 @@
   .records-table .col-actions {
     width: 108px;
   }
+}
+
+/* No record shown has markers yet: the column keeps its header and a dash, nothing more. */
+.records-table.is-unmarked .col-markers {
+  width: 84px;
 }

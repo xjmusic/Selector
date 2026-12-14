@@ -59,6 +59,8 @@ describe('hit-testing', () => {
     expect(point.x).toBeCloseTo(xOfBeat(view, 106))
     expect(point.y).toBeCloseTo(levelY(layout.auto.mid, 1))
     expect(hitTestHandle(handles, view, layout, point.x + 3, point.y + 2)?.id).toBe(target.id)
+    // A near miss of a moving target still grabs it, as a cue point would (12 px off, about a finger's width).
+    expect(hitTestHandle(handles, view, layout, point.x + 9, point.y - 8)?.id).toBe(target.id)
     expect(hitTestHandle(handles, view, layout, point.x + 40, point.y)).toBeNull()
     expect(hitTestHandle(handles, view, layout, point.x, layout.lanes[0].y + 5)).toBeNull()
   })

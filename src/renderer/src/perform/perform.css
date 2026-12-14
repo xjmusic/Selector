@@ -294,7 +294,8 @@
 
 .pf-bottom {
   flex: none;
-  height: clamp(372px, 47%, 440px);
+  /* 384 px holds a full strip whose facts wrap to three lines (the 1440 x 900 window): at 372 its last row scrolled. */
+  height: clamp(384px, 47%, 440px);
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(336px, 0.56fr);
   gap: var(--space-3);
@@ -346,6 +347,8 @@
 .pf-panel-head {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
   align-items: center;
   gap: var(--space-3);
   min-height: 32px;
@@ -1530,8 +1533,30 @@
 
 .pf-pre-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-4);
+  gap: var(--space-3) var(--space-4);
+  /* Stays at the foot of the visible part of the card while the rest scrolls: Start is never below the fold. */
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin: 0 calc(-1 * var(--space-6));
+  padding: var(--space-3) var(--space-6);
+  background: var(--surface-2);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.pf-pre-actions-quick {
+  margin-left: auto;
+}
+
+.pf-pre-opener {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 420px;
 }
 
 /* Tempo and output side by side while there is room: both are checked before Start, neither is a step of its own. */
@@ -1796,4 +1821,49 @@
 
 .pf-compact .pf-knobs {
   gap: 2px;
+}
+
+/* "Running low": the next record repeats one already played; the way to more records sits right beside it. */
+.pf-running-low {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+/*
+ * Short windows (the 1100 x 700 minimum leaves the surface 578 px). Without this the timeline's 230 px and the
+ * strips' 372 px did not fit, so the whole screen scrolled: the kills and the roll pads sat below the fold, and
+ * focusing "Pick manually" scrolled the surface away. Here the timeline gives up some lane height (its lanes
+ * keep their 24 px minimum) and the strips lose what a DJ reads elsewhere: meter, trim and crossovers are in the record's
+ * "Structure insights" details, and the scrub strip and pads get a little thinner.
+ */
+@media (max-height: 760px) {
+  .pf-timeline {
+    min-height: 196px;
+  }
+
+  .pf-bottom {
+    height: clamp(316px, calc(100% - 262px), 440px);
+  }
+
+  .pf-facts > .pf-fact-minor {
+    display: none;
+  }
+
+  .pf-facts {
+    row-gap: 0;
+  }
+
+  .pf-scratch {
+    height: 24px;
+  }
+
+  .pf-pad {
+    height: 22px;
+  }
+
+  .pf-more {
+    padding: 0;
+  }
 }

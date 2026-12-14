@@ -37,6 +37,28 @@ export const MIN_EXPECTED_MARKERS = 6
 export const MAX_EXPECTED_MARKERS = 20
 /** A runway shorter than this leaves too little room to choreograph a transition. */
 export const MIN_RUNWAY_BARS = 8
+/**
+ * Below this many bars a file is a stab, a drop-in or an ident, not a record to mix: there is no room for one
+ * 4-bar phrase each of Preprime Break, Prime Drop and Postprime Break. About 22 seconds at 128 BPM, so a short
+ * radio edit or a 45-second jingle still qualifies; runways shorter than comfortable are warnings, not this.
+ */
+export const MIN_MIXABLE_BARS = 12
+/** Tempo assumed for the length check before the record has a grid. */
+const ASSUMED_BPM = 120
+
+/** True when the audio is too short to mix at all (see MIN_MIXABLE_BARS). Unknown length is not too short. */
+export function isTooShortToMix(durationSec: number | undefined, bpm: number | undefined, beatsPerBar = 4): boolean {
+  if (durationSec === undefined || !(durationSec > 0)) return false
+  const tempo = bpm !== undefined && bpm > 0 ? bpm : ASSUMED_BPM
+  return (durationSec * tempo) / 60 < MIN_MIXABLE_BARS * Math.max(1, beatsPerBar)
+}
+
+/** "Too short to mix (0:12): …", the one thing worth saying about such a file. */
+export function tooShortMessage(durationSec: number): string {
+  const whole = Math.round(durationSec)
+  const clock = `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
+  return `Too short to mix (${clock}): XJ Selector needs room for a Preprime Break, a Prime Drop and a Postprime Break, at least ${MIN_MIXABLE_BARS} bars in all.`
+}
 
 /** Used only to keep deriving sections when the meter itself is invalid (which is reported as an error). */
 const FALLBACK_METER: Meter = { beatsPerBar: 4, beatUnit: 4, downbeatOffset: 0 }
@@ -190,6 +212,7 @@ function findPrime(
     })
   }
   if (!preprime || !postprime) return { primeMarker, preprime, postprime }
+  const nextDrop = markers.find((m) => m.kind === 'drop' && m.beat > postprime.beat)
   return {
     primeMarker,
     preprime,
@@ -201,6 +224,7 @@ function findPrime(
       mixInBeats: primeMarker.beat - preprime.beat,
       primeBeats: postprime.beat - primeMarker.beat,
       mixOutBeats: beatCount > 0 ? beatCount - postprime.beat : 0,
+      ...(nextDrop ? { postprimeBreakBeats: nextDrop.beat - postprime.beat } : {}),
     },
   }
 }
@@ -284,7 +308,9 @@ function addWarnings(
     issues.push({
       severity: 'warning',
       code: 'markers.count',
-      message: `${plural(prep.markers.length, 'marker')} set; a record usually needs about a dozen Drops and Breaks.`,
+      // README 8c asks for about a dozen; records prepared from suggestions often carry fewer and play fine, so this
+      // reads as advice rather than as something missing.
+      message: `${plural(prep.markers.length, 'marker')} set; most records have 6 to 12 Drops and Breaks, and more labels give the planner more places to mix.`,
     })
   }
   if (markers.length > 0 && markers[0].beat === 0) {
@@ -304,7 +330,13 @@ function addWarnings(
         message: `Only ${formatBars(prime.mixInBeats / meter.beatsPerBar)} from the Preprime Break to the Prime Drop; transitions into this record will be rushed (${MIN_RUNWAY_BARS} bars or more is comfortable).`,
       })
     }
-    if (beatCount > 0 && prime.mixOutBeats < minRunway) {
+    if (prime.postprimeBreakBeats !== undefined && prime.postprimeBreakBeats < minRunway && prime.postprimeBreakBeats < prime.mixOutBeats) {
+      issues.push({
+        severity: 'warning',
+        code: 'runway.postprime.short',
+        message: `The Postprime Break is only ${formatBars(prime.postprimeBreakBeats / meter.beatsPerBar)} before the next Drop; the mix out of this record ends there, so transitions out of it will be short (${MIN_RUNWAY_BARS} bars or more is comfortable). Move the next Drop later, or choose another Prime Drop.`,
+      })
+    } else if (beatCount > 0 && prime.mixOutBeats < minRunway) {
       issues.push({
         severity: 'warning',
         code: 'runway.mixOut.short',
@@ -334,6 +366,12 @@ export function analyzeStructure(prep: Preparation, beatCount: number, analysis?
   }
   const sections = buildSections(markers, meter, total, roleOf, analysis)
   addWarnings(prep, markers, sections, meter, prime, total, roleOf, issues)
+  if (total > 0 && total < MIN_MIXABLE_BARS * meter.beatsPerBar && isUsableGrid(prep.grid)) {
+    // One clear sentence instead of a list of everything a stab lacks (no Prime Drop, too few markers, short runways).
+    const durationSec = (total * 60) / prep.grid.bpm
+    for (let i = issues.length - 1; i >= 0; i--) if (/^(prime|markers|runway)\./.test(issues[i].code)) issues.splice(i, 1)
+    issues.unshift({ severity: 'error', code: 'record.tooShort', message: tooShortMessage(durationSec) })
+  }
   const valid = !issues.some((issue) => issue.severity === 'error')
   const structure: RecordStructure = { valid, issues, sections, beatCount: total, insights: [] }
   if (prime) structure.prime = prime

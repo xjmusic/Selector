@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { analyzeStructure } from '@core/structure'
 import type { BeatGrid, Marker, Meter, Preparation } from '@shared/types'
-import { PREPARE_STEP_IDS, PREPARE_STEP_TITLE, currentPrepareStep, prepareStepCopy, prepareSteps, type PrepareStepInput } from './prepareSteps'
+import { PREPARE_STEP_IDS, PREPARE_STEP_TITLE, currentPrepareStep, drumsDetector, firstDrumBarBeat, heardGridBeats, prepareStepCopy, prepareSteps, type PrepareStepInput } from './prepareSteps'
 
 const GRID: BeatGrid = { bpm: 126, firstBeatSec: 0 }
 const METER: Meter = { beatsPerBar: 4, beatUnit: 4, downbeatOffset: 0 }
@@ -110,5 +110,44 @@ describe('prepareStepCopy', () => {
   it('points at the suggestions when there are some, and explains labelling by hand when there are none', () => {
     expect(prepareStepCopy('prime', input({}), 5, 4).help).toMatch(/suggested on the waveform/)
     expect(prepareStepCopy('prime', input({}), 0, 4).help).toMatch(/Press D on its first beat, then P/)
+  })
+})
+
+describe('checking the grid on a record with a beatless intro', () => {
+  // 48 bars of pads (almost no low end), then drums for 32 bars.
+  const low = [...new Array<number>(192).fill(0.02), ...new Array<number>(128).fill(0.9)]
+  const analysis = { beatEnergy: { low, mid: low.map(() => 0.5), high: low.map(() => 0.5) } }
+  const meter = { beatsPerBar: 4, downbeatOffset: 0 }
+
+  it('finds the bar where the drums come in', () => {
+    expect(firstDrumBarBeat(analysis, meter)).toBe(192)
+    expect(firstDrumBarBeat(null, meter)).toBeNull()
+  })
+
+  it('counts no listening over the pads, and every beat over the drums', () => {
+    const drums = drumsDetector(analysis)
+    expect(drums).not.toBeNull()
+    let heard = 0
+    for (let beat = 0; beat < 16; beat += 0.25) heard += heardGridBeats(beat, beat + 0.25, drums)
+    expect(heard).toBe(0)
+    for (let beat = 192; beat < 196; beat += 0.25) heard += heardGridBeats(beat, beat + 0.25, drums)
+    expect(heard).toBeCloseTo(4, 9)
+  })
+
+  it('does not count a seek as listening, and counts everything when there is no analysis', () => {
+    expect(heardGridBeats(10, 50, null)).toBe(0)
+    expect(heardGridBeats(50, 10, null)).toBe(0)
+    expect(heardGridBeats(10, 10.5, null)).toBe(0.5)
+  })
+
+  it('tells the human where the drums come in', () => {
+    const copy = prepareStepCopy('grid', { ...input({}), drumsFromBar: 49 }, 0, 4)
+    expect(copy.help).toMatch(/The drums come in at bar 49/)
+  })
+
+  it('says a stab is too short instead of walking through the steps', () => {
+    const copy = prepareStepCopy('grid', { ...input({}), tooShort: 'Too short to mix (0:12): XJ Selector needs room.' }, 0, 4)
+    expect(copy.action).toBeUndefined()
+    expect(copy.help).toMatch(/^Too short to mix/)
   })
 })

@@ -18,7 +18,7 @@
 import { SessionPlanner } from '@core/session'
 import { playabilityOf } from '@core/structure'
 import type { CommandResult, SessionLibrary } from '@core/session'
-import { audioEndMasterBeat, audioEndRecordBeat, masterBeatOf, playStartMasterBeat, recordBeatOf } from '@core/timeline'
+import { audioEndMasterBeat, audioEndRecordBeat, masterBeatOf, mixOutEndMasterBeat, playStartMasterBeat, recordBeatOf } from '@core/timeline'
 import type {
   Band,
   BandMove,
@@ -35,6 +35,7 @@ import type {
   TransitionId,
 } from '@shared/types'
 import type { DeckState, DeckStatus, DeckUserState, MixEngineEvent, PrepareOptions } from '../engine/MixEngine'
+import { FILTER_BYPASS, filterDescription } from '../perform/knobMath'
 import {
   HOLD_MARGIN_BEATS,
   JOIN_LEAD_BEATS,
@@ -207,6 +208,8 @@ export interface PrimeView {
   progress: number
   /** Nothing more will happen: every record is either ready or could not be loaded. */
   settled: boolean
+  /** The record the session will open with, so it can be named and drawn again before Start. */
+  firstRecordId: RecordId | null
 }
 
 /** A deck by play id, or by its role in the mix right now. */
@@ -336,6 +339,12 @@ interface PrimedDeck {
 interface Primed {
   playlistId: PlaylistId
   bpm: number
+  /**
+   * The playlist's playable records when the picks were drawn (see `playablePool`). When more records become
+   * playable before Start (suggestions accepted one by one), the opener is drawn again: one drawn from the first
+   * record accepted would otherwise open the set even when it is the one record the opener rules leave out.
+   */
+  pool: string
   /** The random numbers the planner drew for these picks; replayed at Start so it draws the same ones. */
   tape: number[]
   decks: PrimedDeck[]
@@ -497,34 +506,53 @@ export class SessionController {
    * the same playlist at the same tempo is left alone, anything else replaces
    * what was primed. Does nothing while a session is starting or playing.
    */
-  async prime(playlistId: PlaylistId): Promise<void> {
+  async prime(playlistId: PlaylistId, avoidFirst?: RecordId): Promise<void> {
     if (this.busy()) return
     const settings = { ...this.deps.getSettings() }
     const bpm = settings.targetBpm
     if (!(bpm > 0) || !Number.isFinite(bpm)) return
-    if (this.primed && this.primed.playlistId === playlistId && this.primed.bpm === bpm) return
+    const playlist = this.deps.getLibrary().playlists.find((p) => p.id === playlistId)
+    if (
+      avoidFirst === undefined &&
+      this.primed &&
+      this.primed.playlistId === playlistId &&
+      this.primed.bpm === bpm &&
+      playlist !== undefined &&
+      this.primed.pool === this.playablePool(playlist.recordIds)
+    )
+      return
     this.cancelPrime()
     const token = ++this.primeToken
-    const playlist = this.deps.getLibrary().playlists.find((p) => p.id === playlistId)
     if (!playlist) return
     this.warm()
     await this.deps.loadAnalyses(this.analysableIds(playlist.recordIds)).catch(() => undefined)
     if (token !== this.primeToken || this.busy()) return
+    const pool = this.playablePool(playlist.recordIds)
 
-    const tape: number[] = []
-    const planner = new SessionPlanner({
-      settings,
-      rng: () => {
-        const value = this.rng()
-        tape.push(value)
-        return value
-      },
-      getLibrary: () => this.deps.getLibrary(),
-      getAnalysis: this.lookupAnalysis,
-    })
-    if (!planner.start(playlistId).ok) return
+    // A new opener was asked for: draw again (a few times at most) until the draw lands on another record.
+    const OPENER_DRAWS = 12
+    let tape: number[] = []
+    let planner: SessionPlanner | undefined
+    for (let draw = 0; draw < (avoidFirst === undefined ? 1 : OPENER_DRAWS); draw++) {
+      const drawn: number[] = []
+      const candidate = new SessionPlanner({
+        settings,
+        rng: () => {
+          const value = this.rng()
+          drawn.push(value)
+          return value
+        },
+        getLibrary: () => this.deps.getLibrary(),
+        getAnalysis: this.lookupAnalysis,
+      })
+      if (!candidate.start(playlistId).ok) return
+      tape = drawn
+      planner = candidate
+      if (candidate.getCurrentPlay()?.recordId !== avoidFirst) break
+    }
+    if (!planner) return
     const library = this.deps.getLibrary()
-    const primed: Primed = { playlistId, bpm, tape, decks: [] }
+    const primed: Primed = { playlistId, bpm, pool, tape, decks: [] }
     this.primed = primed
     const plays = [planner.getCurrentPlay(), planner.getUpcomingPlay()].filter((play): play is Play => play !== undefined)
     plays.forEach((planned, index) => {
@@ -557,6 +585,16 @@ export class SessionController {
     this.publish()
   }
 
+  /**
+   * Draws another opening record before Start (README 9b keeps the opener random; this is a reroll of that draw)
+   * and loads it in place of the one primed.
+   */
+  async rerollOpener(playlistId: PlaylistId): Promise<void> {
+    const previous = this.primed?.playlistId === playlistId ? this.primed.decks[0]?.play.recordId : undefined
+    this.cancelPrime()
+    await this.prime(playlistId, previous)
+  }
+
   /** Lets go of what `prime` loaded (the human left pre-flight, or chose another playlist or tempo). */
   cancelPrime(): void {
     this.primeToken += 1
@@ -582,8 +620,18 @@ export class SessionController {
     const ready = primed.decks.filter((deck) => deck.state === 'ready').length
     const progress = primed.decks.reduce((sum, deck) => sum + (deck.state === 'loading' ? deck.progress : 1), 0) / total
     const settled = primed.decks.every((deck) => deck.state !== 'loading')
-    if (previous && previous.playlistId === primed.playlistId && previous.total === total && previous.ready === ready && previous.progress === progress && previous.settled === settled) return previous
-    return { playlistId: primed.playlistId, total, ready, progress, settled }
+    const firstRecordId = primed.decks[0]?.play.recordId ?? null
+    if (
+      previous &&
+      previous.playlistId === primed.playlistId &&
+      previous.total === total &&
+      previous.ready === ready &&
+      previous.progress === progress &&
+      previous.settled === settled &&
+      previous.firstRecordId === firstRecordId
+    )
+      return previous
+    return { playlistId: primed.playlistId, total, ready, progress, settled, firstRecordId }
   }
 
   // --- lifecycle ------------------------------------------------------------------
@@ -945,8 +993,9 @@ export class SessionController {
   setFilter(target: DeckTarget, value: number): boolean {
     return this.control(target, (id) => this.engine.setFilter(id, value), 'filter', true, (title, user) => {
       const amount = user.filter
-      if (Math.abs(amount) < 0.03) return `Filter of ${title} off.`
-      return `Filter of ${title} set to ${amount < 0 ? 'low-pass' : 'high-pass'} ${percent(Math.abs(amount))}.`
+      if (Math.abs(amount) < FILTER_BYPASS) return `Filter of ${title} off.`
+      // The same cutoff the knob shows ("HP 80 Hz"), not a share of the travel that nothing on screen reads.
+      return `Filter of ${title} set to ${filterDescription(amount)}.`
     })
   }
 
@@ -1052,6 +1101,18 @@ export class SessionController {
   /** The planner's view of the analyses: the cache, backed by what the plan already holds. */
   private readonly lookupAnalysis = (recordId: RecordId): RecordAnalysis | null => {
     return this.deps.getAnalysis(recordId) ?? this.pinned.get(recordId) ?? null
+  }
+
+  /** The ids of these records that are playable now, as one comparable key. */
+  private playablePool(recordIds: readonly RecordId[]): string {
+    const records = new Map(this.deps.getLibrary().records.map((record) => [record.id, record]))
+    return [...new Set(recordIds)]
+      .filter((id) => {
+        const record = records.get(id)
+        return record !== undefined && playabilityOf(record, this.lookupAnalysis(id)).playable
+      })
+      .sort()
+      .join(' ')
   }
 
   /** Records whose analysis exists on disk according to the library; the others have nothing to load. */
@@ -1492,7 +1553,7 @@ export class SessionController {
         // The late join becomes part of the plan: the planner compresses the moves into what is left, logs it, and
         // the transition can be edited again. A record that never got on a deck has nothing to blend out of.
         hold.retimed = true
-        const blendUntil = this.tracks.get(from.id)?.scheduled ? audioEndMasterBeat(from) : Number.NEGATIVE_INFINITY
+        const blendUntil = this.tracks.get(from.id)?.scheduled ? mixOutEndMasterBeat(from) : Number.NEGATIVE_INFINITY
         const retimed = this.planner?.delayTransition(transition.id, hold.joinBeat, blendUntil, now)
         if (retimed?.ok) {
           // The planner's new state carries the re-timed transition; it is applied on the next pass.

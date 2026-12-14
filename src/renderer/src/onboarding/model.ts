@@ -244,7 +244,7 @@ function step4(facts: TutorialFacts): GuideView {
     // and a callout beside Start would cover the line that says the first records are loaded.
     return { ...base, lead: COPY.step4.lead, text: COPY.step4.text, coach: { anchor: dom('perform-start') }, key: '4:start' }
   }
-  return { ...base, lead: COPY.step4.offLead, text: COPY.step4.offText, ...goTo('perform', facts.bestPlaylist ? { playlistId: facts.bestPlaylist.id } : undefined), key: '4:off' }
+  return { ...base, lead: COPY.step4.offLead(facts.bestPlaylist?.prepared ?? 3), text: COPY.step4.offText, ...goTo('perform', facts.bestPlaylist ? { playlistId: facts.bestPlaylist.id } : undefined), key: '4:off' }
 }
 
 function step5(facts: TutorialFacts): GuideView {

@@ -44,6 +44,20 @@ export function audioEndMasterBeat(play: Anchored): number {
   return masterBeatOf(play, audioEndRecordBeat(play))
 }
 
+/**
+ * Record beat by which the mix out of this play is over: the end of its audio, or the next Drop after its
+ * Postprime Break when one is labelled (that Drop must not play under the next record's Preprime Break).
+ */
+export function mixOutEndRecordBeat(play: Pick<Play, 'prime'>): number {
+  const runway = play.prime.postprimeBreakBeats
+  return play.prime.postprimeBreakBeat + (runway !== undefined && runway > 0 ? Math.min(runway, play.prime.mixOutBeats) : play.prime.mixOutBeats)
+}
+
+/** Master beat of `mixOutEndRecordBeat`. */
+export function mixOutEndMasterBeat(play: Anchored): number {
+  return masterBeatOf(play, mixOutEndRecordBeat(play))
+}
+
 /** Where the following record's Preprime Break must land (README 9f). */
 export function nextAnchorMasterBeat(play: Anchored): number {
   return play.anchorMasterBeat + (play.prime.postprimeBreakBeat - play.prime.preprimeBreakBeat)

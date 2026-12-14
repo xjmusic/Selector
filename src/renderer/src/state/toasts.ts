@@ -6,12 +6,16 @@ export interface Toast {
   id: number
   kind: ToastKind
   message: string
+  /** When it was shown (performance.now()). */
+  at: number
 }
 
 interface ToastsState {
   toasts: Toast[]
   push(kind: ToastKind, message: string): number
   dismiss(id: number): void
+  /** Dismisses every toast shown before `at` (performance.now()); errors stay, they may still need reading. */
+  dismissBefore(at: number): void
 }
 
 const LIFETIME_MS: Record<ToastKind, number> = { info: 5000, success: 4000, error: 9000 }
@@ -24,12 +28,15 @@ export const useToasts = create<ToastsState>((set, get) => ({
   toasts: [],
   push(kind, message) {
     const id = nextId++
-    set((state) => ({ toasts: [...state.toasts, { id, kind, message }].slice(-MAX_VISIBLE) }))
+    set((state) => ({ toasts: [...state.toasts, { id, kind, message, at: performance.now() }].slice(-MAX_VISIBLE) }))
     setTimeout(() => get().dismiss(id), LIFETIME_MS[kind])
     return id
   },
   dismiss(id) {
     set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) }))
+  },
+  dismissBefore(at) {
+    set((state) => (state.toasts.some((t) => t.at < at && t.kind !== 'error') ? { toasts: state.toasts.filter((t) => t.at >= at || t.kind === 'error') } : state))
   },
 }))
 

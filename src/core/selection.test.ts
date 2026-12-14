@@ -123,10 +123,16 @@ describe('README 9c — exclude the most recently played half', () => {
       const candidateIds = decision.candidates.map((c) => c.recordId)
       expect(candidateIds).toHaveLength(size - expected.length)
       for (const id of expected) expect(candidateIds).not.toContain(id)
-      // auto mode takes the best total; the table is sorted best first
+      // auto mode takes the best total among the records not played this session yet (all of them, when every
+      // candidate has been played); the table is sorted that way: not yet played first, best first within each
       expect(decision.chosen).toBe(decision.candidates[0].recordId)
+      const played = new Set([outgoingId, ...history])
       for (let i = 1; i < decision.candidates.length; i++) {
-        expect(decision.candidates[i - 1].total).toBeGreaterThanOrEqual(decision.candidates[i].total)
+        const [a, b] = [decision.candidates[i - 1], decision.candidates[i]]
+        const tierA = played.has(a.recordId) ? 1 : 0
+        const tierB = played.has(b.recordId) ? 1 : 0
+        expect(tierA).toBeLessThanOrEqual(tierB)
+        if (tierA === tierB) expect(a.total).toBeGreaterThanOrEqual(b.total)
       }
       for (const c of decision.candidates) {
         for (const v of [c.total, c.harmonic, c.lowPattern, c.energy, c.fit]) {
@@ -215,7 +221,7 @@ describe('README 9d — scoring', () => {
     const text = decision.rationale.join(' ')
     expect(text).toContain('"Track twin"')
     expect(text).toMatch(/Margin over the runner-up/)
-    expect(text).toMatch(/Excluded the 1 most recently played record/)
+    expect(text).toMatch(/Excluded the record now playing \(0% of 5 rounds down to none\)/)
   })
 
   it('scores neutrally when the outgoing analysis is unavailable', () => {
@@ -363,8 +369,11 @@ describe('freshness — rotating through the whole collection', () => {
         expect(decision.chosen).toBe(decision.candidates[0].recordId)
         const quality = (c: (typeof decision.candidates)[number]): number => c.total - SELECTION_WEIGHTS.freshness * c.freshness
         const chosen = decision.candidates[0]
-        const better = decision.candidates.filter((c) => quality(c) > quality(chosen) + 1e-12).length
-        const bestQuality = Math.max(...decision.candidates.map(quality))
+        // Records already played this session wait while any has not been; the soft rotation bound holds among the rest.
+        const heard = new Set([current, ...history])
+        const peers = decision.candidates.filter((c) => heard.has(c.recordId) === heard.has(chosen.recordId))
+        const better = peers.filter((c) => quality(c) > quality(chosen) + 1e-12).length
+        const bestQuality = Math.max(...peers.map(quality))
         expect(bestQuality - quality(chosen)).toBeLessThanOrEqual(SELECTION_WEIGHTS.freshness + 1e-12)
         betterTotal += better
         if (decision.candidates.length > 1) {
@@ -439,5 +448,56 @@ describe('selection keeps to records that stretch to the session tempo', () => {
     const decision = selectNext(inputFor(lib, { outgoing: outgoingPlay(lib, 'house'), targetBpm: 126, maxStretch: 0.1 }))
     expect(decision.candidates[0].notes.join(' ')).toMatch(/stretched \+/)
     expect(() => selectNext(inputFor(lib, { mode: 'first-random', targetBpm: 160, maxStretch: 0.05 }))).toThrow(/too far from 160 BPM/)
+  })
+})
+
+describe('first-time-user fixes: the opener and repeats', () => {
+  const crate = (): TestLibrary => {
+    const records = [
+      buildRecord({ ...standardSpec('heard-near'), bpm: 127 }),
+      buildRecord({ ...standardSpec('heard-far'), bpm: 140 }),
+      buildRecord({ ...standardSpec('quick-near'), bpm: 128 }),
+      buildRecord({ ...standardSpec('quick-far'), bpm: 117 }),
+    ]
+    for (const built of records) if (built.record.id.startsWith('quick')) built.record.prep.quick = true
+    return libraryOf(records)
+  }
+
+  it('opens at random, but only on records checked by ear and near their own tempo when there are any', () => {
+    const lib = crate()
+    const rng = seededRng(5)
+    const seen = new Set<RecordId>()
+    for (let i = 0; i < 200; i++) {
+      const decision = selectNext(inputFor(lib, { mode: 'first-random', rng, targetBpm: 128, maxStretch: 0.1 }))
+      seen.add(decision.chosen)
+      expect(decision.rationale.join(' ')).toMatch(/checked by ear and within ±6% of their own tempo/)
+    }
+    expect([...seen]).toEqual(['heard-near'])
+  })
+
+  it('falls back to every candidate when no record is both heard and near the tempo', () => {
+    const lib = crate()
+    for (const record of lib.records) record.prep.quick = true
+    const rng = seededRng(6)
+    const seen = new Set<RecordId>()
+    for (let i = 0; i < 200; i++) seen.add(selectNext(inputFor(lib, { mode: 'first-random', rng, targetBpm: 128, maxStretch: 0.1 })).chosen)
+    // all unheard: the ones near the tempo
+    expect([...seen].sort()).toEqual(['heard-near', 'quick-near'])
+  })
+
+  it('does not bring back a record already played while one has not been, even on a reroll', () => {
+    const lib = libraryOf(['a', 'b', 'c', 'd'].map((id) => buildRecord(standardSpec(id))))
+    // a opened, b played, c is playing: a has left the exclusion (2 of 4) but d has not been played at all
+    const auto = selectNext(inputFor(lib, { history: ['a', 'b'], outgoing: outgoingPlay(lib, 'c') }))
+    expect(auto.chosen).toBe('d')
+    const reroll = selectNext(inputFor(lib, { history: ['a', 'b'], outgoing: outgoingPlay(lib, 'c'), mode: 'reroll', avoid: [] }))
+    expect(reroll.chosen).toBe('d')
+    expect(reroll.rationale.join(' ')).toMatch(/1 record already played this session comes after the 1 record not played yet/)
+  })
+
+  it('words a partly filled exclusion so it does not read like a miscount', () => {
+    const lib = libraryOf(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k'].map((id) => buildRecord(standardSpec(id))))
+    const decision = selectNext(inputFor(lib, { history: ['a', 'b'], outgoing: outgoingPlay(lib, 'c') }))
+    expect(decision.rationale.join(' ')).toMatch(/Excluded the 3 records played so far \(up to 5: 50% of 11\)/)
   })
 })

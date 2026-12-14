@@ -98,6 +98,13 @@ export function filterLabel(value: number): string {
   return value < 0 ? `LP ${formatCutoff(lowpassHz)}` : `HP ${formatCutoff(highpassHz)}`
 }
 
+/** The same reading in words, for the session log: "high-pass 80 Hz", "low-pass 9.7 kHz", "off". */
+export function filterDescription(value: number): string {
+  if (Math.abs(value) < FILTER_BYPASS) return 'off'
+  const { lowpassHz, highpassHz } = filterFrequencies(value, LABEL_SAMPLE_RATE)
+  return value < 0 ? `low-pass ${formatCutoff(lowpassHz)}` : `high-pass ${formatCutoff(highpassHz)}`
+}
+
 export const percentLabel = (value: number): string => `${Math.round(value * 100)}%`
 
 /** Meter deflection 0..1 for a linear RMS level, on a −48…0 dB scale so quiet bands still move the needle. */

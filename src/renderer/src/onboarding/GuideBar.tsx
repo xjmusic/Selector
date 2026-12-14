@@ -85,7 +85,7 @@ export function GuideBar() {
         triggerAnchor="guide-bar-menu"
         actions={[
           { label: 'Show welcome again', onSelect: openWelcome },
-          { label: 'Restart tutorial', onSelect: () => void restartTutorial() },
+          { label: COPY.actions.restart, onSelect: () => void restartTutorial() },
           { label: 'Hide all tutorial tips', onSelect: () => setConfirmHide(true), separated: true },
         ]}
       />

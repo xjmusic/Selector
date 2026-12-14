@@ -124,6 +124,8 @@ export const sessionActions = {
   },
   /** Loads the first two records of the session Start would begin on this playlist (see `SessionController.prime`). */
   prime: (playlistId: PlaylistId): Promise<void> => getSessionController().prime(playlistId),
+  /** Draws another opening record before Start and loads it (see `SessionController.rerollOpener`). */
+  rerollOpener: (playlistId: PlaylistId): Promise<void> => getSessionController().rerollOpener(playlistId),
   /** Lets go of what `prime` loaded and lets the output go idle: nobody is about to press Start. */
   standDown: (): void => {
     getSessionController().cancelPrime()

@@ -56,7 +56,7 @@ export type MenuCommand =
   | 'open-settings'
   /** Help → Show Welcome: the two welcome pages again (does not count as a first launch). */
   | 'show-welcome'
-  /** Help → Restart Tutorial has been carried out by the main process; the renderer says so. */
+  /** Help → Resume Tutorial has been carried out by the main process; the renderer says so. */
   | 'tutorial-restarted'
 
 export interface ImportOptions {

@@ -103,7 +103,8 @@ function useShortcuts(): void {
         }
         case 'reroll': {
           const result = sessionActions.reroll()
-          if (!result.ok) toast.error(result.reason)
+          // A refused reroll (locked, or nothing else to offer) is information, not a failure.
+          if (!result.ok) toast.info(result.reason)
           return
         }
         case 'zoom':
