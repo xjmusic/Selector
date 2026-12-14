@@ -224,10 +224,12 @@ export function Preflight() {
 
   // As soon as there is something to play, the first two records of the session are loaded: by the time Start is
   // pressed the wait for decoding and stretching (about a second for long files) is already over.
-  const canPrime = selectedId !== null && loaded && playable > 0 && (status === 'idle' || status === 'stopped' || status === 'error')
+  // Not while suggestions are being accepted one by one: the first record accepted would be the only one to draw from.
+  // When the playable records change, prime is asked again; it draws the opener again only if they really did.
+  const canPrime = selectedId !== null && loaded && playable > 0 && !quickProgress && (status === 'idle' || status === 'stopped' || status === 'error')
   useEffect(() => {
     if (canPrime && selectedId) void sessionActions.prime(selectedId)
-  }, [canPrime, selectedId, settings.targetBpm])
+  }, [canPrime, selectedId, settings.targetBpm, playable])
 
   const primedHere = primed && primed.playlistId === selectedId ? primed : null
 

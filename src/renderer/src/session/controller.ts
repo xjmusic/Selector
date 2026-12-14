@@ -339,6 +339,12 @@ interface PrimedDeck {
 interface Primed {
   playlistId: PlaylistId
   bpm: number
+  /**
+   * The playlist's playable records when the picks were drawn (see `playablePool`). When more records become
+   * playable before Start (suggestions accepted one by one), the opener is drawn again: one drawn from the first
+   * record accepted would otherwise open the set even when it is the one record the opener rules leave out.
+   */
+  pool: string
   /** The random numbers the planner drew for these picks; replayed at Start so it draws the same ones. */
   tape: number[]
   decks: PrimedDeck[]
@@ -505,14 +511,23 @@ export class SessionController {
     const settings = { ...this.deps.getSettings() }
     const bpm = settings.targetBpm
     if (!(bpm > 0) || !Number.isFinite(bpm)) return
-    if (avoidFirst === undefined && this.primed && this.primed.playlistId === playlistId && this.primed.bpm === bpm) return
+    const playlist = this.deps.getLibrary().playlists.find((p) => p.id === playlistId)
+    if (
+      avoidFirst === undefined &&
+      this.primed &&
+      this.primed.playlistId === playlistId &&
+      this.primed.bpm === bpm &&
+      playlist !== undefined &&
+      this.primed.pool === this.playablePool(playlist.recordIds)
+    )
+      return
     this.cancelPrime()
     const token = ++this.primeToken
-    const playlist = this.deps.getLibrary().playlists.find((p) => p.id === playlistId)
     if (!playlist) return
     this.warm()
     await this.deps.loadAnalyses(this.analysableIds(playlist.recordIds)).catch(() => undefined)
     if (token !== this.primeToken || this.busy()) return
+    const pool = this.playablePool(playlist.recordIds)
 
     // A new opener was asked for: draw again (a few times at most) until the draw lands on another record.
     const OPENER_DRAWS = 12
@@ -537,7 +552,7 @@ export class SessionController {
     }
     if (!planner) return
     const library = this.deps.getLibrary()
-    const primed: Primed = { playlistId, bpm, tape, decks: [] }
+    const primed: Primed = { playlistId, bpm, pool, tape, decks: [] }
     this.primed = primed
     const plays = [planner.getCurrentPlay(), planner.getUpcomingPlay()].filter((play): play is Play => play !== undefined)
     plays.forEach((planned, index) => {
@@ -1086,6 +1101,18 @@ export class SessionController {
   /** The planner's view of the analyses: the cache, backed by what the plan already holds. */
   private readonly lookupAnalysis = (recordId: RecordId): RecordAnalysis | null => {
     return this.deps.getAnalysis(recordId) ?? this.pinned.get(recordId) ?? null
+  }
+
+  /** The ids of these records that are playable now, as one comparable key. */
+  private playablePool(recordIds: readonly RecordId[]): string {
+    const records = new Map(this.deps.getLibrary().records.map((record) => [record.id, record]))
+    return [...new Set(recordIds)]
+      .filter((id) => {
+        const record = records.get(id)
+        return record !== undefined && playabilityOf(record, this.lookupAnalysis(id)).playable
+      })
+      .sort()
+      .join(' ')
   }
 
   /** Records whose analysis exists on disk according to the library; the others have nothing to load. */

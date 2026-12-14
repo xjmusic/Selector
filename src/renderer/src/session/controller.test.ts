@@ -321,6 +321,32 @@ describe('loading the first records ahead of Start', () => {
     expect(r.engine.decks.size).toBe(2)
   })
 
+  it('draws the opener again when more records become playable before Start (suggestions accepted one by one)', async () => {
+    const r = rig(standardLibrary(), { seed: 4 })
+    const confirmed = new Map(r.lib.records.map((record) => [record.id, record.prep.confirmed]))
+    // Only the first record is playable yet: the opener can be nothing else.
+    r.lib.records.forEach((record, index) => {
+      if (index > 0) record.prep.confirmed = false
+    })
+    await r.controller.prime(r.lib.playlist.id)
+    await settle()
+    expect(r.view().primed?.firstRecordId).toBe(r.lib.records[0].id)
+    const firstPrepares = r.engine.calls.prepare.length
+
+    // The same records still: left alone.
+    await r.controller.prime(r.lib.playlist.id)
+    await settle()
+    expect(r.engine.calls.prepare).toHaveLength(firstPrepares)
+
+    // The others are accepted: what was loaded is let go and the picks are drawn again from all of them.
+    for (const record of r.lib.records) record.prep.confirmed = confirmed.get(record.id) ?? true
+    await r.controller.prime(r.lib.playlist.id)
+    await settle()
+    expect(r.engine.calls.prepare.length).toBeGreaterThan(firstPrepares)
+    expect(r.engine.calls.release.length).toBeGreaterThan(0)
+    expect(r.view().primed?.total).toBe(2)
+  })
+
   it('does nothing while a session is playing, and nothing for a playlist with nothing to play', async () => {
     const r = rig(standardLibrary())
     await r.controller.start(r.lib.playlist.id)
