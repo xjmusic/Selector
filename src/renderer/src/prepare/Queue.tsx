@@ -42,7 +42,6 @@ function QueueRow({ record, active, onSelect }: { record: SelectorRecord; active
 export function Queue({ records, activeId, onSelect }: QueueProps) {
   const [text, setText] = useState('')
   const groups = useMemo(() => groupQueue(records, text), [records, text])
-  const total = groups.acquired.length + groups.prepared.length
   return (
     <aside className="prep-queue" aria-label="Records to prepare">
       <div className="prep-queue-search">
@@ -64,7 +63,7 @@ export function Queue({ records, activeId, onSelect }: QueueProps) {
         {groups.acquired.map((record) => (
           <QueueRow key={record.id} record={record} active={record.id === activeId} onSelect={onSelect} />
         ))}
-        {groups.acquired.length === 0 && <p className="prep-queue-none faint">{text ? 'No match.' : 'Nothing waiting. Every record with audio is prepared.'}</p>}
+        {groups.acquired.length === 0 && <p className="prep-queue-none faint">{text.trim() ? 'No matches.' : 'Nothing waiting. Every record with audio is prepared.'}</p>}
         <div className="prep-queue-group">
           <span className="pill pill-dot pill-prepared">Prepared</span>
           <span className="num faint">{groups.prepared.length}</span>
@@ -72,7 +71,7 @@ export function Queue({ records, activeId, onSelect }: QueueProps) {
         {groups.prepared.map((record) => (
           <QueueRow key={record.id} record={record} active={record.id === activeId} onSelect={onSelect} />
         ))}
-        {groups.prepared.length === 0 && <p className="prep-queue-none faint">{text && total === 0 ? 'No match.' : 'None yet.'}</p>}
+        {groups.prepared.length === 0 && <p className="prep-queue-none faint">{text.trim() ? 'No matches.' : 'None yet.'}</p>}
       </div>
     </aside>
   )

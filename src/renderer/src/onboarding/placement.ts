@@ -14,6 +14,9 @@ export interface Box {
   h: number
 }
 
+/** Something the callout should not cover; `weight` scales how much covering it costs (default 1). */
+export type Obstacle = Box & { weight?: number }
+
 export interface Placement {
   side: Side
   /** Top-left of the callout. */
@@ -91,7 +94,7 @@ export function placeCallout(
   size: { w: number; h: number },
   viewport: { w: number; h: number },
   preferred: Side,
-  keepClear: readonly Box[] = [],
+  keepClear: readonly Obstacle[] = [],
 ): Placement | null {
   const order: Side[] = [preferred, OPPOSITE[preferred], ...PERPENDICULAR[preferred]]
   let best: Placement | null = null
@@ -101,7 +104,7 @@ export function placeCallout(
       const placement = candidate(side, anchor, size, viewport, slide)
       if (!fits(placement, size, anchor, viewport)) continue
       const box = { x: placement.x, y: placement.y, w: size.w, h: size.h }
-      const cost = keepClear.reduce((sum, other) => sum + overlapArea(box, other), 0)
+      const cost = keepClear.reduce((sum, other) => sum + overlapArea(box, other) * (other.weight ?? 1), 0)
       if (cost === 0) return placement
       if (cost < bestCost) {
         best = placement

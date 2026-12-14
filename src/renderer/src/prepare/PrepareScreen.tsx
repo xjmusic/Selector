@@ -22,6 +22,7 @@ import { MarkersPanel } from './MarkersPanel'
 import { PrepareSteps } from './PrepareStepStrip'
 import { currentPrepareStep, drumsDetector, firstDrumBarBeat, heardGridBeats, prepareStepCopy, prepareSteps, type PrepareStepId, type PrepareStepInput } from './prepareSteps'
 import { DEFAULT_METER, samePrep } from './prepEdit'
+import { WAVE_TOP } from './hitTest'
 import { Queue } from './Queue'
 import { nextUnprepared } from './queueModel'
 import {
@@ -588,7 +589,7 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
           <div className="prep-overview">
             <OverviewCanvas bench={bench} scene={scene} />
           </div>
-          <div className="prep-detail" data-tutorial="prepare-detail">
+          <div className="prep-detail" data-tutorial="prepare-detail" data-tutorial-lane={WAVE_TOP}>
             <DetailCanvas bench={bench} scene={scene} onFlagDoubleClick={commands.makePrime} />
             {!waveform && audio.status !== 'error' && (
               <div className="prep-detail-wait">

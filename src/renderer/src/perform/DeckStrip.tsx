@@ -195,15 +195,15 @@ export function DeckStrip({ playId, role, otherPlayId, slot, keys = false }: Dec
             )}
           </dd>
         </div>
-        <div>
+        <div className="pf-fact-minor">
           <dt>Meter</dt>
           <dd className="num">{meter ? `${meter.beatsPerBar}/${meter.beatUnit}` : '–'}</dd>
         </div>
-        <div title="Loudness trim applied so every record plays at the same perceived level">
+        <div className="pf-fact-minor" title="Loudness trim applied so every record plays at the same perceived level">
           <dt>Trim</dt>
           <dd className="num">{analysis ? `${formatDb(analysis.loudness.gainDb)} dB` : '–'}</dd>
         </div>
-        <div title="Crossover frequencies of this record's 3-band isolator, calibrated from its spectrum (README 9g)">
+        <div className="pf-fact-minor" title="Crossover frequencies of this record's 3-band isolator, calibrated from its spectrum (README 9g)">
           <dt>Bands</dt>
           <dd className="num">
             <span className="pf-band-low">L</span> {analysis ? formatHz(analysis.bands.lowMidHz) : '–'} <span className="pf-band-mid">M</span> {analysis ? formatHz(analysis.bands.midHighHz) : '–'}{' '}
@@ -348,8 +348,18 @@ export function DeckStrip({ playId, role, otherPlayId, slot, keys = false }: Dec
               </dd>
             </div>
             <div>
+              <dt>Meter · trim</dt>
+              <dd className="num">
+                {meter ? `${meter.beatsPerBar}/${meter.beatUnit}` : '–'} · {analysis ? `${formatDb(analysis.loudness.gainDb)} dB` : '–'}
+              </dd>
+            </div>
+            <div>
               <dt>Loudness</dt>
               <dd className="num">{analysis ? `${analysis.loudness.lufs !== undefined ? `${analysis.loudness.lufs.toFixed(1)} LUFS · ` : ''}RMS ${analysis.loudness.rmsDb.toFixed(1)} dB · peak ${analysis.loudness.peakDb.toFixed(1)} dB` : '–'}</dd>
+            </div>
+            <div>
+              <dt>Crossovers</dt>
+              <dd className="num">{analysis ? `low/mid ${formatHz(analysis.bands.lowMidHz)} · mid/high ${formatHz(analysis.bands.midHighHz)}` : '–'}</dd>
             </div>
             <div>
               <dt>Band energy</dt>

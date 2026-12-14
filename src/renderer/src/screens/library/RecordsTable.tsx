@@ -391,7 +391,8 @@ export function RecordsTable({ records, sort, onSort, actions, selection, remova
 
   return (
     <div className="table-wrap records-wrap" ref={wrapRef} onScroll={windowed ? measure : undefined}>
-      <table className="table records-table" aria-rowcount={records.length + 1}>
+      {/* Before anything is prepared the Markers column only holds dashes: it gives its room to the titles. */}
+      <table className={`table records-table${records.some((record) => record.prep.markers.length > 0) ? '' : ' is-unmarked'}`} aria-rowcount={records.length + 1}>
         <thead>
           <tr>
             {/* Title and artists share one two-line cell so the table still fits a 1100px window. */}

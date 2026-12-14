@@ -81,7 +81,7 @@ export function PrepareSteps({ steps, current, copy, actionDisabled, confirming,
             <Glyph name="check" size={14} />
           </span>
         )}
-        <span className="prep-steps-text" data-testid="prepare-step-help" title={copy.help}>
+        <span className="prep-steps-text" data-testid="prepare-step-help" data-keep-clear title={copy.help}>
           {copy.help}
         </span>
         {current === null ? (

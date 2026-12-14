@@ -1829,3 +1829,40 @@
   align-items: center;
   gap: var(--space-2) var(--space-3);
 }
+
+/*
+ * Short windows (the 1100 x 700 minimum leaves the surface 578 px). Without this the timeline's 230 px and the
+ * strips' 372 px did not fit, so the whole screen scrolled: the kills and the roll pads sat below the fold, and
+ * focusing "Pick manually" scrolled the surface away. Here the timeline gives up some lane height (its lanes
+ * keep their 24 px minimum) and the strips lose what a DJ reads elsewhere: meter, trim and crossovers are in the record's
+ * "Structure insights" details, and the scrub strip and pads get a little thinner.
+ */
+@media (max-height: 760px) {
+  .pf-timeline {
+    min-height: 196px;
+  }
+
+  .pf-bottom {
+    height: clamp(316px, calc(100% - 262px), 440px);
+  }
+
+  .pf-facts > .pf-fact-minor {
+    display: none;
+  }
+
+  .pf-facts {
+    row-gap: 0;
+  }
+
+  .pf-scratch {
+    height: 24px;
+  }
+
+  .pf-pad {
+    height: 22px;
+  }
+
+  .pf-more {
+    padding: 0;
+  }
+}

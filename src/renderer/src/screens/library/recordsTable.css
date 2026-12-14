@@ -136,3 +136,8 @@
     width: 108px;
   }
 }
+
+/* No record shown has markers yet: the column keeps its header and a dash, nothing more. */
+.records-table.is-unmarked .col-markers {
+  width: 84px;
+}

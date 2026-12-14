@@ -185,6 +185,18 @@ export function Preflight() {
   const summary = selected ? summarisePlaylist(selected, library.records, getAnalysisCached, loaded) : null
   const openInPrepare = usePrepare((s) => s.recordId)
   const [quickAsk, setQuickAsk] = useState(false)
+  // The footer repeats "Accept suggestions" only once the box that explains it has scrolled out of view.
+  const [quickBox, setQuickBox] = useState<HTMLDivElement | null>(null)
+  const [quickBoxInView, setQuickBoxInView] = useState(false)
+  useEffect(() => {
+    if (!quickBox) {
+      setQuickBoxInView(false)
+      return
+    }
+    const observer = new IntersectionObserver(([entry]) => setQuickBoxInView(entry?.isIntersecting ?? false))
+    observer.observe(quickBox)
+    return () => observer.disconnect()
+  }, [quickBox])
   const [quickProgress, setQuickProgress] = useState<{ done: number; total: number } | null>(null)
   const selectedRecords = useMemo((): SelectorRecord[] => {
     if (!selected) return []
@@ -340,7 +352,7 @@ export function Preflight() {
                 </div>
               </div>
               {quickPlan && (quickPlan.ready.length > 0 || quickProgress) && (
-                <div className="pf-quick" data-testid="perform-quick">
+                <div className="pf-quick" data-testid="perform-quick" ref={setQuickBox}>
                   <p>
                     <strong className="num">{quickPlan.ready.length}</strong> {quickPlan.ready.length === 1 ? 'record that is' : 'records that are'} not prepared yet{' '}
                     {quickPlan.ready.length === 1 ? 'has' : 'have'} clear suggestions: a steady grid and a Drop that stands out. Accept them to play now and check each by ear later in Prepare.
@@ -411,7 +423,7 @@ export function Preflight() {
                           <button
                             type="button"
                             className="btn btn-sm btn-ghost"
-                            disabled={starting || !primedHere.settled}
+                            disabled={starting}
                             title="Draw another opening record (still at random, from your checked records nearest the tempo)"
                             onClick={() => selected && void sessionActions.rerollOpener(selected.id)}
                             data-testid="perform-reroll-opener"
@@ -429,7 +441,7 @@ export function Preflight() {
                   </div>
                 )}
                 {/* A short crate repeats itself within minutes: the one-click way to more records stays beside Start. */}
-                {quickPlan && quickPlan.ready.length > 0 && playable < FEW_PLAYABLE && !quickProgress && (
+                {quickPlan && quickPlan.ready.length > 0 && playable < FEW_PLAYABLE && !quickProgress && !quickBoxInView && (
                   <button type="button" className="btn btn-sm pf-pre-actions-quick" disabled={starting} onClick={() => setQuickAsk(true)} data-testid="perform-quick-accept-footer">
                     + Accept suggestions for {quickPlan.ready.length} more
                   </button>

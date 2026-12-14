@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { onFrame } from '../perform/frame'
 import { virtualAnchorRect } from './anchorRegistry'
 import type { Coach, VirtualAnchorId } from './model'
-import { placeCallout, type Box, type Placement } from './placement'
+import { placeCallout, type Box, type Obstacle, type Placement } from './placement'
 import { collapseCallout, useOnboarding } from './store'
 
 /** Tutorial targets larger than this (px²) are panels rather than controls, and are not kept clear of. */
@@ -15,12 +15,16 @@ const KEEP_CLEAR_MAX_AREA = 160 * 60
 const CONTROLS = 'button, input, select, textarea, a[href], [role="slider"], [role="button"], [role="tab"], canvas, [data-tutorial]'
 /** Larger than this share of the window, an element is a surface (the whole timeline), not a control to avoid. */
 const CONTROL_MAX_SHARE = 0.35
+/** A canvas is mostly surface (waveform, timeline body): covering it costs this much of covering a button. */
+const CANVAS_WEIGHT = 0.15
+/** Text a step relies on (`data-keep-clear`): as costly to cover as a control. */
+const KEEP_CLEAR = '[data-keep-clear]'
 
 /** The controls on screen, except the anchor itself and the tutorial's own layer and bar. */
-function controlBoxes(anchor: Box): Box[] {
+function controlBoxes(anchor: Box): Obstacle[] {
   const limit = window.innerWidth * window.innerHeight * CONTROL_MAX_SHARE
-  const boxes: Box[] = []
-  for (const element of document.querySelectorAll<HTMLElement>(CONTROLS)) {
+  const boxes: Obstacle[] = []
+  for (const element of document.querySelectorAll<HTMLElement>(`${CONTROLS}, ${KEEP_CLEAR}`)) {
     if (element.closest('#tutorial-layer, [data-testid="guide-bar"]')) continue
     const rect = element.getBoundingClientRect()
     if (rect.width <= 0 || rect.height <= 0 || rect.bottom < 0 || rect.right < 0 || rect.top > window.innerHeight || rect.left > window.innerWidth) continue
@@ -29,7 +33,7 @@ function controlBoxes(anchor: Box): Box[] {
     if (area > limit) continue
     // The anchor and what is inside it are what the ring points at; the placement keeps clear of those already.
     if (rect.left >= anchor.x - 1 && rect.top >= anchor.y - 1 && rect.right <= anchor.x + anchor.w + 1 && rect.bottom <= anchor.y + anchor.h + 1) continue
-    boxes.push({ x: rect.left, y: rect.top, w: rect.width, h: rect.height })
+    boxes.push({ x: rect.left, y: rect.top, w: rect.width, h: rect.height, ...(element instanceof HTMLCanvasElement ? { weight: CANVAS_WEIGHT } : {}) })
   }
   return boxes
 }
@@ -219,10 +223,14 @@ function Callout({ anchor, text, side, onCollapse }: { anchor: Box; text: string
 function DomCoach({ coach, viewKey, collapsed }: { coach: Coach & { anchor: { kind: 'dom' } }; viewKey: string; collapsed: boolean }) {
   const box = useDomAnchor(coach.anchor.selector, coach.edge)
   if (!box) return null
+  // An `edge: 'top'` mark on an element with a lane along its top (`data-tutorial-lane`, px): the ring is the top
+  // edge only, and the callout keeps off the whole lane (the waveform's marker flags, which the step asks to click).
+  const lane = coach.edge === 'top' ? Number(document.querySelector<HTMLElement>(coach.anchor.selector)?.dataset.tutorialLane ?? 0) || 0 : 0
+  const calloutAnchor = lane > 0 ? { ...box, h: lane } : box
   return (
     <>
       <div className="coach-ring" style={ringStyle(box)} data-testid="coach-ring" data-anchor={coach.anchor.selector} />
-      {coach.callout && !collapsed && <Callout key={viewKey} anchor={box} text={coach.callout.text} side={coach.callout.side} onCollapse={() => collapseCallout(viewKey)} />}
+      {coach.callout && !collapsed && <Callout key={viewKey} anchor={calloutAnchor} text={coach.callout.text} side={coach.callout.side} onCollapse={() => collapseCallout(viewKey)} />}
     </>
   )
 }
