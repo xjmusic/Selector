@@ -571,7 +571,8 @@ function drawTransition(ctx: Ctx, palette: Palette, transition: Transition, scen
   ctx.lineTo(swapX, strip.y + strip.h - 6)
   ctx.closePath()
   ctx.fill()
-  if (xb - xa > 120) tag(ctx, palette, 'LOW SWAP', swapX + 3, layout.auto.low.y + layout.auto.low.h / 2 - 6, 12, palette.surface0, palette.band.low, 0.8)
+  // Kept right of the lane-name gutter: once the swap scrolls under it, "LOW SWAP" overprinted the "LOW" lane name.
+  if (xb - xa > 120 && swapX < view.width) tag(ctx, palette, 'LOW SWAP', Math.max(swapX, GUTTER_W) + 3, layout.auto.low.y + layout.auto.low.h / 2 - 6, 12, palette.surface0, palette.band.low, 0.8)
 
   // README 9f: the incoming Preprime Break on the outgoing Postprime Break, drawn as one line joining both lanes.
   const top = layout.lanes[0].y
@@ -588,7 +589,7 @@ function drawTransition(ctx: Ctx, palette: Palette, transition: Transition, scen
   vLine(ctx, palette.prime, 0.5, xb, block.y, block.y + block.h, 1, [3, 3])
   if (hold && xb - xa > 160) {
     const text = hold.phase === 'waiting' ? 'WAITING FOR THE DECK' : hold.phase === 'delayed' ? 'RE-TIMED: THE DECK CAME ON LATE' : 'SKIPPED'
-    tag(ctx, palette, text, xa + 6, layout.auto.high.y + 3, 12, palette.warn, palette.surface0)
+    tag(ctx, palette, text, Math.max(xa, GUTTER_W) + 6, layout.auto.high.y + 3, 12, palette.warn, palette.surface0)
   }
 }
 
@@ -722,7 +723,7 @@ function drawPlayhead(ctx: Ctx, palette: Palette, scene: TimelineScene, layout: 
     const lane = layout.lanes[scenePlay.lane]
     const ex = xOfBeat(view, fx.masterBeat)
     vLine(ctx, palette.accent, 1, ex, lane.y, lane.y + lane.h, 2)
-    tag(ctx, palette, fx.effect.toUpperCase(), ex + 3, lane.y + lane.h / 2 - 7, 14, palette.accent, palette.surface0)
+    tag(ctx, palette, fx.effect.toUpperCase(), Math.max(ex, GUTTER_W) + 3, lane.y + lane.h / 2 - 7, 14, palette.accent, palette.surface0)
   }
   ctx.shadowColor = palette.playhead
   ctx.shadowBlur = 6

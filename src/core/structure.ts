@@ -38,11 +38,11 @@ export const MAX_EXPECTED_MARKERS = 20
 /** A runway shorter than this leaves too little room to choreograph a transition. */
 export const MIN_RUNWAY_BARS = 8
 /**
- * Below this many bars a file is a stab, a drop-in or an ident, not a record to mix: there is no room for a
- * Preprime Break, a Prime Drop and a Postprime Break. Two runways' worth, so a short radio edit or a 45-second
- * jingle still qualifies.
+ * Below this many bars a file is a stab, a drop-in or an ident, not a record to mix: there is no room for one
+ * 4-bar phrase each of Preprime Break, Prime Drop and Postprime Break. About 22 seconds at 128 BPM, so a short
+ * radio edit or a 45-second jingle still qualifies; runways shorter than comfortable are warnings, not this.
  */
-export const MIN_MIXABLE_BARS = 2 * MIN_RUNWAY_BARS
+export const MIN_MIXABLE_BARS = 12
 /** Tempo assumed for the length check before the record has a grid. */
 const ASSUMED_BPM = 120
 

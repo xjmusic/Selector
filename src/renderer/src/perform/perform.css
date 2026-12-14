@@ -294,7 +294,8 @@
 
 .pf-bottom {
   flex: none;
-  height: clamp(372px, 47%, 440px);
+  /* 384 px holds a full strip whose facts wrap to three lines (the 1440 x 900 window): at 372 its last row scrolled. */
+  height: clamp(384px, 47%, 440px);
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(336px, 0.56fr);
   gap: var(--space-3);

@@ -140,6 +140,9 @@ describe('analyzeStructure — validation (README 8a–8d)', () => {
     // a 46-second jingle still counts as a record
     expect(isTooShortToMix(46, 100)).toBe(false)
     expect(isTooShortToMix(undefined, 126)).toBe(false)
+    // 12 bars, one phrase each for the three parts, is the least that can be mixed
+    expect(isTooShortToMix((12 * 4 * 60) / 126, 126)).toBe(false)
+    expect(isTooShortToMix((11 * 4 * 60) / 126, 126)).toBe(true)
   })
 })
 
