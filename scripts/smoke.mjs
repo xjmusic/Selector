@@ -74,7 +74,10 @@ writeFileSync(join(crate, 'never finished.mp3'), '')
 writeFileSync(join(crate, 'really a web page.mp3'), '<html><body>403 Forbidden</body></html>'.repeat(50))
 writeFileSync(join(crate, '.DS_Store'), 'ignored without a word')
 
-const child = spawn(electronPath, ['.', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])], {
+// --js-flags=--expose-gc gives the smoke run's pages a `gc()` (and only the smoke run's: the app never gets this
+// switch). The run's memory gate (renderer/src/smoke.ts, issue #16 step 9) collects garbage before each check, so a
+// check's peak is what it holds and makes, not the garbage of the checks before it that V8 had no reason to collect yet.
+const child = spawn(electronPath, ['.', '--js-flags=--expose-gc', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])], {
   env: { ...process.env, SELECTOR_SMOKE: '1', SELECTOR_USER_DATA: userData, ELECTRON_ENABLE_LOGGING: '1' },
   stdio: ['ignore', 'pipe', 'pipe'],
 })

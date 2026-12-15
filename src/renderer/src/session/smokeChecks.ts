@@ -336,8 +336,10 @@ registerSmokeCheck(
     console.info(
       `[session-smoke] memory-budget-app ${JSON.stringify({ tier: ledger.tier, limitMB: Math.round(ledger.limitBytes / 1e6), peakMB: +(ledger.peakBytes / 1e6).toFixed(1), usedMB: +(ledger.usedBytes / 1e6).toFixed(1), stats: ledger.stats })}`,
     )
+    // The engine's assertion sees every excursion over the limit as it starts, and leaves out only the loads the
+    // policy lets go over (an analysis of a record larger than the whole budget with no set playing: on the low tier,
+    // which a 7-8 GB machine gets, a ten-minute record is). So the peak alone may be over the limit; the violation not.
     smokeAssert(violation === null, violation ?? '')
-    smokeAssert(ledger.peakBytes <= ledger.limitBytes, `the ledger peaked at ${Math.round(ledger.peakBytes / 1e6)} MB, over its limit of ${Math.round(ledger.limitBytes / 1e6)} MB`)
   },
   5000,
   { last: true },

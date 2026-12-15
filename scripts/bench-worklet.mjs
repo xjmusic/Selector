@@ -1,12 +1,17 @@
 // The deck worklet's CPU cost per render quantum, in the real Electron AudioWorklet (issue #16, step 6b).
 //
 //   pnpm build && node scripts/bench-worklet.mjs [--seconds <n>] [--decks <n>] [--throttle <rates>] [--sources <list>]
+//                                                [--context auto|realtime|offline] [--summary <file.md>]
 //
 //   --seconds <n>     length of each run (default 20)
 //   --decks <n>       decks playing at once (default 3)
 //   --throttle <r,…>  Chromium CPU throttling rates to run under (default 1,6; 1 = none)
 //   --sources <s,…>   what the decks hold: int16 (the app), float32 (source + plan), stretched (the old whole buffer)
 //                     (default int16,stretched)
+//   --context <c>     realtime: an AudioContext on the output; offline: an OfflineAudioContext (the same work per call,
+//                     without the real-time thread's scheduling); auto (default): real time, and offline where the
+//                     audio clock does not run (a CI runner without a sound device), said so in the table
+//   --summary <file>  also write the table there (the nightly job appends it to its summary page)
 //
 // Each run plays the decks in a real AudioContext with every deck pushed to 2x and a 1/8-beat loop roll (the fade
 // tail on every loop), see src/renderer/src/diagnostics/workletBench.ts, while Chromium's trace records every
@@ -19,7 +24,7 @@
 // Throttling is DevTools' Emulation.setCPUThrottlingRate on the app's page; whether Chromium applies it to the audio
 // thread as well is reported, not assumed: compare the throttled and unthrottled figures.
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { cpus, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -32,6 +37,12 @@ const seconds = Number(option('--seconds', '20'))
 const decks = Number(option('--decks', '3'))
 const throttles = option('--throttle', '1,6').split(',').map(Number)
 const sources = option('--sources', 'int16,stretched').split(',')
+const contextOption = option('--context', 'auto')
+const summaryPath = option('--summary')
+if (!['auto', 'realtime', 'offline'].includes(contextOption)) {
+  console.error('bench-worklet: --context must be auto, realtime or offline')
+  process.exit(2)
+}
 const log = (message) => console.log(`bench-worklet: ${message}`)
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -39,6 +50,18 @@ if (!existsSync(join(root, 'out', 'main', 'index.js'))) {
   console.error('bench-worklet: there is no build in out/. Run `pnpm build` first.')
   process.exit(2)
 }
+
+// A watchdog: a run that never comes back (a context that never starts, a trace that never completes) fails the
+// bench instead of holding a CI job until its timeout (seen once on an Ubuntu runner, issue #16 step 9).
+const watchdogMs = (throttles.length * sources.length * 2 * (seconds + 60) + 180) * 1000
+setTimeout(() => {
+  console.error(`bench-worklet: no result after ${Math.round(watchdogMs / 1000)} s; giving up`)
+  try {
+    cleanUp()
+  } finally {
+    setTimeout(() => process.exit(1), 1000)
+  }
+}, watchdogMs).unref()
 
 const require = createRequire(import.meta.url)
 const userData = mkdtempSync(join(tmpdir(), 'selector-worklet-bench-'))
@@ -82,6 +105,11 @@ async function session(url) {
       pending.delete(data.id)
     } else if (data.method) listeners.get(data.method)?.(data.params)
   }
+  // A closed connection answers every command still waiting, with an error, rather than leaving the bench waiting.
+  socket.onclose = () => {
+    for (const resolve of pending.values()) resolve({ error: { message: 'the DevTools connection closed' } })
+    pending.clear()
+  }
   const send = async (method, params = {}) => {
     const id = ++nextId
     const reply = await new Promise((resolve) => {
@@ -98,7 +126,9 @@ let pageTarget
 for (let attempt = 0; attempt < 150 && !pageTarget; attempt++) {
   try {
     const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
-    pageTarget = targets.find((candidate) => candidate.type === 'page' && candidate.url.includes('index.html'))
+    // The app window's page, not a decode helper's (src/renderer/decoder/index.html, pre-started with the app since
+    // #16 step 4b): attaching to a helper that is then let go left this script waiting forever (issue #16, step 9).
+    pageTarget = targets.find((candidate) => candidate.type === 'page' && candidate.url.includes('index.html') && !candidate.url.includes('/decoder/'))
   } catch {
     /* not up yet */
   }
@@ -112,7 +142,12 @@ const evaluate = async (expression) => {
   if (reply.exceptionDetails) throw new Error(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text)
   return reply.result.value
 }
-for (let i = 0; i < 150 && !(await evaluate(`typeof window.__selectorMemoryProbe === 'object'`)); i++) await sleep(200)
+// Two minutes: on a hosted runner the first start after the smoke run took more than the 30 s this once allowed.
+for (let i = 0; i < 600 && !(await evaluate(`typeof window.__selectorMemoryProbe === 'object'`)); i++) await sleep(200)
+if (!(await evaluate(`typeof window.__selectorMemoryProbe === 'object'`))) {
+  cleanUp()
+  throw new Error('the memory probe was not installed within two minutes (is this build older than the probe?)')
+}
 
 /** Records the trace around `work()` and returns the durations (µs) of each Process call, in order, with its node. */
 async function traced(work) {
@@ -158,8 +193,18 @@ try {
   for (const throttle of throttles) {
     for (const source of sources) {
       await page.send('Emulation.setCPUThrottlingRate', { rate: throttle })
-      log(`${decks} decks, ${source}, pitch 2x + 1/8-beat loop roll, ${seconds} s, CPU throttling ${throttle}x…`)
-      const { result, calls } = await traced(() => evaluate(`window.__selectorMemoryProbe.workletBench(${JSON.stringify({ decks, seconds, source })})`))
+      const run = (context) => {
+        log(`${decks} decks, ${source}, pitch 2x + 1/8-beat loop roll, ${seconds} s, ${context}, CPU throttling ${throttle}x…`)
+        return traced(() => evaluate(`window.__selectorMemoryProbe.workletBench(${JSON.stringify({ decks, seconds, source, context })})`))
+      }
+      let { result, calls } = await run(contextOption === 'offline' ? 'offline' : 'realtime')
+      let note = ''
+      // A real-time context whose clock stood still (no sound device) called the worklet a few times or never.
+      if (contextOption === 'auto' && result.renderedSec < seconds / 2) {
+        note = `the real-time clock ran ${result.renderedSec.toFixed(1)} of ${seconds} s (no sound device?), so offline`
+        log(`  ${note}`)
+        ;({ result, calls } = await run('offline'))
+      }
       await page.send('Emulation.setCPUThrottlingRate', { rate: 1 })
       // One call per deck per quantum, in order: the first `decks` calls are one quantum, and so on. The first and
       // last second are left out (decks starting and stopping).
@@ -188,6 +233,8 @@ try {
         perCallP99: quantile(perCall, 0.99),
         processorErrors: result.processorErrors,
         deckMB: result.deckBytes / 1e6,
+        context: result.context ?? 'realtime',
+        note,
         pass,
       })
       log(
@@ -201,14 +248,18 @@ try {
   cleanUp()
 }
 
+const fixed = (value, digits = 3) => (Number.isFinite(value) ? value.toFixed(digits) : '—')
+const table = [
+  `Machine: ${cpus()[0]?.model ?? 'unknown'} (${cpus().length} threads), ${process.platform}. ${decks} decks, each pushed to 2x with a 1/8-beat loop roll, 44.1 kHz source on the output's rate. Pass: p99 per quantum under 25% of the quantum, no processorerror.`,
+  '',
+  '| CPU throttling | context | deck holds | quanta | per quantum p50 | p99 | max | p99 / budget | processorerror | result |',
+  '|---|---|---|---|---|---|---|---|---|---|',
+  ...rows.map(
+    (row) =>
+      `| ${row.throttle}x | ${row.context}${row.note ? ` (${row.note})` : ''} | ${row.source} (${row.deckMB.toFixed(1)} MB) | ${row.quanta} | ${fixed(row.p50)} ms | ${fixed(row.p99)} ms | ${fixed(row.max)} ms | ${fixed((row.p99 / row.budgetMs) * 100, 1)}% of ${row.budgetMs.toFixed(2)} ms | ${row.processorErrors} | ${row.pass ? 'pass' : 'FAIL'} |`,
+  ),
+].join('\n')
 console.log('')
-console.log(`Machine: ${cpus()[0]?.model ?? 'unknown'} (${cpus().length} threads), ${process.platform}. ${decks} decks, each pushed to 2x with a 1/8-beat loop roll, 44.1 kHz source on the output's rate.`)
-console.log('')
-console.log('| CPU throttling | deck holds | quanta | per quantum p50 | p99 | max | p99 / budget | processorerror | result |')
-console.log('|---|---|---|---|---|---|---|---|---|')
-for (const row of rows) {
-  console.log(
-    `| ${row.throttle}x | ${row.source} (${row.deckMB.toFixed(1)} MB) | ${row.quanta} | ${row.p50.toFixed(3)} ms | ${row.p99.toFixed(3)} ms | ${row.max.toFixed(3)} ms | ${((row.p99 / row.budgetMs) * 100).toFixed(1)}% of ${row.budgetMs.toFixed(2)} ms | ${row.processorErrors} | ${row.pass ? 'pass' : 'FAIL'} |`,
-  )
-}
+console.log(table)
+if (summaryPath) writeFileSync(summaryPath, `### Deck worklet CPU (bench:worklet)\n\n${table}\n`)
 process.exit(allPass ? 0 : 1)
