@@ -38,10 +38,12 @@ export const LOW_TIER_MAX_SYSTEM_BYTES = 8 * 1024 ** 3
 /**
  * What one preparation holds at once, from the file's facts:
  *
- * 1. **Decode.** For the platform decoder (MP3, M4A, FLAC, Ogg) the whole file is read into the page, then decoded
- *    whole at the context rate, every channel: file bytes + decoded record. WAV and AIFF (`windowed`, step 4) are
- *    read by range in the deck worker and only the span is decoded, at the file's rate, at most two channels: the
- *    decoded window alone (the file's bytes pass through a piece at a time).
+ * 1. **Decode.** For the platform decoder (M4A, FLAC, Ogg, and any MP3 the streaming decoder refused) the whole file
+ *    is read into the page, then decoded whole at the context rate, every channel: file bytes + decoded record. WAV
+ *    and AIFF (`windowed`, step 4) are read by range in the deck worker and only the span is decoded, at the file's
+ *    rate, at most two channels: the decoded window alone (the file's bytes pass through a piece at a time). MP3
+ *    (`windowed` and `holdsFile`, step 5) is streamed: the span alone is decoded, at the file's rate, at most two
+ *    channels, while the worker holds the whole file: file bytes + decoded window.
  * 2. **Stretch.** The deck worker holds the decoded record (it is handed the whole of it and reads a view from the
  *    span's start), a mono mix of the span (dropped before the output is allocated, see `timeStretch`) and the
  *    output, two Float32 channels of `span × ratio` frames.
@@ -54,7 +56,7 @@ export interface PreparationEstimateInput {
   fileBytes: number
   /** Length of the record; unknown before its first decode (then a ten-minute record is assumed). */
   durationSec?: number
-  /** Rate the record is decoded at: the context rate for the platform decoder, the file's rate for WAV and AIFF. */
+  /** Rate the record is decoded at: the context rate for the platform decoder, the file's rate for WAV, AIFF and streamed MP3. */
   decodedRate: number
   /** Channels of the file (the decode holds them all); the stretch keeps at most two. */
   channels: number

@@ -1,6 +1,6 @@
 /**
  * Streaming, windowed decode with WebCodecs (issue #16, step 5). Runs in the deck worker (dsp.worker.ts, op
- * `decodeWindow`), where `AudioDecoder` exists in Electron 45 (checked by the `codec-support` smoke check).
+ * `decodeStream`), where `AudioDecoder` exists in Electron 45 (checked by the `codec-support` smoke check).
  *
  * Chromium's `decodeAudioData` decodes a whole file and keeps several working copies: a ten-minute MP3 adds about
  * 540 MB for a second or two (step 1's measurements). Here the file is demuxed in-house (src/dsp/demux), only the
