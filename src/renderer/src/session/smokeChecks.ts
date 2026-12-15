@@ -7,6 +7,7 @@
 import { masterBeatOf, primeDropMasterBeat } from '@core/timeline'
 import { bandGainsAt } from '@core/transition'
 import type { Play, PlayId, PlaylistId, Settings, Transition } from '@shared/types'
+import { KEPT_ENTRY, releaseDecodedAudio } from '../audio/analysisService'
 import { createDemoRecords, type DemoSpec } from '../audio/demo'
 import { registerSmokeCheck, smokeAssert, smokeWaitFor } from '../smoke'
 import { useLibrary } from '../state/library'
@@ -327,6 +328,14 @@ registerSmokeCheck(
  * Issue #16, step 2: over the whole smoke run, the app's own audio-memory ledger (shared by the session's engine,
  * Prepare's audition and the analysis) never went over its limit. The engine asserts it the moment it happens
  * (`MixEngine.budgetViolation`); this check, run after every other one, fails the run on it.
+ *
+ * And nothing is left in it once every check has stopped its session and closed its Prepare (#16 C29), with one
+ * exception: the analysis' decoded record kept for grid nudges (`KEPT_ENTRY`). It was all the ledger held at the end
+ * of every smoke run whose entries were logged (1.4 MB: "First Tune" of library-import-folder, the last record analysed;
+ * an earlier run that ended with 38.3 MB, when that check had failed, did not log its entries, but 38.3 MB is a record of
+ * about 100 s as stereo Float32 at 48 kHz, the length of quick-accept's records). It is a cache, not a leak: it
+ * goes by itself 45 s after the last nudge, is the first thing the ledger lets go of when a deck needs room, and is
+ * let go when a session starts. So it is let go here the way the ledger would, and then the ledger must be empty.
  */
 registerSmokeCheck(
   'memory-budget-app',
@@ -340,6 +349,14 @@ registerSmokeCheck(
     // policy lets go over (an analysis of a record larger than the whole budget with no set playing: on the low tier,
     // which a 7-8 GB machine gets, a ten-minute record is). So the peak alone may be over the limit; the violation not.
     smokeAssert(violation === null, violation ?? '')
+    const leftOver = ledger.entries.filter((entry) => entry.id !== KEPT_ENTRY)
+    smokeAssert(
+      leftOver.length === 0,
+      `the audio-memory ledger still holds ${leftOver.map((entry) => `${entry.id} (${entry.kind}${entry.title ? ` "${entry.title}"` : ''}, ${(entry.bytes / 1e6).toFixed(1)} MB)`).join(', ')} after every check has finished`,
+    )
+    releaseDecodedAudio()
+    const memory = sharedAudioMemory()
+    await smokeWaitFor('the audio-memory ledger to be empty once the grid-nudge cache is let go', () => memory.usedBytes === 0, 2000)
   },
   5000,
   { last: true },
