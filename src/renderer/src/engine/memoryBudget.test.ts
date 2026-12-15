@@ -262,6 +262,66 @@ describe('AudioMemoryLedger: admission', () => {
     expect(waits).toEqual(['slot', null])
   })
 
+  it("takes the slot back from Prepare's audition for a deck needed soon, once, and lets the audition ask again behind it (#16)", async () => {
+    const { ledger, advance } = harness()
+    const lines: string[] = []
+    ledger.onLog((line) => lines.push(line))
+    let preempted = 0
+    const audition = await ledger.admit({
+      entry: { id: 'audition', kind: 'audition', bytes: 173 * MB, title: 'Ten Minutes M4A' },
+      priority: 'audition',
+      platformDecode: true,
+      onPreempt: () => preempted++,
+    })
+    // A deck that is not needed soon waits its turn: the audition's decode is not thrown away for it.
+    let soon = false
+    let deckIn = false
+    const deck = ledger.admit(request('Next Record', 73 * MB, { urgent: () => soon })).then((admission) => {
+      deckIn = true
+      return admission
+    })
+    await flush()
+    expect(preempted).toBe(0)
+    expect(deckIn).toBe(false)
+    // Needed soon now: the next poll asks the audition to give the slot back, once however often it polls.
+    soon = true
+    advance(100)
+    advance(100)
+    await flush()
+    expect(preempted).toBe(1)
+    expect(ledger.snapshot().stats.preemptions).toBe(1)
+    expect(lines.some((line) => line.includes('Prepare\'s audition of "Ten Minutes M4A" stopped loading so that "Next Record" loads first'))).toBe(true)
+    // The audition stops: gives the slot back and its reservation, and asks again; the deck goes first.
+    audition.done()
+    ledger.release('audition')
+    let again = false
+    void ledger.admit({ entry: { id: 'audition-2', kind: 'audition', bytes: 173 * MB }, priority: 'audition', platformDecode: true }).then(() => (again = true))
+    await flush()
+    expect(deckIn).toBe(true)
+    expect(again).toBe(false)
+    ;(await deck).done()
+    await flush()
+    expect(again).toBe(true)
+  })
+
+  it('never takes the slot back from a deck, or from a holder that did not offer it', async () => {
+    const { ledger, advance } = harness()
+    let preempted = 0
+    const first = await ledger.admit(request('first', 10 * MB, { onPreempt: () => preempted++ }))
+    const second = ledger.admit(request('second', 10 * MB, { urgent: () => true }))
+    advance(100)
+    await flush()
+    expect(preempted).toBe(0)
+    first.done()
+    ;(await second).done()
+    const analysis = await ledger.admit({ entry: { id: 'analysis', kind: 'analysis', bytes: 0 }, priority: 'analysis', platformDecode: true })
+    void ledger.admit(request('third', 10 * MB, { urgent: () => true }))
+    advance(100)
+    await flush()
+    expect(ledger.snapshot().stats.preemptions).toBe(0)
+    analysis.done()
+  })
+
   it('holds a platform decode back while a blend plays, unless its record is needed soon', async () => {
     const { ledger, advance } = harness()
     let blending = true
