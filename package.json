@@ -23,6 +23,7 @@
     "smoke": "electron-vite build && node scripts/smoke.mjs",
     "verify:formats": "electron-vite build && node scripts/verify-formats.mjs",
     "verify:memory": "electron-vite build && node scripts/verify-memory.mjs",
+    "bench:stretch": "vitest run src/dsp/stretch.bench.test.ts --mode bench --silent=false",
     "dist": "electron-vite build && electron-builder --publish never",
     "dist:dir": "electron-vite build && electron-builder --dir --publish never"
   },
