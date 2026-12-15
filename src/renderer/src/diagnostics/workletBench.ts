@@ -64,7 +64,9 @@ export async function runWorkletBench(options: WorkletBenchOptions = {}): Promis
 
   const mode = options.context ?? 'realtime'
   const context: BaseAudioContext = mode === 'offline' ? new OfflineAudioContext(2, Math.round(seconds * 48000), 48000) : new AudioContext({ latencyHint: 'interactive' })
-  if (context instanceof AudioContext) await context.resume()
+  // A real-time context on a machine without a working output may never start: give up waiting after 5 s and let
+  // the run report a clock that stood still (bench-worklet.mjs then renders offline).
+  if (context instanceof AudioContext) await Promise.race([context.resume(), new Promise((resolve) => setTimeout(resolve, 5000))])
   await loadDeckWorklet(context)
   const silent = new GainNode(context, { gain: 0 })
   silent.connect(context.destination)
@@ -85,8 +87,10 @@ export async function runWorkletBench(options: WorkletBenchOptions = {}): Promis
       send({ type: 'loop', beats: 0.125 })
     }
     // Offline, rendering runs far faster than the messages would otherwise matter: every deck must hold its commands
-    // before the first quantum, or the run would time decks that play nothing.
-    synced.push(
+    // before the first quantum, or the run would time decks that play nothing. In real time the commands land within
+    // a quantum or two, and a context whose audio thread never runs would never answer.
+    if (mode === 'offline')
+      synced.push(
       new Promise<void>((resolve) => {
         node.port.onmessage = (event: MessageEvent<DeckReport>) => {
           if (event.data.type === 'synced') resolve()
@@ -111,6 +115,6 @@ export async function runWorkletBench(options: WorkletBenchOptions = {}): Promis
     renderedSec: context.currentTime,
   }
   for (const node of nodes) node.port.postMessage({ type: 'dispose' } satisfies DeckCommand)
-  if (context instanceof AudioContext) await context.close()
+  if (context instanceof AudioContext) await Promise.race([context.close(), new Promise((resolve) => setTimeout(resolve, 5000))])
   return result
 }

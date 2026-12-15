@@ -51,6 +51,18 @@ if (!existsSync(join(root, 'out', 'main', 'index.js'))) {
   process.exit(2)
 }
 
+// A watchdog: a run that never comes back (a context that never starts, a trace that never completes) fails the
+// bench instead of holding a CI job until its timeout (seen once on an Ubuntu runner, issue #16 step 9).
+const watchdogMs = (throttles.length * sources.length * 2 * (seconds + 60) + 180) * 1000
+setTimeout(() => {
+  console.error(`bench-worklet: no result after ${Math.round(watchdogMs / 1000)} s; giving up`)
+  try {
+    cleanUp()
+  } finally {
+    setTimeout(() => process.exit(1), 1000)
+  }
+}, watchdogMs).unref()
+
 const require = createRequire(import.meta.url)
 const userData = mkdtempSync(join(tmpdir(), 'selector-worklet-bench-'))
 const child = spawn(require('electron'), ['.', '--remote-debugging-port=0', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])], {

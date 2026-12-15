@@ -122,6 +122,7 @@ jobs:
           esac
 
       - name: Self-checks without an audio device (memory gate, helper isolation, null and SNR gates)
+        timeout-minutes: 10
         shell: bash
         env:
           SELECTOR_SMOKE_NO_AUDIO: "1"
@@ -129,6 +130,7 @@ jobs:
         run: $RUN_APP node scripts/smoke.mjs 2>&1 | tee "$RUNNER_TEMP/smoke.log"; exit "${PIPESTATUS[0]}"
 
       - name: Deck worklet CPU budget (p99 under 25% of the render quantum)
+        timeout-minutes: 10
         if: success() || failure()
         shell: bash
         run: |
@@ -136,6 +138,7 @@ jobs:
           $RUN_APP node scripts/bench-worklet.mjs --seconds 10 --throttle 1 --sources int16 --summary memory-report/worklet.md
 
       - name: verify:memory (${{ env.MINUTES }} minutes, gated on the renderer targets)
+        timeout-minutes: 75
         if: success() || failure()
         shell: bash
         run: |
