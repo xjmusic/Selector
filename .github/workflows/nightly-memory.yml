@@ -19,11 +19,6 @@
 name: Nightly memory
 
 on:
-  # TEMPORARY (step 10b): prove the three-run gate from the branch; removed before review.
-  pull_request:
-    paths:
-      - .github/workflows/nightly-memory.yml
-      - scripts/memory-gate.mjs
   schedule:
     # 04:17 UTC: off the hour, when scheduled runs queue up.
     - cron: "17 4 * * *"
@@ -44,7 +39,7 @@ concurrency:
 
 env:
   NODE_VERSION: "22"
-  MINUTES: ${{ inputs.minutes || (github.event_name == 'pull_request' && '15') || '15' }}
+  MINUTES: ${{ inputs.minutes || '15' }}
 
 jobs:
   memory:

@@ -45,6 +45,15 @@ the three hosted runners for 5 hours, the longest that fits their 6-hour job lim
 warm-up, the slope's uncertainty on a noisy runner is close to the 1 MB/h limit, so the 12-hour figure #16 asks
 for has to come from a bench machine.
 
+**First soaks** (`2026-12-15-windows-soak-75min.md`; 75 minutes with a 15-minute warm-up, to try the mode out): the
+renderer's peak (447 MB), its lock-ins (16 of 16) and the ledger after Stop (0 after 0.1 s) passed, and growth did
+not. The renderer grew 22 ± 16 MB/h here. Less the audio the app holds it grew 25 ± 1 MB/h, almost in a straight
+line from the first five minutes (129 MB) to the last (161 MB), while the decks stayed at 67-73 MB. Hosted runners
+measured the same pattern in the same 75-minute run: Linux 18 ± 15 MB/h (less the audio 22 ± 1 MB/h), Windows
+1 ± 15 MB/h (less the audio 6 ± 2 MB/h). Growth that steady is not a warm-up. Whether it is the V8 heap waiting for a
+major collection or memory the app never gives back has not been looked into; a heap snapshot comparison over an
+hour is the next step.
+
 ## The v0.1.1 baseline (`2026-12-15-windows.md`)
 
 v0.1.1's engine on the 10-minute reference crate, 15 minutes with a reroll every 15 s (61 preparations), Prepare

@@ -870,8 +870,29 @@ export function renderCombined(combined, gates, title) {
     )
   })
   lines.push('')
-  const flags = gates.flatMap((gate, index) => driftFlags(gate.decodeFactors).map((flag) => `run ${index + 1}, ${flag}`))
-  lines.push(flags.length > 0 ? `**Decode-factor drift (flagged, not failed):** ${flags.join('; ')}.` : 'Decode-factor drift: none above 20% (or no preparation had the helper to itself).')
+  // One row per format, one column per run: the drift of the measured platform-decode factor from the estimate.
+  const formats = [...new Set(gates.flatMap((gate) => (gate.decodeFactors ?? []).map((row) => row.format)))].sort()
+  const flagged = gates.some((gate) => (gate.decodeFactors ?? []).some((row) => row.flagged))
+  if (formats.length === 0) lines.push('Decode-factor drift: no preparation had the decode helper to itself, so none was measured.')
+  else {
+    lines.push(
+      flagged
+        ? `**Decode-factor drift above ${DRIFT_FLAG_SHARE * 100}% (flagged, not failed).** The decode helper's peak over the decoded record's bytes, against the helper's estimate (\`predictSpikeBytes\`): + means it needed more than estimated (a launch on too little free memory), − less.`
+        : `Decode-factor drift: within ${DRIFT_FLAG_SHARE * 100}% of the helper's estimate for every format measured.`,
+    )
+    lines.push('')
+    lines.push(`| format | ${gates.map((_, index) => `run ${index + 1}`).join(' | ')} |`)
+    lines.push(`|---|${gates.map(() => '---').join('|')}|`)
+    for (const format of formats) {
+      const cells = gates.map((gate) => {
+        const row = (gate.decodeFactors ?? []).find((candidate) => candidate.format === format)
+        if (!row) return '—'
+        const text = `${row.drift > 0 ? '+' : '−'}${Math.abs(row.drift * 100).toFixed(0)}% (${row.measured.toFixed(2)}× vs ${row.predicted.toFixed(2)}×)`
+        return row.flagged ? `**${text}**` : text
+      })
+      lines.push(`| ${format} | ${cells.join(' | ')} |`)
+    }
+  }
   lines.push('')
   return lines.join('\n') + '\n'
 }

@@ -468,7 +468,10 @@ describe('combineRuns: the nightly gate over three runs (issue #16 C31, step 10b
     const drifting = { ...gate(200), decodeFactors: [{ format: 'm4a', measured: 6, predicted: 4, drift: 0.5, flagged: true }] }
     const combined = combineRuns([drifting])
     expect(combined.failures).toEqual([])
-    expect(renderCombined(combined, [drifting], 'x')).toContain('**Decode-factor drift (flagged, not failed):** run 1, m4a: measured 6.00×')
+    const text = renderCombined(combined, [drifting, gate(210)], 'x')
+    expect(text).toContain('**Decode-factor drift above 20% (flagged, not failed).**')
+    expect(text).toContain('| m4a | **+50% (6.00× vs 4.00×)** | — |')
+    expect(renderCombined(combineRuns([gate(200)]), [gate(200)], 'x')).toContain('no preparation had the decode helper to itself')
   })
 })
 
