@@ -6,8 +6,11 @@
  * is offered to the pure decoders in src/dsp.
  */
 import { decodeAiff, decodeWav, plainWavSampleRate, sniffAudioFormat } from '@dsp/decode'
+import { decodePcmWindow } from '@dsp/pcmWindow'
+import { frameSpan } from '@dsp/span'
 import { audioUrl } from '@shared/ipc'
 import { getDeckDspClient } from './dspClient'
+import { httpRangeReader } from './rangeReader'
 import type { RecordId } from '@shared/types'
 
 export interface LoadedAudio {
@@ -23,6 +26,10 @@ export interface LoadedAudio {
    * free them at once (see discard.ts), which detaches them.
    */
   owned?: boolean
+  /** A window of the record (see `loadRecordWindow`): the record's frame that `channels[c][0]` is. */
+  startFrame?: number
+  /** A window of the record: frames in the whole record. */
+  totalFrames?: number
 }
 
 let decodeSampleRate = 48000
@@ -148,4 +155,42 @@ export async function loadRecordAudio(recordId: RecordId, cacheBust?: string, ti
   const bytes = await response.arrayBuffer()
   // Decoded here and now for this caller alone.
   return { ...(await decodeAudioBytes(bytes, `audio of ${name}`)), owned: true }
+}
+
+/** Seconds of a record: from `fromSec` to `toSec` (Infinity: to the end of the audio). */
+export interface SecondsWindow {
+  fromSec: number
+  toSec: number
+}
+
+/**
+ * Decodes only a window of a record's WAV or AIFF file (issue #16, step 4): the deck worker reads the header and then
+ * just the window's bytes from the media protocol by range, and decodes them as they arrive. The window is the
+ * frames `frameSpan(fromSec, toSec, rate, frames)` at the file's own rate: exactly the span `stretchSpan` cuts from
+ * the whole record for the same seconds, so the deck is sample for sample what the whole-file decode gave.
+ *
+ * Throws for a file the app's own decoders cannot read (a compressed WAV, say): the caller then decodes the whole
+ * file the usual way. Without workers (the unit tests) it runs inline.
+ */
+export async function loadRecordWindow(recordId: RecordId, window: SecondsWindow, cacheBust?: string, options: { signal?: AbortSignal } = {}): Promise<LoadedAudio> {
+  const url = audioUrl(recordId, cacheBust)
+  const decoded =
+    typeof Worker === 'undefined'
+      ? await decodePcmWindow(
+          httpRangeReader(url, options.signal ? { signal: options.signal } : {}),
+          (layout) => frameSpan(window.fromSec, window.toSec, layout.sampleRate, layout.frames),
+          { maxChannels: 2, ...(options.signal ? { signal: options.signal } : {}) },
+        )
+      : await getDeckDspClient().decodeWindow({ url, fromSec: window.fromSec, toSec: window.toSec }, options.signal ? { signal: options.signal } : {})
+  const channels = decoded.channels.slice(0, 2)
+  if (channels.length === 0 || channels[0].length === 0) throw new Error('the window holds no audio frames')
+  return {
+    channels,
+    sampleRate: decoded.sampleRate,
+    durationSec: decoded.totalFrames / decoded.sampleRate,
+    // Decoded for this caller alone.
+    owned: true,
+    startFrame: decoded.startFrame,
+    totalFrames: decoded.totalFrames,
+  }
 }
