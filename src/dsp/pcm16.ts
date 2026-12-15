@@ -56,7 +56,10 @@ export function quantizeToInt16(channels: readonly Float32Array[]): Int16Pcm {
     if (!Number.isFinite(peak)) throw new Error('quantizeToInt16: the audio holds an infinite sample')
     // Rounded to Float32 first: the reader multiplies by the stored value, so the quantiser divides by that same value.
     // A silent block reads back as zeros with any scale; 1 / 32767 keeps the value meaningful.
-    const scale = Math.fround(peak > 0 ? peak / FULL_SCALE : 1 / FULL_SCALE)
+    // A block whose peak is a Float32 subnormal would round its scale to 0 (gain Infinity, every sample clamped to
+    // ±32767 and read back as 0): the `||` gives it the silent block's scale instead, which rounds it to the zeros it
+    // nearly is.
+    const scale = Math.fround(peak > 0 ? peak / FULL_SCALE : 1 / FULL_SCALE) || Math.fround(1 / FULL_SCALE)
     scales[b] = scale
     const gain = 1 / scale
     channels.forEach((channel, c) => {

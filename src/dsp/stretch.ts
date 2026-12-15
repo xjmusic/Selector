@@ -451,6 +451,15 @@ export function synthesizeStretch(
   outOffset = 0,
 ): void {
   checkSource(plan, source)
+  // A typed array ignores writes past its end and at fractional indices, so a caller's off-by-one (a quantum written
+  // past its scratch buffer, a fractional playhead passed as `start`) would otherwise come out as silent garbage.
+  // Comparisons only: nothing is allocated unless the call is wrong.
+  if (!Number.isInteger(start) || !Number.isInteger(count) || !Number.isInteger(outOffset)) {
+    throw new RangeError('synthesizeStretch: start, count and outOffset must be integers')
+  }
+  if (count > 0 && (outOffset < 0 || outOffset + count > out.length)) {
+    throw new RangeError(`synthesizeStretch: ${count} frames at ${outOffset} do not fit an output of ${out.length}`)
+  }
   const hop = plan.hop
   const window = windowFor(hop)
   if (count <= 0) return

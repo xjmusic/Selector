@@ -178,6 +178,15 @@ describe('planStretch + synthesizeStretch', () => {
     const untouched = new Float32Array(4).fill(7)
     synthesizeStretch(plan, x, 0, 0, untouched)
     expect(Array.from(untouched)).toEqual([7, 7, 7, 7])
+    // A range that does not fit the output, or fractional arguments, throw instead of writing silent garbage.
+    expect(() => synthesizeStretch(plan, x, 0, 5, untouched)).toThrow(RangeError)
+    expect(() => synthesizeStretch(plan, x, 0, 4, untouched, 1)).toThrow(RangeError)
+    expect(() => synthesizeStretch(plan, x, 0, 2, untouched, -1)).toThrow(RangeError)
+    expect(() => synthesizeStretch(plan, x, 0.5, 2, untouched)).toThrow(RangeError)
+    expect(() => synthesizeStretch(plan, x, 0, 2.5, untouched)).toThrow(RangeError)
+    expect(Array.from(untouched)).toEqual([7, 7, 7, 7])
+    synthesizeStretch(plan, x, 100, 4, untouched)
+    expect(untouched.every((v) => v !== 7)).toBe(true)
   })
 
   it('reports plan progress from 0 to exactly 1', () => {
@@ -249,6 +258,13 @@ describe('Int16 source', () => {
     const q = quantizeToInt16([x])
     expect(q.pcm[0][100]).toBe(0)
     expect(q.scales.every((v) => Number.isFinite(v) && v > 0)).toBe(true)
+    // A block whose peak is a Float32 subnormal must not get a scale of 0 (it reads back as the zeros it nearly is).
+    const tiny = new Float32Array(INT16_BLOCK + 5).fill(1e-44)
+    tiny[INT16_BLOCK + 2] = 0.5
+    const t = quantizeToInt16([tiny])
+    expect(t.scales.every((v) => v > 0)).toBe(true)
+    expect(t.pcm[0][0]).toBe(0)
+    expect(t.pcm[0][INT16_BLOCK + 2] * t.scales[1]).toBeCloseTo(0.5, 4)
     x[100] = Infinity
     expect(() => quantizeToInt16([x])).toThrow(/infinite/)
     expect(() => quantizeToInt16([new Float32Array(5), new Float32Array(6)])).toThrow(/length/)
