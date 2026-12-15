@@ -38,4 +38,18 @@ describe('asDecoderJob (a decode job from the app window, checked in the main pr
     expect(() => asDecoderJob({ ...prepare, play: { startRecordBeat: 1 } })).toThrow('job.play.prime must be an object')
     expect(() => asDecoderJob({ ...prepare, targetBpm: 0 })).toThrow('job.targetBpm must be at least 1')
   })
+
+  it('passes the sample format a job asks for (#16 step 6b) and refuses any other', () => {
+    expect(asDecoderJob({ ...decode, as: 'int16' })).toEqual({ ...decode, as: 'int16' })
+    expect(asDecoderJob({ ...decode, as: 'float32' })).toEqual({ ...decode, as: 'float32' })
+    expect(asDecoderJob({ ...prepare, format: 'int16' })).toEqual({ ...prepare, format: 'int16' })
+    expect(asDecoderJob({ ...prepare, format: 'float32' })).toEqual({ ...prepare, format: 'float32' })
+    // Each field belongs to its own kind of job: a prepare's `as` and a decode's `format` are dropped like any extra.
+    expect(asDecoderJob({ ...decode, format: 'int16' })).toEqual(decode)
+    expect(asDecoderJob({ ...prepare, as: 'int16' })).toEqual(prepare)
+    for (const bad of ['int8', 'INT16', '', 16, null, {}]) {
+      expect(() => asDecoderJob({ ...decode, as: bad })).toThrow('job.as must be float32 or int16')
+      expect(() => asDecoderJob({ ...prepare, format: bad })).toThrow('job.format must be float32 or int16')
+    }
+  })
 })
