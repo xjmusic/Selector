@@ -409,6 +409,19 @@ for (const sample of samples.filter((candidate) => candidate.atMs >= sessionStar
 }
 if (alerts.size > 0) notes.push(`Alerts shown during the session: ${[...alerts].map(([alert, count]) => `${count} × "${alert}"`).join('; ')}`)
 else notes.push('No alert was shown during the session (no late deck, no record running out).')
+// Whether Prepare's audition actually loaded while the set played (#16 step 6c: on the low tier it never did, its
+// reservation waiting for memory the set would not give back).
+const prepareEvent = events.find((event) => event.what.startsWith('Prepare opened'))
+if (prepareEvent) {
+  const during = samples.filter((sample) => sample.atMs >= prepareEvent.atMs && sample.atMs <= (prepareEvent.toMs ?? sessionEndMs))
+  const loaded = during.find((sample) => (sample.auditionBytes ?? 0) > 0)
+  const held = Math.max(0, ...during.map((sample) => sample.auditionBytes ?? 0))
+  notes.push(
+    loaded
+      ? `Prepare's audition loaded during the set: ${((loaded.atMs - prepareEvent.atMs) / 1000).toFixed(1)} s after Prepare opened, holding ${(held / 1e6).toFixed(0)} MB.`
+      : `**Prepare's audition did not load** in the ${PREPARE_OPEN_SEC} s Prepare was open during the set.`,
+  )
+}
 // What the audio-memory ledger said in the session log (issue #16, step 2): every wait, eviction and over-budget load.
 const memoryLines = sessionLog.filter((entry) => /waited [\d.]+ s for|Not keeping|over the audio-memory budget|Let go of the record kept|Prepare waited/.test(entry))
 if (memoryLines.length > 0) {

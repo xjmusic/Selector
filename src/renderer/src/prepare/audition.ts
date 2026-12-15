@@ -19,7 +19,6 @@
 import { contextOptionsFor, currentAuditionSinkId, moveContextTo, registerAuditionSink } from '../audio/outputDevices'
 import type { BeatGrid, Meter, RecordAudio, RecordId } from '@shared/types'
 import { deckSourceArrays, deckSourceBuffers, deckSourceBytes, int16DeckSource, type DeckSource } from '@dsp/deckSource'
-import { INT16_BLOCK } from '@dsp/pcm16'
 import { getDecodeSampleRate, loadRecordAudioInt16 } from '../audio/decode'
 import { decoderFactsOf, getDecoderClient } from '../audio/decoderClient'
 import { discardBuffers } from '../audio/discard'
@@ -27,7 +26,7 @@ import { sharedAudioMemory } from '../engine/audioMemory'
 import { loadDeckWorklet } from '../engine/deckChannel'
 import { DECK_FADE_SEC } from '../engine/deckCore'
 import { DECK_PROCESSOR_NAME, type DeckCommand, type DeckReport } from '../engine/deckProtocol'
-import { estimatePreparationBytes, type WaitReason } from '../engine/memoryBudget'
+import { auditionBytesFor, estimatePreparationBytes, type WaitReason } from '../engine/memoryBudget'
 import { clicksBetween } from './metronome'
 
 export interface AuditionAudio {
@@ -394,8 +393,8 @@ export class Audition {
     const limit = this.durationSec > 0 ? this.durationSec : Number.MAX_SAFE_INTEGER
     const target = Math.min(limit, Math.max(0, Number.isFinite(sec) ? sec : 0))
     this.offsetSec = target
-    // Playing: the worklet fades out where it is and fades in at the new place (DeckCore.seek), so a seek never clicks.
-    // The new place starts START_AHEAD_SEC ahead, so about 20 ms of silence lies between the two fades.
+    // Playing: the worklet keeps playing where it is until the new place starts START_AHEAD_SEC ahead, then
+    // cross-fades from one to the other (DeckCore.seek), so a seek neither clicks nor drops out.
     if (this.isPlaying) this.startSource()
     this.emit()
   }
@@ -533,9 +532,4 @@ function disposeNode(node: AudioWorkletNode): void {
   } catch {
     /* already disconnected */
   }
-}
-
-/** Bytes an audition keeps for a record of `frames` frames: the stereo Int16 and its mono copy. */
-function auditionBytesFor(frames: number, channels: number): number {
-  return frames * (channels + 1) * 2 + Math.ceil(frames / INT16_BLOCK) * 4 * 2
 }

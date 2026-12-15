@@ -124,13 +124,14 @@ describe('estimatePreparationBytes', () => {
 describe('budget tiers', () => {
   it('derives the limits from the measured deck and the reference preparation', () => {
     const preparation = REFERENCE_PREPARATION_BYTES
-    expect(limitFor('low')).toBe(2 * REFERENCE_DECK_BYTES + preparation)
+    expect(limitFor('low')).toBe(2 * REFERENCE_DECK_BYTES + REFERENCE_AUDITION_BYTES + preparation)
     expect(limitFor('standard')).toBe(2 * REFERENCE_DECK_BYTES + REFERENCE_AUDITION_BYTES + preparation)
     expect(limitFor('standard')).toBeGreaterThan(3 * REFERENCE_DECK_BYTES + preparation)
-    // Room for three of the largest decks at once on the low tier (outgoing, incoming and the next one), and for
-    // those plus Prepare's audition on the standard tier.
+    // #16 step 6c: on an 8 GB machine Prepare's audition loads while a set plays its two decks and prepares the next
+    // record (the old low tier, 2·D + P = 233 MB, could not hold it). The tiers differ in the spare, not the limit.
+    expect(limitFor('low') - 2 * REFERENCE_DECK_BYTES - preparation).toBeGreaterThanOrEqual(REFERENCE_AUDITION_BYTES)
     expect(limitFor('low')).toBeGreaterThanOrEqual(3 * 74 * MB)
-    expect(Math.round(limitFor('low') / MB)).toBe(233)
+    expect(Math.round(limitFor('low') / MB)).toBe(405)
     expect(Math.round(limitFor('standard') / MB)).toBe(405)
   })
 
@@ -401,6 +402,32 @@ describe('AudioMemoryLedger: admission', () => {
     await flush()
     expect(admitted).toBe(true)
     expect(ledger.peakBytes).toBeLessThanOrEqual(500 * MB)
+  })
+
+  it("lets Prepare's audition load during a set on an 8 GB machine, and the next deck's preparation after it (#16 step 6c)", async () => {
+    const ledger = new AudioMemoryLedger(budgetFor(7.8 * GIB))
+    expect(ledger.snapshot().tier).toBe('low')
+    // A set in a blend: two decks of the reference size on the worklet. Prepare must not go over while it plays.
+    ledger.add({ id: 'outgoing', kind: 'deck', bytes: REFERENCE_DECK_BYTES })
+    ledger.add({ id: 'incoming', kind: 'deck', bytes: REFERENCE_DECK_BYTES })
+    const waits: (WaitReason | null)[] = []
+    const audition = await ledger.admit({
+      entry: { id: 'audition', kind: 'audition', bytes: REFERENCE_AUDITION_BYTES },
+      priority: 'audition',
+      platformDecode: false,
+      canFreeBytes: () => false,
+      mayExceed: () => false,
+      onWait: (reason) => waits.push(reason),
+    })
+    expect(waits).toEqual([])
+    expect(audition.reasons).toEqual([])
+    audition.done()
+    // The next record's preparation still fits next to it, without waiting and without going over.
+    const preparation = await ledger.admit(request('next', REFERENCE_PREPARATION_BYTES, { canFreeBytes: () => false }))
+    expect(preparation.reasons).toEqual([])
+    expect(preparation.overBudget).toBe(false)
+    preparation.done()
+    expect(ledger.peakBytes).toBeLessThanOrEqual(ledger.limitBytes)
   })
 
   it('lets Prepare go over the budget when no set is playing and waiting cannot help', async () => {
