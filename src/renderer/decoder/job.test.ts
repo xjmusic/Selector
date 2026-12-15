@@ -204,6 +204,9 @@ describe('runDecoderJob (what the decode helper does with a job)', () => {
       expect(message.type === 'prepared' && [message.decoder, message.fallback]).toEqual(['platform', 'free-format stream'])
       const decoded = await runDecoderJob({ kind: 'decode', priority: 'analysis', ...base }, { load: refused })
       expect(decoded.message.type === 'decoded' && decoded.message.fallback).toBe('free-format stream')
+      // Prepare's audition decodes as Int16 (#16 step 6b): the refusal still reaches the app window, which remembers it.
+      const int16 = await runDecoderJob({ kind: 'decode', priority: 'audition', ...base, as: 'int16' }, { load: refused })
+      expect(int16.message.type === 'decodedInt16' && [int16.message.decoder, int16.message.fallback]).toEqual(['platform', 'free-format stream'])
     })
   })
 })
