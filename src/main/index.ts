@@ -87,6 +87,8 @@ function openMainWindow(): BrowserWindow {
   })
   win.once('closed', () => {
     if (mainWindow === win) mainWindow = null
+    // The decode helpers are hidden windows: left alive they would keep the app running with nothing to show.
+    decoder?.release()
     // The provider windows are top-level windows of their own. Left open they keep the process, and its
     // single-instance lock, alive with no library window, so a relaunch would appear to do nothing.
     providerWindows?.closeWindows()

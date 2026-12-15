@@ -117,6 +117,8 @@ export class DeckBuilder<R> {
   private idleTimer: ReturnType<typeof setTimeout> | undefined
   private seq = 0
   private disposed = false
+  /** Nobody is asking (the app window closed): no helper is started ahead until the next job. */
+  private quiet = false
   /** Pids that were helpers, newest last (a few dozen): memory samples mark them, a helper's exit lags its destroy. */
   private readonly pids: number[] = []
   private readonly idleMs: number
@@ -133,6 +135,7 @@ export class DeckBuilder<R> {
   run(jobId: string, job: DecoderJob, requester: R, options: { crashForTest?: boolean } = {}): Promise<DecoderRunResult> {
     if (this.disposed) return Promise.resolve({ ok: false, error: 'The app is closing.', unavailable: true })
     if (this.isKnown(jobId)) return Promise.resolve({ ok: false, error: `A decode job ${jobId} is already running.` })
+    this.quiet = false
     return new Promise<DecoderRunResult>((resolve) => {
       this.queue.push({ jobId, job, requester, seq: ++this.seq, resolve, cancelled: false, crashForTest: options.crashForTest === true })
       this.pump()
@@ -159,9 +162,21 @@ export class DeckBuilder<R> {
     if (this.active?.entry.requester === requester) this.cancel(this.active.entry.jobId)
   }
 
+  /**
+   * The app window closed: every job ends and the idle helper goes, and none is started ahead until a job comes.
+   * A hidden helper window would otherwise keep the app alive with no window to show (Windows and Linux quit when
+   * the last window closes).
+   */
+  release(): void {
+    this.quiet = true
+    for (const entry of [...this.queue]) this.cancel(entry.jobId)
+    if (this.active) this.cancel(this.active.entry.jobId)
+    this.dropIdle()
+  }
+
   /** Starts a helper ahead of the first job (app start), so the first deck does not wait for one. */
   warm(): void {
-    if (this.disposed || this.active || this.idle || this.queue.length > 0) return
+    if (this.disposed || this.quiet || this.active || this.idle || this.queue.length > 0) return
     this.idle = this.spawnTracked()
     this.armIdleTimer()
   }
