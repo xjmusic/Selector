@@ -183,6 +183,32 @@ XJ Selector is an XJ music product. XJ music is the property of Outright Mental 
 
 ## Status
 
+### Since v0.1.1: memory (issue #16)
+
+The app window's renderer now meets every #16 target. A decode no longer happens in it, and its decks hold 16-bit samples plus a stretch plan instead of stretched Float32 audio.
+
+**Measured** with `pnpm verify:memory`: 15 minutes at 126 BPM on the 10-minute reference crate, a Reroll every 15 s, Prepare opened once mid-set with a cue output. Windows 11, private bytes, MB = 10^6 bytes. The v0.1.1 row is the step-1 baseline (`benchmarks/memory/2026-12-15-windows.md`); the other is main at step 9 (RUN_NOTE).
+
+| | renderer median | p95 | peak | time above 500 MB | decode helper peak | whole app median | whole app peak |
+|---|---|---|---|---|---|---|---|
+| v0.1.1 | 533 MB | 770 MB | 1,698 MB | 75.4% | (decoded in the renderer) | 1,073 MB | 2,308 MB |
+| now | R_MEDIAN | R_P95 | R_PEAK | R_ABOVE | H_PEAK | W_MEDIAN | W_PEAK |
+| #16 target | ≤ 400 MB | | ≤ 700 MB | ≤ 1% | not a target | not a target | not a target |
+
+In the steady state, with nothing being decoded or prepared, the renderer holds STEADY: one or two decks of about 72 MB each, plus everything else. A decode now happens in a short-lived helper process. Its spike (about 1.2 GB for an M4A record, about 0.6 GB for MP3, FLAC and Ogg, for a second or two) is the reason the whole app's peak is still about 2 GB. The GPU process holds several hundred MB more. Bringing those down is the follow-up issue #28.
+
+**Gated:**
+
+- **Every pull request** (`pnpm smoke`, in CI's smoke job on Linux, which is still informational, not required). The self-checks fail when the renderer passes a 1,200 MB tripwire during the smoke run, or when a decode helper ever shares the app window's process. They run both with an audio device and without one (`SELECTOR_SMOKE_NO_AUDIO=1`). The smoke checks render and decode test records in the renderer on purpose, so their peak (841–907 MB) is not a set's. The audio gates also run here: a null test of exactly 0 differing samples on the Float32 path, at least 88 dB SNR on the 16-bit path, and 0 samples of timeline lag. So does the audio-memory ledger's limit.
+- **Every night** (`.github/workflows/nightly-memory.yml`) on Windows, macOS and Linux, and on demand. The job runs the self-checks without an audio device, a deck worklet CPU budget (p99 per render quantum under 25% of the quantum), and the 15-minute `verify:memory`. That last run fails when the renderer misses a target. The helper and whole-app figures are reported next to the renderer's, not gated. The figure gated is private bytes on Windows, resident anonymous memory on Linux, and the working set on macOS, where nothing finer is available.
+
+**Found by the nightly job and fixed:**
+
+- On macOS, `os.freemem()` counts only free pages, about 100 MB on a 7 GB runner with gigabytes reclaimable. Every decode waited out its free-memory gate (up to 30 s) before starting.
+- On the low-memory tier, a ten-minute record decoded for grid nudges was kept even though it alone was larger than the tier's limit.
+
+**Not verified:** nobody has listened to these changes. The sound is judged by the gates above.
+
 ### v0.1.1 at a glance
 
 v0.1.1 is about the first run of someone who has never seen XJ Selector: a welcome and a built-in tutorial, your own music first (folder import, tags, visible analysis), preparing a record in four actions with suggested Drops and Breaks, a choice of audio output, a fast and strong first sound, and two rounds of fixes from first runs by professional DJs. The sections below give the detail for each part; in short:
@@ -196,7 +222,7 @@ v0.1.1 is about the first run of someone who has never seen XJ Selector: a welco
   - **macOS and Linux.** The app has only been run by a person on Windows 11. On macOS and Linux it is built and its package checked on CI runners, and the v0.1.0 release built every package, but nobody has started it there. The Windows installer has not been run through an install and uninstall.
   - **Hardware.** Unplugging a real audio interface mid-set, and the native file and folder pickers on macOS and Linux, were never tried.
 - **Unsigned builds.** No build is signed with a real certificate or notarised; see "Installing" for what that means on first launch.
-- **Known limitations:** Apple Lossless (ALAC) cannot be played; every import is a copy into the library folder (no "keep files where they are"); one tempo per session and per record; no MIDI controller mapping and no headphone pre-listening in Perform (a cue output serves Prepare only); decoding now happens in a short-lived helper process (issue #16, step 4b), which still needs 0.4–1.2 GB for a ten-minute record for a second or two, so the whole app's peak is not lower; the app window's own peak (about 0.9 GB) is now Prepare's audition holding a whole record twice for a moment.
+- **Known limitations:** Apple Lossless (ALAC) cannot be played; every import is a copy into the library folder (no "keep files where they are"); one tempo per session and per record; no MIDI controller mapping and no headphone pre-listening in Perform (a cue output serves Prepare only); decoding happens in a short-lived helper process, which still needs 0.4–1.2 GB for a ten-minute record for a second or two, so the whole app's peak is still about 2 GB (see "Since v0.1.1: memory" above; the app window itself now peaks under 500 MB).
 
 ### Checks carried over from v0.1.0
 
@@ -261,7 +287,7 @@ v0.1.1 is about the first run of someone who has never seen XJ Selector: a welco
   | v0.1.0, 2.5 minutes, 9 rerolls | 406 MB | 645 MB | 28% | 1,105 MB |
   | now, 10 minutes, about 35 rerolls | 293 MB | 391 MB | 3.0% | 1,136 MB |
 
-  What changed is how long memory is held, not the highest point. Preparing a record used to leave several 160 MB buffers waiting 5–20 seconds for the garbage collector; they are now returned within the same second. Preparing a WAV or AIFF record adds 100–230 MB for under a second (v0.1.0: about 560 MB). **The peak is not lower**: preparing an MP3, M4A, FLAC or Ogg record still adds 450–500 MB for about 0.9 s inside Chromium's decoder, and when that falls into a transition (three decks loaded) the process passes 1.1 GB for a moment. Between preparations a session sits at 270–390 MB.
+  What changed is how long memory is held, not the highest point. Preparing a record used to leave several 160 MB buffers waiting 5–20 seconds for the garbage collector; they are now returned within the same second. Preparing a WAV or AIFF record adds 100–230 MB for under a second (v0.1.0: about 560 MB). **The peak is not lower**: preparing an MP3, M4A, FLAC or Ogg record still adds 450–500 MB for about 0.9 s inside Chromium's decoder, and when that falls into a transition (three decks loaded) the process passed 1.1 GB for a moment in v0.1.1. Between preparations a session sat at 270–390 MB. (These are v0.1.1's figures; see "Since v0.1.1: memory" for the current ones.)
 
 **Not verified:**
 

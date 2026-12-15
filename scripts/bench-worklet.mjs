@@ -123,7 +123,12 @@ const evaluate = async (expression) => {
   if (reply.exceptionDetails) throw new Error(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text)
   return reply.result.value
 }
-for (let i = 0; i < 150 && !(await evaluate(`typeof window.__selectorMemoryProbe === 'object'`)); i++) await sleep(200)
+// Two minutes: on a hosted runner the first start after the smoke run took more than the 30 s this once allowed.
+for (let i = 0; i < 600 && !(await evaluate(`typeof window.__selectorMemoryProbe === 'object'`)); i++) await sleep(200)
+if (!(await evaluate(`typeof window.__selectorMemoryProbe === 'object'`))) {
+  cleanUp()
+  throw new Error('the memory probe was not installed within two minutes (is this build older than the probe?)')
+}
 
 /** Records the trace around `work()` and returns the durations (µs) of each Process call, in order, with its node. */
 async function traced(work) {

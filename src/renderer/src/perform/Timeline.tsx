@@ -117,6 +117,8 @@ export function Timeline() {
   const clientOrigin = useRef({ left: 0, top: 0, at: 0 })
   /** False until the canvas has been given the size of its box. */
   const measured = useRef(false)
+  /** The size effect's measurement, for the anchors to call when the box changed without an observer callback. */
+  const measureRef = useRef<(() => void) | null>(null)
   const palette = useRef<Palette | null>(null)
   const pointer = useRef<Pointer>({ hoverId: null, drag: null })
   const lastLive = useRef<{ view: TimelineView; handles: Handle[] }>({ view: { width: 1, beatsVisible, nowBeat: 0 }, handles: [] })
@@ -182,6 +184,7 @@ export function Timeline() {
     // The observer reports the box once as soon as it starts observing, after the browser's own layout and before
     // the first paint. Measuring here as well would force that layout early, inside the mount, and size and paint
     // the canvas twice: that was most of the hitch when the live surface appears.
+    measureRef.current = measure
     const observer = new ResizeObserver(measure)
     observer.observe(wrap)
     // A window that is not being rendered (hidden, minimised) gets no observer callbacks; it still needs its size.
@@ -196,6 +199,7 @@ export function Timeline() {
     }
     query.addEventListener('change', onDpr)
     return () => {
+      measureRef.current = null
       clearTimeout(unrendered)
       observer.disconnect()
       query.removeEventListener('change', onDpr)
@@ -248,14 +252,20 @@ export function Timeline() {
     // The tutorial points at things drawn here; their rectangles come from the view and layout of the last paint.
     const unregisterAnchors = registerVirtualAnchors((id: VirtualAnchorId) => {
       if (!measured.current) return null
-      const { view } = lastLive.current
-      const { width, height } = size.current
       // Something above the canvas (the guide bar coming or going) can move it without resizing it: twice a
       // second the position is read again, which is no cost; every frame would be.
       if (performance.now() - clientOrigin.current.at > 500) {
+        // A window that is not being rendered (hidden) gets no observer callbacks, so a box that changed size
+        // meanwhile would leave the anchors on the old width: measured again here (the hidden smoke window on a
+        // Windows CI runner put the JOIN anchor past the canvas's right edge that way, issue #16 step 9).
+        const wrap = wrapRef.current
+        if (wrap && (Math.floor(wrap.clientWidth) !== size.current.width || Math.floor(wrap.clientHeight) !== size.current.height)) measureRef.current?.()
         const box = canvas.getBoundingClientRect()
         clientOrigin.current = { left: box.left, top: box.top, at: performance.now() }
       }
+      // After the block above: a measurement there repaints, which gives a new view and size.
+      const { view } = lastLive.current
+      const { width, height } = size.current
       const origin = clientOrigin.current
       const layout = layoutTimeline(height)
       const now = view.nowBeat
