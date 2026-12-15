@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   MB,
   breakdownOf,
+  gateOf,
   helperIsolation,
   helperMetricOf,
   ledgerSummary,
@@ -11,6 +12,7 @@ import {
   preparationEvents,
   processesSideBySide,
   quantile,
+  renderGate,
   renderReport,
   steadyState,
   summarize,
@@ -284,5 +286,42 @@ describe('the decode helper (issue #16, step 4b)', () => {
     expect(report).toContain('| One | mp3 | yes | aaaaaaaaaaaa… 2 × 10 at 48000 Hz | yes |')
     expect(report).toContain('| Two | m4a | yes | aaaaaaaaaaaa… 2 × 10 at 48000 Hz | **NO** | aaaaaaaaaaaa… 2 × 10 at 48000 Hz (app window: bbbbbbbbbbbb…, 10 frames) |')
     expect(report).toContain('| r3 | | **error** | not in the library |')
+  })
+})
+
+describe('gateOf (issue #16, step 9)', () => {
+  const run = (samples) => ({ samples, sessionStartMs: 0, sessionEndMs: 10_000 })
+  const helper = (mb) => ({ helpers: { privateBytes: mb * MB, workingSetBytes: mb * MB, pids: [9] }, appPid: 2 })
+
+  it('passes a session within every renderer target and reports the helper and the whole app beside it', () => {
+    const samples = [at(-500, 900), at(0, 200), at(1000, 300, null, helper(1100)), at(2000, 250), at(3000, 260), at(11_000, 990)]
+    const gate = gateOf(run(samples))
+    expect(gate.failures).toEqual([])
+    expect(gate.metric).toBe('private bytes')
+    // Only the session's samples: the 900 and 990 MB outside it do not count.
+    expect(gate.renderer).toMatchObject({ median: 250 * MB, peak: 300 * MB, aboveShare: 0, samples: 4 })
+    expect(gate.helper).toEqual({ median: 1100 * MB, p95: 1100 * MB, peak: 1100 * MB })
+    expect(gate.wholeApp.peak).toBe(600 * MB)
+    const text = renderGate(gate, 'windows-latest')
+    expect(text).toContain('**Renderer targets met.**')
+    expect(text).toContain('| decode helper (while one existed: 25.0% of samples) | 1,100 MB | 1,100 MB | 1,100 MB |  |')
+  })
+
+  it('names every target a session missed', () => {
+    const samples = [at(0, 450), at(1000, 460), at(2000, 720), at(3000, 470)]
+    const gate = gateOf(run(samples))
+    expect(gate.failures).toEqual([
+      'renderer median 460 MB is over the target of 400 MB',
+      'renderer peak 720 MB is over the target of 700 MB',
+      'the renderer spent 33.3% of the session above 500 MB; the target is at most 1.0%',
+    ])
+    expect(renderGate(gate, 'x')).toContain('**Renderer targets MISSED:** renderer median 460 MB')
+  })
+
+  it('fails a session in which nothing was measured', () => {
+    const gate = gateOf(run([at(20_000, 100)]))
+    expect(gate.failures).toEqual(['no sample of the app window was taken during the session'])
+    expect(gate.renderer).toBeNull()
+    expect(renderGate(gate, 'x')).toContain('| app renderer')
   })
 })

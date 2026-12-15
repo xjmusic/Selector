@@ -13,6 +13,7 @@ import { analysisKeyFor } from '@shared/grid'
 import { audioUrl } from '@shared/ipc'
 import type { SelectorRecord } from '@shared/types'
 import { statusOf, useLibrary } from '@renderer/state/library'
+import { MB, MemoryWatch, memoryGateFailures } from '@renderer/diagnostics/memoryWatch'
 
 export interface SmokeResult {
   ok: boolean
@@ -58,18 +59,46 @@ function withTimeout(check: SmokeCheck): Promise<void> {
   })
 }
 
+/** The run's memory figures (issue #16, step 9), sampled from the first check to the last; see 'memory-run' below. */
+let runMemory: MemoryWatch | null = null
+/** Often enough to see a decode helper (it lives for a second or two per job), rarely enough to cost nothing. */
+const MEMORY_SAMPLE_MS = 100
+
+/** Samples `diagnostics.getMemory()` into `watch` until the returned function is called. One request at a time. */
+function sampleMemory(watch: MemoryWatch): () => void {
+  const bridge = typeof window.selector === 'object' && window.selector !== null ? window.selector.diagnostics : undefined
+  if (!bridge) return () => undefined
+  let busy = false
+  const timer = setInterval(() => {
+    if (busy) return
+    busy = true
+    bridge
+      .getMemory()
+      .then((processes) => watch.add(processes))
+      .catch(() => undefined)
+      .finally(() => (busy = false))
+  }, MEMORY_SAMPLE_MS)
+  return () => clearInterval(timer)
+}
+
 /** Sequential, because checks share one library and must not see each other's half-done changes. */
 export async function runSmokeChecks(): Promise<SmokeResult> {
   const passed: string[] = []
   const errors: string[] = []
-  // Registration order, except that the checks about the whole run come after all the others.
-  for (const check of [...checks.filter((c) => !c.last), ...checks.filter((c) => c.last)]) {
-    try {
-      await withTimeout(check)
-      passed.push(check.name)
-    } catch (error) {
-      errors.push(`${check.name}: ${error instanceof Error ? error.message : String(error)}`)
+  runMemory = new MemoryWatch()
+  const stopSampling = sampleMemory(runMemory)
+  try {
+    // Registration order, except that the checks about the whole run come after all the others.
+    for (const check of [...checks.filter((c) => !c.last), ...checks.filter((c) => c.last)]) {
+      try {
+        await withTimeout(check)
+        passed.push(check.name)
+      } catch (error) {
+        errors.push(`${check.name}: ${error instanceof Error ? error.message : String(error)}`)
+      }
     }
+  } finally {
+    stopSampling()
   }
   return { ok: errors.length === 0, checks: passed, errors }
 }
@@ -235,6 +264,40 @@ registerSmokeCheck(
     }
   },
   60000,
+)
+
+/**
+ * Issue #16, step 9: over the whole smoke run (with or without SELECTOR_SMOKE_NO_AUDIO), the app window's renderer
+ * stayed within the #16 peak target and no decode helper ever shared its process (src/renderer/src/diagnostics/
+ * memoryWatch.ts says why each matters). Sampled from the page's main thread, so a spike shorter than a check's
+ * longest synchronous stretch can be missed; scripts/verify-memory.mjs is the measurement, this is the tripwire.
+ */
+registerSmokeCheck(
+  'memory-run',
+  async () => {
+    const watch = runMemory
+    smokeAssert(watch, 'the memory figures were not sampled (the check ran outside runSmokeChecks)')
+    // One last sample, so a run shorter than the sampling interval still has one.
+    watch.add(await window.selector.diagnostics.getMemory())
+    const summary = watch.summary()
+    const mb = (bytes: number | null): number | null => (bytes === null ? null : Math.round(bytes / MB))
+    console.info(
+      `[smoke] memory-run ${JSON.stringify({
+        samples: summary.samples,
+        metric: summary.metric,
+        rendererPeakMB: mb(summary.rendererPeakBytes),
+        rendererMedianMB: mb(summary.rendererMedianBytes),
+        helperPeakMB: mb(summary.helperPeakBytes),
+        wholeAppPeakMB: mb(summary.wholeAppPeakBytes),
+        helperPids: summary.helperPids.length,
+        appPids: summary.appPids,
+      })}`,
+    )
+    const failures = memoryGateFailures(summary)
+    smokeAssert(failures.length === 0, failures.join('; '))
+  },
+  5000,
+  { last: true },
 )
 
 window.__selectorSmoke = runSmokeChecks

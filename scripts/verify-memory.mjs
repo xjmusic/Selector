@@ -6,7 +6,7 @@
 //   pnpm verify:memory                       build, generate the crate, measure 15 minutes, write the report
 //   node scripts/verify-memory.mjs [--minutes <n>] [--fixture <dir>] [--out <file.md>] [--raw <file.jsonl>]
 //                                  [--interval <ms>] [--reroll <s>] [--tier low|standard] [--prepare-ahead <beats|off>]
-//                                  [--audible] [--keep]
+//                                  [--audible] [--keep] [--gate] [--summary <file.md>]
 //
 //   --minutes <n>     session length (default 15; a quick local or CI run can use 2 or 3)
 //   --fixture <dir>   use (or create) the crate in <dir> instead of a temporary folder; kept afterwards
@@ -19,6 +19,11 @@
 //                     controller's `setPrepareAhead`; default PREPARE_AHEAD_BEATS), or `off`: as soon as it is planned
 //   --audible         play at the usual master level; by default the master is at 0 so a run is silent
 //   --keep            keep the temporary userData folder (the imported library)
+//   --gate            exit code 1 when the app renderer misses a #16 target (median, peak, time above 500 MB); the
+//                     decode helper's and the whole app's figures are reported beside it, never gated (issue #16,
+//                     step 9: the nightly benchmark, .github/workflows/nightly-memory.yml)
+//   --summary <file>  also write the renderer, helper and whole-app figures and the gate's verdict as a short
+//                     Markdown table (the nightly job appends it to its summary page)
 //
 //   node scripts/verify-memory.mjs --rerender <file.jsonl> [--out <file.md>]
 //                     writes the report again from a run's --raw samples and the <file.jsonl>.run.json beside them
@@ -28,8 +33,8 @@
 // throwaway SELECTOR_USER_DATA with SELECTOR_MEMORY_PROBE=1, which makes the renderer install its memory probe
 // (src/renderer/src/diagnostics/memoryProbe.ts); it is driven over the DevTools protocol like verify-formats.mjs.
 // The renderer figure is private bytes on Windows and the working set elsewhere (Electron reports private bytes on
-// Windows only). Exit code 0 when the session ran and a report was written; the #16 targets are reported, not gated
-// (that is step 9 of the issue). Since step 4b it also checks the decode helper: before the session every record is
+// Windows only). Exit code 0 when the session ran and a report was written; the #16 targets are reported, and gated
+// only with --gate. Since step 4b it also checks the decode helper: before the session every record is
 // decoded and prepared in the helper and in the app window and compared by SHA-256, and the session's samples must
 // show the helper in processes other than the app window's; either failing gives exit code 1.
 import { execFileSync, spawn } from 'node:child_process'
@@ -38,7 +43,7 @@ import { createRequire } from 'node:module'
 import { cpus, platform, release, tmpdir, totalmem } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { helperIsolation, preparationEvents, renderReport, summarize } from './memory-report.mjs'
+import { gateOf, helperIsolation, preparationEvents, renderGate, renderReport, summarize } from './memory-report.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const args = process.argv.slice(2)
@@ -52,6 +57,7 @@ const fixtureArg = option('--fixture')
 const rawPath = option('--raw')
 const tier = option('--tier')
 const prepareAhead = option('--prepare-ahead')
+const summaryPath = option('--summary')
 if (prepareAhead !== undefined && prepareAhead !== 'off' && !(Number(prepareAhead) >= 0)) {
   console.error('verify-memory: --prepare-ahead must be a number of beats or off')
   process.exit(2)
@@ -436,6 +442,18 @@ writeFileSync(outPath, report)
 console.log('')
 console.log(report)
 log(`report written to ${relative(root, outPath) || outPath}${rawPath ? `; raw samples in ${rawPath}` : ''}`)
+const gate = gateOf({ ...run, samples })
+const gateText = renderGate(gate, `verify:memory, ${run.title}, ${minutes} minutes${tier ? `, ${tier} tier` : ''}`)
+console.log('')
+console.log(gateText)
+if (summaryPath) {
+  mkdirSync(dirname(summaryPath), { recursive: true })
+  writeFileSync(summaryPath, gateText)
+}
+if (flag('--gate') && gate.failures.length > 0) {
+  log(`the renderer missed the #16 targets: ${gate.failures.join('; ')}`)
+  process.exitCode = 1
+}
 if (broken) process.exitCode = 1
 if (golden && (!isolation.ok || goldenFailures.length > 0)) {
   log(`the decode helper check failed: ${!isolation.ok ? 'isolation not shown; ' : ''}${goldenFailures.length} golden mismatches`)

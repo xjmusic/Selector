@@ -1,0 +1,151 @@
+# The memory benchmark of issue #16, every night on the three operating systems (step 9 of #16).
+#
+# Each leg builds the app, runs the self-checks without an audio device (SELECTOR_SMOKE_NO_AUDIO=1: their memory
+# gate, the decode helper's pid isolation, the audio null and SNR gates), times the deck worklet (bench:worklet) and
+# plays the 15-minute verify:memory session on the 10-minute reference crate (generated here with ffmpeg). It fails
+# when the app window's renderer misses a #16 target (median <= 400 MB, peak <= 700 MB, at most 1% of the session
+# above 500 MB) or any of the checks above fails. The decode helper's and the whole app's figures are reported next
+# to the renderer's on the run's summary page and in the uploaded report, never gated (the whole-app goal is a
+# follow-up issue).
+#
+# On Windows the figures are private bytes; on macOS and Linux Electron reports only the working set, which also
+# counts pages shared with other processes, so the same target is stricter there.
+#
+# Triggers: every night, and by hand (Actions → Nightly memory → Run workflow), optionally with a shorter session.
+name: Nightly memory
+
+on:
+  schedule:
+    # 04:17 UTC: off the hour, when scheduled runs queue up.
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Length of the verify:memory session in minutes (the nightly default is 15; at least 5)
+        required: false
+        default: "15"
+        type: string
+  # TEMPORARY, removed before this pull request is merged: a workflow_dispatch workflow can only be dispatched once it
+  # is on the default branch, so this proves it on the pull request's branch instead.
+  pull_request:
+    paths:
+      - .github/workflows/nightly-memory.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-memory-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "22"
+  MINUTES: ${{ inputs.minutes || (github.event_name == 'pull_request' && '5') || '15' }}
+
+jobs:
+  memory:
+    name: Memory (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # Crate (2-4 min), analysis of nine 10-minute records, the golden check, a 15-minute session, the smoke run and
+    # the worklet bench: about 30-40 minutes on a hosted runner.
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      # No version input: the action reads the "packageManager" pin in package.json.
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      # The electron package downloads its binary on first use, into this per-user folder.
+      - name: Cache the Electron binary
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/electron
+            ~/Library/Caches/electron
+            ~/AppData/Local/electron/Cache
+          key: electron-binary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # ffmpeg encodes the reference crate (MP3, AAC, FLAC, Ogg, Opus, AIFF, WAV); the app itself never uses it.
+      - name: Install ffmpeg
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg ;;
+            macOS) command -v ffmpeg || brew install ffmpeg ;;
+            Windows) command -v ffmpeg || choco install ffmpeg --no-progress -y ;;
+          esac
+          ffmpeg -hide_banner -version | head -n 1
+
+      # Linux: a virtual display, and a PulseAudio null sink so the session's audio clock runs in real time (as in the
+      # CI smoke job). Windows and macOS runners have no sound card; Chromium plays into a fake output there, whose
+      # clock runs too (the session would stall and the run break off otherwise, which fails the job).
+      - name: Start a virtual display server and a dummy audio output
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb pulseaudio
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=ci
+          pactl set-default-sink ci
+          echo "RUN_APP=xvfb-run --auto-servernum" >> "$GITHUB_ENV"
+
+      - name: Build the app
+        run: pnpm build
+
+      - name: Self-checks without an audio device (memory gate, helper isolation, null and SNR gates)
+        shell: bash
+        env:
+          SELECTOR_SMOKE_NO_AUDIO: "1"
+          SELECTOR_SMOKE_TIMEOUT_MS: "300000"
+        run: $RUN_APP node scripts/smoke.mjs 2>&1 | tee "$RUNNER_TEMP/smoke.log"; exit "${PIPESTATUS[0]}"
+
+      - name: Deck worklet CPU budget (p99 under 25% of the render quantum)
+        if: success() || failure()
+        shell: bash
+        run: |
+          mkdir -p memory-report
+          $RUN_APP node scripts/bench-worklet.mjs --seconds 10 --throttle 1 --sources int16 --summary memory-report/worklet.md
+
+      - name: verify:memory (${{ env.MINUTES }} minutes, gated on the renderer targets)
+        if: success() || failure()
+        shell: bash
+        run: |
+          mkdir -p memory-report
+          $RUN_APP node scripts/verify-memory.mjs --minutes "$MINUTES" --fixture "$RUNNER_TEMP/crate" \
+            --out "memory-report/${{ matrix.os }}.md" --summary memory-report/gate.md --gate
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Memory, ${{ matrix.os }}"
+            echo
+            for part in gate worklet; do
+              if [[ -f "memory-report/$part.md" ]]; then cat "memory-report/$part.md"; echo; fi
+            done
+            grep -h '\[smoke\] memory-run\|\[session-smoke\] memory-budget-app' "$RUNNER_TEMP/smoke.log" 2>/dev/null | sed 's/^/    /' || true
+            echo
+            echo "The full report is in the run's artifact memory-${{ matrix.os }}."
+          } >> "$GITHUB_STEP_SUMMARY"
+          cp "$RUNNER_TEMP/smoke.log" memory-report/ 2>/dev/null || true
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: memory-${{ matrix.os }}
+          path: memory-report/
+          if-no-files-found: warn
+          retention-days: 30

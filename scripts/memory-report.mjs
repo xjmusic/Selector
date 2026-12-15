@@ -541,3 +541,51 @@ export function renderReport(run) {
   }
   return lines.join('\n') + '\n'
 }
+
+/**
+ * The gate of the nightly benchmark (issue #16, step 9): the session's renderer figures against the #16 targets, with
+ * the decode helper's and the whole app's next to them (reported, never gated: the whole-app goal is a follow-up
+ * issue). `failures` is empty when every renderer target is met. A run without samples of the app window fails: a gate
+ * that measured nothing must not pass.
+ */
+export function gateOf(run) {
+  const { samples, sessionStartMs, sessionEndMs } = run
+  const inSession = samples.filter((sample) => sample.atMs >= sessionStartMs && sample.atMs <= sessionEndMs)
+  const stats = summarize(inSession)
+  const side = processesSideBySide(inSession)
+  const steady = steadyState(inSession)
+  const failures = []
+  if (!stats) failures.push('no sample of the app window was taken during the session')
+  else {
+    if (stats.median > TARGETS.medianBytes) failures.push(`renderer median ${mb(stats.median)} is over the target of ${mb(TARGETS.medianBytes)}`)
+    if (stats.peak > TARGETS.peakBytes) failures.push(`renderer peak ${mb(stats.peak)} is over the target of ${mb(TARGETS.peakBytes)}`)
+    if (stats.aboveShare > TARGETS.above500Share) failures.push(`the renderer spent ${percent(stats.aboveShare)} of the session above 500 MB; the target is at most ${percent(TARGETS.above500Share)}`)
+  }
+  const figures = (value) => (value ? { median: value.median, p95: value.p95, peak: value.peak } : null)
+  return {
+    metric: metricName(samples),
+    renderer: stats ? { median: stats.median, p95: stats.p95, peak: stats.peak, aboveShare: stats.aboveShare, samples: stats.count, maxGapMs: stats.maxGapMs } : null,
+    steadyRenderer: steady?.renderer ?? null,
+    helper: figures(side.helper),
+    helperPresentShare: side.presentShare,
+    wholeApp: figures(side.wholeApp),
+    targets: TARGETS,
+    failures,
+  }
+}
+
+/** The gate as a short Markdown table, for a CI job's summary page. */
+export function renderGate(gate, title) {
+  const lines = [`### ${title}`, '']
+  lines.push(`${gate.failures.length === 0 ? '**Renderer targets met.**' : `**Renderer targets MISSED:** ${gate.failures.join('; ')}.`} Figures are ${gate.metric}; the helper and whole-app figures are reported, not gated.`)
+  lines.push('')
+  lines.push('| | median | 95th percentile | peak | time above 500 MB |')
+  lines.push('|---|---|---|---|---|')
+  const row = (name, value, above) => lines.push(`| ${name} | ${mb(value?.median)} | ${mb(value?.p95)} | ${mb(value?.peak)} | ${above ?? ''} |`)
+  row(`app renderer (target: median ≤ ${mb(TARGETS.medianBytes)}, peak ≤ ${mb(TARGETS.peakBytes)}, ≤ ${percent(TARGETS.above500Share)} above 500 MB)`, gate.renderer, gate.renderer ? percent(gate.renderer.aboveShare) : '—')
+  row(`decode helper (while one existed: ${percent(gate.helperPresentShare)} of samples)`, gate.helper)
+  row('whole app', gate.wholeApp)
+  lines.push('')
+  if (gate.steadyRenderer !== null) lines.push(`Renderer in the steady state (nothing being decoded or prepared): ${mb(gate.steadyRenderer)} median.`, '')
+  return lines.join('\n') + '\n'
+}

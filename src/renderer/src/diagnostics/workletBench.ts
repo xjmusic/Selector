@@ -7,11 +7,17 @@
  * The load is the worst the app can put on a deck: every deck pushed to 2x (twice the frames synthesised, and the
  * 4-point Hermite read at fractional positions: a 44.1 kHz record on a 48 kHz output) with a 1/8-beat loop roll, so
  * the fade tail (a second read head) runs on every loop. Silent: the decks feed a gain of 0.
+ *
+ * `context: 'offline'` (issue #16, step 9) renders the same decks in an OfflineAudioContext instead: for a machine whose
+ * audio clock does not run (a CI runner without a sound device), where the real-time thread never calls the worklet.
+ * Each call still does exactly the work of a real-time one, so the per-call time is the same cost on the same CPU; what
+ * it cannot show is the real-time thread's scheduling (priority, preemption), so a real-time figure is preferred
+ * wherever there is one.
  */
 import { stretchedDeckSource, cloneDeckSource, deckSourceBuffers, type DeckSource } from '@dsp/deckSource'
 import { getDspClient } from '../audio/dspClient'
 import { loadDeckWorklet } from '../engine/deckChannel'
-import { DECK_PROCESSOR_NAME, type DeckCommand } from '../engine/deckProtocol'
+import { DECK_PROCESSOR_NAME, type DeckCommand, type DeckReport } from '../engine/deckProtocol'
 
 export interface WorkletBenchOptions {
   /** Decks playing at once (default 3). */
@@ -21,6 +27,8 @@ export interface WorkletBenchOptions {
   source?: 'int16' | 'float32' | 'stretched'
   /** Default true: pitch 2x and a 1/8-beat loop roll on every deck. */
   effects?: boolean
+  /** Default 'realtime': an AudioContext on the output. 'offline': an OfflineAudioContext at 48 kHz (see above). */
+  context?: 'realtime' | 'offline'
 }
 
 export interface WorkletBenchResult {
@@ -33,6 +41,9 @@ export interface WorkletBenchResult {
   processorErrors: number
   /** Bytes each deck held. */
   deckBytes: number
+  context: 'realtime' | 'offline'
+  /** How far the context's clock went (`currentTime`): about `seconds` when it ran, ~0 when the audio clock stood still. */
+  renderedSec: number
 }
 
 export async function runWorkletBench(options: WorkletBenchOptions = {}): Promise<WorkletBenchResult> {
@@ -51,13 +62,15 @@ export async function runWorkletBench(options: WorkletBenchOptions = {}): Promis
       : await dsp.deckSource({ channels: track.channels, sampleRate: track.sampleRate, ratio, format: kind })
   const beatFrames = (60 / 126) * track.sampleRate
 
-  const context = new AudioContext({ latencyHint: 'interactive' })
-  await context.resume()
+  const mode = options.context ?? 'realtime'
+  const context: BaseAudioContext = mode === 'offline' ? new OfflineAudioContext(2, Math.round(seconds * 48000), 48000) : new AudioContext({ latencyHint: 'interactive' })
+  if (context instanceof AudioContext) await context.resume()
   await loadDeckWorklet(context)
   const silent = new GainNode(context, { gain: 0 })
   silent.connect(context.destination)
   let processorErrors = 0
   const nodes: AudioWorkletNode[] = []
+  const synced: Promise<void>[] = []
   for (let d = 0; d < decks; d++) {
     const node = new AudioWorkletNode(context, DECK_PROCESSOR_NAME, { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] })
     node.onprocessorerror = () => processorErrors++
@@ -71,19 +84,33 @@ export async function runWorkletBench(options: WorkletBenchOptions = {}): Promis
       send({ type: 'pitch', rate: 2 })
       send({ type: 'loop', beats: 0.125 })
     }
+    // Offline, rendering runs far faster than the messages would otherwise matter: every deck must hold its commands
+    // before the first quantum, or the run would time decks that play nothing.
+    synced.push(
+      new Promise<void>((resolve) => {
+        node.port.onmessage = (event: MessageEvent<DeckReport>) => {
+          if (event.data.type === 'synced') resolve()
+        }
+        send({ type: 'sync', id: d + 1 })
+      }),
+    )
     nodes.push(node)
   }
-  await new Promise((resolve) => setTimeout(resolve, seconds * 1000))
+  await Promise.all(synced)
+  if (context instanceof OfflineAudioContext) await context.startRendering()
+  else await new Promise((resolve) => setTimeout(resolve, seconds * 1000))
   const result: WorkletBenchResult = {
     sampleRate: context.sampleRate,
-    baseLatencySec: context.baseLatency,
+    baseLatencySec: context instanceof AudioContext ? context.baseLatency : 0,
     decks,
     source: kind,
     effects,
     processorErrors,
     deckBytes: source.pcm.reduce((total, channel) => total + channel.byteLength, 0) + source.plan.positions.byteLength,
+    context: mode,
+    renderedSec: context.currentTime,
   }
   for (const node of nodes) node.port.postMessage({ type: 'dispose' } satisfies DeckCommand)
-  await context.close()
+  if (context instanceof AudioContext) await context.close()
   return result
 }
