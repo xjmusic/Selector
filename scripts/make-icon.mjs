@@ -1,7 +1,7 @@
 // Derives the application icons and the in-app brand mark from the XJ music symbol, with no
 // dependencies (PNG decoded and encoded with node:zlib, resampled with an area filter).
 //
-//   node scripts/make-icon.mjs           writes the three files below
+//   node scripts/make-icon.mjs           writes the four files below
 //   node scripts/make-icon.mjs --check   exits 1 if a committed file differs from what the
 //                                        source produces (nothing is written)
 //
@@ -17,7 +17,11 @@
 //   build/icon-square.png  1024×1024, the source edge to edge, keeping the slight corner
 //                          rounding the artwork itself has. Windows and Linux do not mask or
 //                          pad icons, so an inset tile would look undersized there.
-//                          electron-builder derives the .ico and the Linux sizes.
+//                          electron-builder derives the Linux sizes from it, and the app
+//                          gives it to its windows on Linux (src/main/appIcon.ts).
+//   build/icon.ico         Windows: 16, 24, 32, 48, 64, 128 and 256 px, each resampled from the
+//                          source. The exe, the installer and uninstaller (electron-builder.yml
+//                          win.icon), and the app's windows on Windows (src/main/appIcon.ts).
 //   src/renderer/src/assets/xj-symbol.png
 //                          256×256, same as the square icon: the brand mark in the app's
 //                          rail and About panel (shown at 36–64 CSS px, so 256 covers 4×).
@@ -206,20 +210,75 @@ const ICON = 1024
 const MAC_TILE = 824
 const MAC_CORNER = MAC_TILE * 0.225
 const MARK = 256
+// The images a Windows .ico carries: 16/24/32/48 for title bars, the taskbar and Explorer's small
+// views at 100–200 % scaling, 64/128/256 for large views and high DPI.
+const ICO_SIZES = [16, 24, 32, 48, 64, 128, 256]
+
+/**
+ * A Windows icon file holding one PNG-compressed image per size (the form Windows has accepted
+ * since Vista, and the one electron-builder itself writes). Each size is resampled from the
+ * source on its own rather than from the 1024 px icon, so 16 px is as sharp as an area filter
+ * can make it.
+ */
+function encodeIco(images) {
+  const header = Buffer.alloc(6)
+  header.writeUInt16LE(1, 2) // type 1: icon
+  header.writeUInt16LE(images.length, 4)
+  const entries = []
+  const bodies = []
+  let offset = 6 + images.length * 16
+  for (const { size, pixels } of images) {
+    const png = encodePng(pixels, size)
+    const entry = Buffer.alloc(16)
+    entry[0] = size % 256 // 0 means 256
+    entry[1] = size % 256
+    entry.writeUInt16LE(1, 4) // colour planes
+    entry.writeUInt16LE(32, 6) // bits per pixel
+    entry.writeUInt32LE(png.length, 8)
+    entry.writeUInt32LE(offset, 12)
+    offset += png.length
+    entries.push(entry)
+    bodies.push(png)
+  }
+  return Buffer.concat([header, ...entries, ...bodies])
+}
+
+/** The pixels of every image in an .ico written by encodeIco, in order, as one buffer. */
+function decodeIco(file, bytes) {
+  if (bytes.readUInt16LE(2) !== 1) throw new Error(`${file} is not an icon file`)
+  const count = bytes.readUInt16LE(4)
+  const images = []
+  for (let i = 0; i < count; i++) {
+    const entry = 6 + i * 16
+    const offset = bytes.readUInt32LE(entry + 12)
+    images.push(decodePng(file, bytes.subarray(offset, offset + bytes.readUInt32LE(entry + 8))).data)
+  }
+  return Buffer.concat(images)
+}
 
 const source = decodePng(SOURCE)
 if (source.width !== source.height || source.width < ICON) throw new Error(`${SOURCE} must be square and at least ${ICON} px`)
 
+/** One square PNG output. */
+const png = (file, size, pixels) => ({ file, pixels, describe: `${size}×${size}`, encode: () => encodePng(pixels, size), decode: (bytes) => decodePng(file, bytes).data })
+
+const icoImages = ICO_SIZES.map((size) => ({ size, pixels: compose(resize(source, size), size, size) }))
 const outputs = [
-  [join(ROOT, 'build', 'icon.png'), ICON, compose(resize(source, MAC_TILE), MAC_TILE, ICON, MAC_CORNER)],
-  [join(ROOT, 'build', 'icon-square.png'), ICON, compose(resize(source, ICON), ICON, ICON)],
-  [join(ROOT, 'src', 'renderer', 'src', 'assets', 'xj-symbol.png'), MARK, compose(resize(source, MARK), MARK, MARK)],
+  png(join(ROOT, 'build', 'icon.png'), ICON, compose(resize(source, MAC_TILE), MAC_TILE, ICON, MAC_CORNER)),
+  png(join(ROOT, 'build', 'icon-square.png'), ICON, compose(resize(source, ICON), ICON, ICON)),
+  {
+    file: join(ROOT, 'build', 'icon.ico'),
+    pixels: Buffer.concat(icoImages.map((image) => image.pixels)),
+    describe: ICO_SIZES.join('/'),
+    encode: () => encodeIco(icoImages),
+    decode: (bytes) => decodeIco(join(ROOT, 'build', 'icon.ico'), bytes),
+  },
+  png(join(ROOT, 'src', 'renderer', 'src', 'assets', 'xj-symbol.png'), MARK, compose(resize(source, MARK), MARK, MARK)),
 ]
 
 const check = process.argv.includes('--check')
 let stale = 0
-for (const [file, size, pixels] of outputs) {
-  const png = encodePng(pixels, size)
+for (const { file, pixels, describe, encode, decode } of outputs) {
   if (check) {
     let committed = null
     try {
@@ -228,12 +287,18 @@ for (const [file, size, pixels] of outputs) {
       // A missing file is reported as stale below.
     }
     // Pixels are compared, not bytes: another zlib build may compress the same image differently.
-    const matches = committed !== null && decodePng(file, committed).data.equals(pixels)
+    let matches = false
+    try {
+      matches = committed !== null && decode(committed).equals(pixels)
+    } catch {
+      // A file that does not even parse is stale too.
+    }
     if (!matches) stale++
     console.log(`${matches ? 'ok   ' : 'STALE'}  ${file}`)
   } else {
-    writeFileSync(file, png)
-    console.log(`${file}  ${size}×${size}  ${png.length} bytes`)
+    const bytes = encode()
+    writeFileSync(file, bytes)
+    console.log(`${file}  ${describe}  ${bytes.length} bytes`)
   }
 }
 if (stale > 0) {

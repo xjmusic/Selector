@@ -2,6 +2,7 @@ import { mkdirSync, promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { BrowserWindow, session, shell, type Session, type WebContents } from 'electron'
 import type { AcquireStatus, ConnectionState, RecordId } from '@shared/types'
+import { appWindowIcon } from '../appIcon'
 import type { LibraryStore } from '../store/LibraryStore'
 import { ValidationError } from '../validate'
 import { downloadsDirOf } from '../store/keptDownloads'
@@ -172,7 +173,7 @@ export class Beatport {
     contents.setWindowOpenHandler(({ url }) => {
       if (isAllowedNavigation(url)) {
         // Payment popups (PayPal) must stay in this session to hand their result back to the checkout.
-        return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, webPreferences: GUEST_PREFERENCES } }
+        return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, icon: appWindowIcon(), webPreferences: GUEST_PREFERENCES } }
       }
       if (isExternallyOpenable(url)) void shell.openExternal(url)
       return { action: 'deny' }
@@ -213,6 +214,8 @@ export class Beatport {
         minWidth: 800,
         minHeight: 600,
         title: 'Beatport — XJ Selector',
+        // A window of its own on the taskbar: the XJ icon, not Electron's (see src/main/appIcon.ts).
+        icon: appWindowIcon(),
         autoHideMenuBar: true,
         backgroundColor: '#141414',
         webPreferences: GUEST_PREFERENCES,
