@@ -806,6 +806,8 @@ export interface ProcessMemorySample {
   pid: number
   /** True for the renderer of the app's own window, the process the audio engine lives in. */
   appWindow?: boolean
+  /** True for a decode helper's renderer (issue #16, step 4b): the hidden window `decodeAudioData` runs in. */
+  decoderHelper?: boolean
   workingSetBytes: number
   /** Memory the process alone has committed. Windows only: what paging pressure is measured by there. */
   privateBytes?: number

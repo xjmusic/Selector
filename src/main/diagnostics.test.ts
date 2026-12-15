@@ -37,4 +37,22 @@ describe('memorySamplesOf (app.getAppMetrics as ProcessMemorySample)', () => {
   it('leaves out a process that has no memory figures yet', () => {
     expect(memorySamplesOf([{ pid: 1, type: 'Tab' }, { pid: 2, type: 'Tab', memory: { workingSetSize: Number.NaN } }], 0, 1)).toEqual([])
   })
+
+  it('marks the decode helpers, and a pid that is both the app window and a helper as both (never expected)', () => {
+    const samples = memorySamplesOf(
+      [
+        { pid: 11, type: 'Tab', memory: { workingSetSize: 1 } },
+        { pid: 30, type: 'Tab', memory: { workingSetSize: 2 } },
+        { pid: 31, type: 'Tab', memory: { workingSetSize: 3 } },
+      ],
+      0,
+      11,
+      [30, 11, 99],
+    )
+    expect(samples.map((sample) => [sample.pid, sample.appWindow ?? false, sample.decoderHelper ?? false])).toEqual([
+      [11, true, true],
+      [30, false, true],
+      [31, false, false],
+    ])
+  })
 })

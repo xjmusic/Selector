@@ -5,5 +5,6 @@
  */
 import { startBackgroundAnalysis } from '../audio/analysisService'
 import './smokeChecks'
+import '../audio/decoderSmokeChecks'
 
 startBackgroundAnalysis()

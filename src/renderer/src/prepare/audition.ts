@@ -12,6 +12,7 @@
 import { contextOptionsFor, currentAuditionSinkId, moveContextTo, registerAuditionSink } from '../audio/outputDevices'
 import type { BeatGrid, Meter, RecordAudio, RecordId } from '@shared/types'
 import { getDecodeSampleRate, loadRecordAudio } from '../audio/decode'
+import { decoderFactsOf, getDecoderClient } from '../audio/decoderClient'
 import { discardBuffers } from '../audio/discard'
 import { sharedAudioMemory } from '../engine/audioMemory'
 import { estimatePreparationBytes, type WaitReason } from '../engine/memoryBudget'
@@ -209,9 +210,17 @@ export class Audition {
     })
     const ledgerId = `audition:${++ledgerIds}`
     // The file and its decoded record, then the buffer's own copy of the record next to it until the first is let go.
+    // Decoded in the helper (issue #16, step 4b), the file never reaches this renderer: the decoded record and the copy.
+    const inHelper = getDecoderClient().available
     const admission = await ledger
       .admit({
-        entry: { id: ledgerId, kind: 'audition', bytes: estimate.decodeStageBytes + estimate.decodedBytes, recordId, ...(title ? { title } : {}) },
+        entry: {
+          id: ledgerId,
+          kind: 'audition',
+          bytes: inHelper ? 2 * estimate.decodedBytes : estimate.decodeStageBytes + estimate.decodedBytes,
+          recordId,
+          ...(title ? { title } : {}),
+        },
         priority: 'audition',
         platformDecode: facts.format !== 'wav' && facts.format !== 'aiff',
         signal: abort.signal,
@@ -231,7 +240,13 @@ export class Audition {
     let ok = false
     decoding++
     try {
-      decoded = await loadRecordAudio(recordId, cacheBust, title)
+      try {
+        decoded = await loadRecordAudio(recordId, cacheBust, title, { priority: 'audition', ...decoderFactsOf(facts), signal: abort.signal })
+      } catch (error) {
+        // Overtaken by a newer load or dispose, which cancelled this one's decode.
+        if (stale()) return null
+        throw error
+      }
       if (stale()) {
         if (decoded.owned) discardBuffers(decoded.channels)
         return null

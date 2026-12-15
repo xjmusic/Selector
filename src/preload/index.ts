@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
+import { DECODER_PORT_CHANNEL, DECODER_PORT_KEY } from '@shared/decoder'
 import { API_SHAPE, EVENT_CHANNEL, channelOf, importBufferRefusal, type AppEvent, type SelectorApi } from '@shared/ipc'
 
 const api: Record<string, unknown> = {}
@@ -33,3 +34,13 @@ api.onEvent = (listener: (event: AppEvent) => void): (() => void) => {
 }
 
 contextBridge.exposeInMainWorld('selector', api as unknown as SelectorApi)
+
+/** The page's window (this build has no DOM types): what a port is posted to its own world through. */
+const page = globalThis as unknown as { postMessage(message: unknown, targetOrigin: string, transfer: unknown[]): void }
+
+// A decode helper's result port (issue #16, step 4b; src/shared/decoder.ts). A MessagePort cannot cross the context
+// bridge, but it can be posted to the page's own world, which listens for it (src/renderer/src/audio/decoderClient.ts).
+ipcRenderer.on(DECODER_PORT_CHANNEL, (event, jobId: unknown) => {
+  if (typeof jobId !== 'string' || event.ports.length !== 1) return
+  page.postMessage({ [DECODER_PORT_KEY]: jobId }, '*', [...event.ports])
+})

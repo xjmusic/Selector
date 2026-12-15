@@ -13,6 +13,8 @@ import { LibraryStore } from './store/LibraryStore'
 import { SecretStore } from './store/SecretStore'
 import { SettingsStore } from './store/SettingsStore'
 import { createMainWindow, hardenSessions } from './window'
+import { installDecoder } from './decoderService'
+import type { DeckBuilder } from './deckBuilder'
 
 const isSmoke = process.env.SELECTOR_SMOKE === '1'
 // Only meaningful together with SELECTOR_SMOKE: the smoke run then never opens an audio output (see AppInfo.smokeNoAudio).
@@ -54,6 +56,8 @@ let mainWindow: BrowserWindow | null = null
 /** Set once `start` has registered the handlers and providers; a window opened earlier would find none of them. */
 let started = false
 let providerWindows: ProviderWindows | null = null
+/** The decode helpers' scheduler (issue #16, step 4b), once `start` has made it. */
+let decoder: DeckBuilder<Electron.WebContents> | null = null
 
 function openMainWindow(): BrowserWindow {
   // The smoke run always gets the default window and leaves no state behind.
@@ -83,6 +87,8 @@ function openMainWindow(): BrowserWindow {
   })
   win.once('closed', () => {
     if (mainWindow === win) mainWindow = null
+    // The decode helpers are hidden windows: left alive they would keep the app running with nothing to show.
+    decoder?.release()
     // The provider windows are top-level windows of their own. Left open they keep the process, and its
     // single-instance lock, alive with no library window, so a relaunch would appear to do nothing.
     providerWindows?.closeWindows()
@@ -163,7 +169,15 @@ async function start(): Promise<void> {
   }
 
   installMediaProtocol(library)
-  registerHandlers(ctx, { smoke: isSmoke, smokeNoAudio: isSmokeNoAudio, memoryProbe: isMemoryProbe, memoryTier })
+  const decoderBuilder = installDecoder(library, { smoke: isSmoke })
+  decoder = decoderBuilder
+  registerHandlers(ctx, {
+    smoke: isSmoke,
+    smokeNoAudio: isSmokeNoAudio,
+    memoryProbe: isMemoryProbe,
+    memoryTier,
+    decoderPids: () => decoderBuilder.helperPids(),
+  })
   const providers = await import('./providers')
   providerWindows = providers.registerProviders(ctx)
 
@@ -222,7 +236,11 @@ async function start(): Promise<void> {
     { tipsVisible: !settings.getOnboarding().tipsHidden },
   )
   started = true
-  openMainWindow()
+  const win = openMainWindow()
+  // The first helper is started once the app's page is up, so the first deck of a set does not wait for one; not
+  // before, so it does not compete with the app's own start.
+  win.webContents.once('did-finish-load', () => decoder?.warm())
+  app.on('will-quit', () => decoder?.dispose())
   reportRecovery(library)
   if (library.swept.orphanFolders > 0 || library.swept.tempFiles > 0) {
     console.warn(

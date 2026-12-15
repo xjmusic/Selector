@@ -14,6 +14,11 @@ export interface PreparationMemory {
   fileBytes: number
   /** The decoded record, once decoded: what the stretcher is given (it is in the deck worker while stretching). */
   decodedBytes: number
+  /**
+   * Decoded and stretched in a decode helper (issue #16, step 4b): the file and the decoded record are in that
+   * process, not this one, so `fileBytes` and `decodedBytes` stay 0.
+   */
+  inHelper?: boolean
 }
 
 /**

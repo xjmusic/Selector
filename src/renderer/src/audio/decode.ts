@@ -8,7 +8,9 @@
 import { decodeAiff, decodeWav, plainWavSampleRate, sniffAudioFormat } from '@dsp/decode'
 import { decodePcmWindow } from '@dsp/pcmWindow'
 import { frameSpan } from '@dsp/span'
+import type { DecoderJobFacts, DecoderPriority } from '@shared/decoder'
 import { audioUrl } from '@shared/ipc'
+import { getDecoderClient, isDecoderUnavailable } from './decoderClient'
 import { getDeckDspClient } from './dspClient'
 import { httpRangeReader } from './rangeReader'
 import type { RecordId } from '@shared/types'
@@ -67,11 +69,17 @@ export type PcmDecoder = (bytes: ArrayBuffer, format: 'wav' | 'aiff') => Promise
  * no workers (the unit tests) they run inline.
  */
 const decodePcmOffThread: PcmDecoder = async (bytes, format) => {
-  if (typeof Worker === 'undefined') {
-    const decoded = format === 'wav' ? decodeWav(bytes) : decodeAiff(bytes)
-    return { channels: decoded.channels.slice(0, 2), sampleRate: decoded.sampleRate }
-  }
+  if (typeof Worker === 'undefined') return decodePcmInline(bytes, format)
   return getDeckDspClient().decode({ bytes, format })
+}
+
+/**
+ * The pure decoders on the calling thread: what the decode helper uses (issue #16, step 4b). Its thread does nothing
+ * else, and the samples are the deck worker's to the bit (same functions, same input).
+ */
+export const decodePcmInline: PcmDecoder = async (bytes, format) => {
+  const decoded = format === 'wav' ? decodeWav(bytes) : decodeAiff(bytes)
+  return { channels: decoded.channels.slice(0, 2), sampleRate: decoded.sampleRate }
 }
 
 async function decodeWithPlatform(bytes: ArrayBuffer): Promise<LoadedAudio> {
@@ -133,11 +141,52 @@ export function nameForMessage(recordId: RecordId, title?: string): string {
   return trimmed ? `"${trimmed}"` : `record ${recordId}`
 }
 
+/** Who is asking for a whole record, for the decode helper's queue and its free-memory gate. */
+export interface LoadRecordOptions {
+  priority?: DecoderPriority
+  facts?: DecoderJobFacts
+  signal?: AbortSignal
+}
+
 /**
  * Fetches and decodes the audio file attached to a record. `title` is what
  * the record is called in the error messages; pass it wherever it is known.
+ *
+ * The decode runs in a helper process of its own (issue #16, step 4b; src/shared/decoder.ts) at this page's decode
+ * rate, so Chromium's decoder working memory never lands in this renderer; only the decoded record comes back. When
+ * no helper can be started at all, the record is decoded here as before, and the console says so.
  */
-export async function loadRecordAudio(recordId: RecordId, cacheBust?: string, title?: string): Promise<LoadedAudio> {
+export async function loadRecordAudio(recordId: RecordId, cacheBust?: string, title?: string, options: LoadRecordOptions = {}): Promise<LoadedAudio> {
+  const client = getDecoderClient()
+  if (client.available) {
+    try {
+      const result = await client.run(
+        {
+          kind: 'decode',
+          recordId,
+          ...(cacheBust ? { cacheBust } : {}),
+          ...(title ? { title } : {}),
+          contextRate: decodeSampleRate,
+          priority: options.priority ?? 'audition',
+          ...(options.facts ? { facts: options.facts } : {}),
+        },
+        options.signal ? { signal: options.signal } : {},
+      )
+      // Transferred from the helper: nothing else refers to these arrays.
+      return { channels: result.channels, sampleRate: result.sampleRate, durationSec: result.durationSec, owned: true }
+    } catch (error) {
+      if (!isDecoderUnavailable(error)) throw error
+      console.warn(`[decode] no decode helper (${error.message}); decoding ${nameForMessage(recordId, title)} in the app window`)
+    }
+  }
+  return loadRecordAudioHere(recordId, cacheBust, title)
+}
+
+/**
+ * Fetches and decodes the audio file attached to a record in this page: in the decode helper, and in the app window
+ * only when no helper can be started. `decodePcm` runs the pure decoders (the deck worker by default).
+ */
+export async function loadRecordAudioHere(recordId: RecordId, cacheBust?: string, title?: string, decodePcm: PcmDecoder = decodePcmOffThread): Promise<LoadedAudio> {
   const name = nameForMessage(recordId, title)
   let response: Response
   try {
@@ -154,7 +203,7 @@ export async function loadRecordAudio(recordId: RecordId, cacheBust?: string, ti
   }
   const bytes = await response.arrayBuffer()
   // Decoded here and now for this caller alone.
-  return { ...(await decodeAudioBytes(bytes, `audio of ${name}`)), owned: true }
+  return { ...(await decodeAudioBytes(bytes, `audio of ${name}`, decodePcm)), owned: true }
 }
 
 /** Seconds of a record: from `fromSec` to `toSec` (Infinity: to the end of the audio). */
@@ -170,12 +219,18 @@ export interface SecondsWindow {
  * the whole record for the same seconds, so the deck is sample for sample what the whole-file decode gave.
  *
  * Throws for a file the app's own decoders cannot read (a compressed WAV, say): the caller then decodes the whole
- * file the usual way. Without workers (the unit tests) it runs inline.
+ * file the usual way. Without workers (the unit tests), or with `inline`, it runs on the calling thread.
  */
-export async function loadRecordWindow(recordId: RecordId, window: SecondsWindow, cacheBust?: string, options: { signal?: AbortSignal } = {}): Promise<LoadedAudio> {
+export async function loadRecordWindow(
+  recordId: RecordId,
+  window: SecondsWindow,
+  cacheBust?: string,
+  options: { signal?: AbortSignal; inline?: boolean } = {},
+): Promise<LoadedAudio> {
   const url = audioUrl(recordId, cacheBust)
+  // `inline`: the decode helper (step 4b), a process of its own for this one job, has no reason to start a worker.
   const decoded =
-    typeof Worker === 'undefined'
+    options.inline || typeof Worker === 'undefined'
       ? await decodePcmWindow(
           httpRangeReader(url, options.signal ? { signal: options.signal } : {}),
           (layout) => frameSpan(window.fromSec, window.toSec, layout.sampleRate, layout.frames),

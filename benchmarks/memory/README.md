@@ -152,3 +152,56 @@ and 15-minute session, back to back: `-before` is main (de4c961, steps 1–3), `
 The differences are run-to-run variation (which records the rerolls land on, which one Prepare opens), not this
 step: the per-format preparation figures agree within 10 MB. The saving comes in step 6b, when decks hold an Int16
 copy of the source plus the plan (about 115 KB per ten minutes) instead of the stretched Float32 record.
+
+## Step 4b: every decode in a disposable helper process (`2026-12-15-windows-step4b-*.md`)
+
+Every `decodeAudioData` (deck preparation, Prepare's audition, the analysis) now runs in a hidden helper window
+started for one job and destroyed after it. Decks are decoded, cut and stretched there; only the stretched deck comes
+back to the app renderer. Same machine, same crate, same 15-minute session, back to back: `-before` is main
+(de4c961), `-after` is the change. The figures are private bytes. Since this step every report shows the app
+renderer, the decode helper and the whole app side by side, and checks that the helper ran in its own process.
+
+| | before (main) | after | |
+|---|---|---|---|
+| renderer median | 434 MB | 424 MB | still above 400: two Float32 decks (278 MB) plus 146 MB of everything else |
+| renderer 95th percentile | 660 MB | 448 MB | |
+| renderer peak | 1,560 MB | 909 MB | both are Prepare's M4A audition during a set (see below) |
+| renderer time above 500 MB | 13.0% | 4.2% | |
+| renderer, highest during a blend | 858 MB | 564 MB | |
+| renderer steady state | 427 MB (decks 287) | 427 MB (decks 278) | unchanged, as expected |
+| added to the renderer by one preparation, median: AIFF / WAV | — / 325 MB | 2 / 1 MB | the stretched deck replaces the one it follows |
+| … FLAC / MP3 / Ogg / M4A | 554 / 543 / 520 / 1,128 MB | 155 / 150 / 151 / 147 MB | the incoming stretched deck (~140–150 MB), nothing else |
+| decode helper peak per preparation, median: AIFF / WAV / FLAC / MP3 / Ogg / M4A | — | 414 / 415 / 619 / 590 / 610 / 1,184 MB | the spike now lands here, then the process ends |
+| decode helper, overall | — | median 26 MB (the idle helper started ahead), peak 1,189 MB | |
+| whole app median / peak | 939 / 2,238 MB | 916 / 2,162 MB | **not improved**: the spike moved, it did not shrink |
+| GPU process median / peak | 389 / 718 MB | 309 / 695 MB | unchanged in kind (follow-up issue) |
+| preparation time, median / longest | 2.0 / 3.3 s | 2.1 / 2.8 s | starting a helper ahead keeps the window's start off the critical path |
+
+How to read it:
+
+- **The renderer peak is now Prepare's audition, not the decoder.** At 7:34 the renderer held two decks (281 MB) and
+  628 MB of everything else: the M4A record decoded in the helper and transferred whole (230 MB, Float32 at 48 kHz),
+  plus the audition's own `AudioBuffer` copy of it (230 MB), plus the cue output's context. The audition still holds
+  a whole Float32 record and briefly two; holding it as Int16 (revised plan, old step 8) is what removes that.
+- **Isolation held**: 57 distinct helper pids, none of them the app window's. One helper at a time; the median
+  "helper" figure is the idle helper waiting for the next job.
+- **Golden check**: before the session all nine records were decoded and prepared once in a helper and once in the
+  app window at 48 kHz: SHA-256 identical for every format, both the whole decode and the prepared deck.
+- **Lock-in:** in the after run one of three lock-ins (8:02, just after Prepare's M4A audition) found its deck still
+  preparing; no alert was shown and no deck was late. The before run had 3 of 3. One run each: not enough to call it
+  a regression or not.
+
+**Re-run after merging step 4 (`2026-12-15-windows-step4b-merged.md`, commit 41fcc19).** With step 4 merged, the
+helper also decodes only the play's window of a WAV or AIFF record, by range. One more 15-minute run on the same
+machine, by the reviewer:
+
+| | step 4b (above) | step 4b + step 4 in the helper | |
+|---|---|---|---|
+| renderer median / 95th percentile / peak | 424 / 448 / 909 MB | 426 / 567 / 884 MB | peak again Prepare's audition (an MP3 this time, at 7:34) |
+| renderer time above 500 MB | 4.2% | 7.1% | 26 s while Prepare was open (7:39–8:06), and 38 s in three blends (4:21, 8:52, 13:22; 9–15 s each) where the next deck (WAV, prepared during the blend) was held beside both playing decks: three decks, ~570 MB. Which record lands in a blend is random; one run each |
+| renderer steady state | 427 MB | 429 MB (decks 284) | |
+| decode helper peak per preparation, median: AIFF / WAV | 414 / 415 MB | 350 / 344 MB | the window instead of the whole file |
+| decode helper, others (FLAC / MP3 / Ogg / M4A) | 619 / 590 / 610 / 1,184 MB | 610 / 587 / 567 / 1,184 MB | unchanged, as expected |
+| whole app median / peak | 916 / 2,162 MB | 919 / 2,076 MB | |
+| golden check (9 formats, decode and prepared deck) | identical | identical | the windowed WAV/AIFF deck in the helper against the whole decode in the app window |
+| lock-in | 2 of 3 ready | 3 of 3 ready | |
