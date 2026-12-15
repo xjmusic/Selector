@@ -93,3 +93,36 @@ How to read it:
 - **A first attempt freed the cut-away record with `ArrayBuffer.prototype.transfer(0)` inside the worker.** That
   frees at once in Node but not in the built app: AIFF/WAV preparations added 465 / 461 MB (median) in that run,
   more than before. The worker now hands those buffers to the page's buffer bin (`discard.ts`) instead.
+
+## Step 5a: streaming MP3 decode with WebCodecs (`2026-12-15-windows-step5a-*.md`)
+
+MP3 records are now demuxed in-house (`src/dsp/demux/mp3.ts`) and decoded by WebCodecs `AudioDecoder` in the deck
+worker. Only the part of the record the deck can play is decoded (from just before its start to its window end),
+as Float32 at the file's own rate. Every other compressed format still goes through Chromium's `decodeAudioData`.
+Same machine, crate and 15-minute session, both runs one after the other: `-before` is main (de4c961), `-after`
+is the change.
+
+| | before (main) | after | |
+|---|---|---|---|
+| median | 419 MB | 422 MB | unchanged: the decks are the same size |
+| 95th percentile | 645 MB | 639 MB | |
+| peak | 1,571 MB | 1,567 MB | both are Prepare's audition decoding the M4A record with two decks held (not MP3) |
+| time above 500 MB | 10.4% | 13.9% | which formats come up when is random (rerolls) |
+| steady state | 418 MB, decks 278 MB | 420 MB, decks 273 MB | |
+| **MP3 preparation, median added** | **540 MB** (15) | **262 MB** (18) | largest 553 → 286 MB |
+| MP3 preparation, highest renderer peak | 908 MB | 776 MB (709 MB during a blend) | |
+| MP3 preparation, time | 2.1–4.6 s | 1.3–2.6 s | |
+| decoded record handed to the stretcher | 230 MB (whole, 48 kHz) | 131–133 MB (window, 44.1 kHz) | |
+| loads through Chromium's decoder | 42 | 29 | MP3 is no longer one |
+
+How to read it:
+
+- **This step removes Chromium's decoder from the MP3 path only**, so the session-wide figures barely move: the
+  peak is still a platform decode (Prepare's M4A audition, 1.1 GB of Chromium working memory) and the median is
+  still two Float32 decks. FLAC, Ogg and M4A follow in the next PRs of step 5; Int16 decks (step 6) move the median.
+- **MP3 preparations now run during blends.** A streaming decode is not a platform decode, so the ledger no longer
+  holds it back for a blend; three did, with peaks of 685–709 MB.
+- **The timeline is Chromium's, to the sample.** `pnpm verify:decode` decodes 14 files both ways (CBR, VBR, LAME
+  and no-LAME Xing headers, no header, MPEG-2 and 2.5, ID3v2 with cover art, ID3v1, a truncated download, and the
+  crate's two ten-minute MP3s): same length, 0 samples of offset, 0.00000 dB, every sample identical, and every
+  window identical to the same frames of the whole decode.
