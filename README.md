@@ -202,15 +202,15 @@ In the steady state, with nothing being decoded or prepared, the renderer holds 
 - **Every pull request** (`pnpm smoke`, in CI's smoke job on Linux, which is still informational, not required). The self-checks fail when the renderer passes a 1,200 MB tripwire during the smoke run, or when a decode helper ever shares the app window's process. They run both with an audio device and without one (`SELECTOR_SMOKE_NO_AUDIO=1`). The smoke checks render and decode test records in the renderer on purpose, so their peak (841–907 MB) is not a set's. The audio gates also run here: a null test of exactly 0 differing samples on the Float32 path, at least 88 dB SNR on the 16-bit path, and 0 samples of timeline lag. So does the audio-memory ledger's limit.
 - **Every night** (`.github/workflows/nightly-memory.yml`) on Windows, macOS and Linux, and on demand. The job runs the self-checks without an audio device, a deck worklet CPU budget (p99 per render quantum under 25% of the quantum), and the 15-minute `verify:memory`. That last run fails when the renderer misses a target. The helper and whole-app figures are reported next to the renderer's, not gated. The figure gated is private bytes on Windows, resident anonymous memory (`RssAnon`) on Linux, and on macOS the app window's own private footprint, which it reads itself.
 
-**On the CI runners** (the nightly job, run from this branch through a temporary pull-request trigger, 15 minutes, same crate and session):
+**On the CI runners** (the nightly job, run from this branch at f6248d7 through a temporary pull-request trigger, run 49588039016; 15 minutes, same crate and session):
 
 | runner | renderer median | p95 | peak | time above 500 MB | decode helper peak | whole app median | whole app peak | worklet p99 per quantum |
 |---|---|---|---|---|---|---|---|---|
-| Windows Server (16 GB) | 203 MB | 276 MB | 283 MB | 0.0% | 1,185 MB | 346 MB | 1,435 MB | 0.097 ms (3.3%) |
-| Ubuntu (16 GB) | 179 MB | 313 MB | 407 MB | 0.0% | 675 MB | 350 MB | 1,025 MB | 0.093 ms (3.2%) |
-| macOS (7 GB, low tier) | 281 MB | 358 MB | 1,404 MB | 0.1% | 1,464 MB | 2,012 MB | 2,887 MB | 0.329 ms (12.3%) |
+| Windows Server (16 GB) | 208 MB | 279 MB | 287 MB | 0.0% | 1,186 MB | 372 MB | 1,546 MB | 0.145 ms (5.0%) |
+| Ubuntu (16 GB) | 177 MB | 315 MB | 407 MB | 0.0% | 658 MB | 343 MB | 1,001 MB | 0.111 ms (3.8%) |
+| macOS (7 GB, low tier) | 257 MB | 359 MB | 432 MB | 0.0% | 1,483 MB | 2,096 MB | 3,102 MB | 0.099 ms (3.7%, offline: no sound device) |
 
-The whole-app figure on macOS is not comparable: only the app window has a private figure there; every other process is counted by its working set. The macOS peak missed the target once and is explained under "found" below.
+The whole-app figure on macOS is not comparable: only the app window has a private figure there; every other process is counted by its working set.
 
 **Found by the nightly job and fixed:**
 
@@ -218,7 +218,7 @@ The whole-app figure on macOS is not comparable: only the app window has a priva
 - On the low-memory tier, a ten-minute record decoded for grid nudges was kept even though it alone was larger than the tier's limit. The engine's over-budget check now also tells apart an analysis the policy lets go over the limit (a record larger than the whole budget, with no set playing) from a load that should have waited.
 - On macOS, the working set counted shared framework pages: the app window read 1.4 GB the whole time. The window now reports its own private footprint.
 - The measurement scripts could attach to a decode helper's page instead of the app window (both are `index.html`) and wait forever.
-- On macOS one preparation took 17 s and the renderer peaked at 1,404 MB. The main process had stood still for 15 s, the helper's 15 s start time-out came due in the stall, and the record was decoded in the app window instead. That time-out now counts only time the main process was running.
+- On macOS the renderer seemed to peak at 1.1–1.7 GB in three runs, each time after 15 s without a memory sample, as a decode helper finished. The figures match the window's working set, not its footprint. The footprint read (a Chromium memory dump) could hang, the sampler waited for it, and a sample without the footprint was counted by its working set. The read is no longer waited for, and such a sample is left out. (A start time-out for the decode helper that counted wall time was suspected first; it now counts awake time, which is harmless but was not the cause.)
 
 **Not verified:** nobody has listened to these changes. The sound is judged by the gates above.
 

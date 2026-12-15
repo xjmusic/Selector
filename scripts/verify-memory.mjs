@@ -114,10 +114,11 @@ const folder = join(fixtureDir, 'DJ Music')
 
 const require = createRequire(import.meta.url)
 const userData = mkdtempSync(join(tmpdir(), 'selector-memory-'))
-// --enable-logging: the page's console reaches stderr too. The app's own log (the main process's "[decoder]" lines,
-// the page's "[decode]" and "[engine]" lines) is kept, with the time since the session started, and written beside
-// the report: it is what says why a renderer peak happened (issue #16 step 9: a macOS peak with no other trace).
-const child = spawn(require('electron'), ['.', '--remote-debugging-port=0', '--enable-logging', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])], {
+// The main process's log (its "[decoder]" lines: each helper job, its free-memory gate, a slow helper start) is kept,
+// with the time since the session started, and written beside the report: it is what says why a renderer peak happened
+// (issue #16 step 9). Not the page's console: --enable-logging halved the sampling rate. A decode that falls back to
+// the app window says so in the session log instead (audio/decode.ts).
+const child = spawn(require('electron'), ['.', '--remote-debugging-port=0', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])], {
   cwd: root,
   env: { ...process.env, SELECTOR_USER_DATA: userData, SELECTOR_HIDDEN: '1', SELECTOR_MEMORY_PROBE: '1', ...(tier ? { SELECTOR_MEMORY_TIER: tier } : {}) },
   stdio: ['ignore', 'pipe', 'pipe'],
