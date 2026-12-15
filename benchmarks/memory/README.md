@@ -12,12 +12,38 @@ process). On macOS Electron reports only the working set, so the same targets ar
 ## Nightly (`.github/workflows/nightly-memory.yml`)
 
 Every night, and on demand (Actions → Nightly memory → Run workflow, with an optional session length), the same
-15-minute run on `windows-latest`, `macos-latest` and `ubuntu-latest`, with the crate generated in the job. It fails
-when the app renderer misses a target (`verify-memory.mjs --gate`), when the self-checks fail without an audio device
-(`SELECTOR_SMOKE_NO_AUDIO=1`: their memory tripwire, the decode helper's process isolation, the audio null and SNR
-gates), or when the deck worklet's p99 per render quantum is over 25% of the quantum (`bench-worklet.mjs`). The
-decode helper's and the whole app's figures are on the run's summary page next to the renderer's, reported, never
-gated. Each leg uploads its report as the artifact `memory-<os>`; those reports are not committed here.
+15-minute run three times on `windows-latest`, `macos-latest` and `ubuntu-latest`, with the crate generated in the
+job. Since #16 step 10b the median is gated over the three runs (`scripts/memory-gate.mjs`): the peak of the three
+runs' renderer medians must be at most 400 MB + a fixed 10% tolerance (440 MB), as #16's test plan asks. Each run
+(`verify-memory.mjs --gate --median-over-runs`) is still gated on its own renderer peak and time above 500 MB, on every
+lock-in finding the next deck ready, and on no audio-memory wait in the session log over 10 s (#16 C7/C8). The job
+also fails when the self-checks fail without an audio device (`SELECTOR_SMOKE_NO_AUDIO=1`: their memory tripwire, the
+decode helper's process isolation, the audio null and SNR gates, `codec-support`), or when the deck worklet's p99 per
+render quantum is over 25% of the quantum (`bench-worklet.mjs`). The decode helper's and the whole app's figures are
+on the run's summary page next to the renderer's, reported, never gated. Each leg uploads its reports as the
+artifact `memory-<os>`. The reports of run 49631583308 on main (69452a3) are committed as
+`2026-12-15-{windows,macos,linux}-nightly.md`, as the job wrote them (one run per runner, before step 10b).
+
+**The platform-decode factor** (since step 10b, every report and summary): the decode helper's peak during a deck
+preparation that had the helper to itself, over the bytes of the record decoded whole (seconds × decode rate ×
+channels × 4), per format, against the same ratio for the spike the helper's free-memory gate predicts
+(`predictSpikeBytes`, src/main/deckBuilder.ts; copied in memory-report.mjs and checked against it by a unit test).
+A drift above 20% either way is flagged, not failed (#16, "Risk: estimates drift"). Since step 4b this is the only
+estimate of Chromium's decoder memory the app makes: the renderer's ledger (`estimatePreparationBytes`) holds the
+app's own buffers and no longer models the platform decoder, which runs in the helper.
+
+## Soak (`.github/workflows/soak.yml`, `verify-memory.mjs --soak`)
+
+`node scripts/verify-memory.mjs --soak [--hours 12] [--warmup-minutes 60] [--gate]` plays one long set (a Reroll every
+30 s, Prepare opened for 20 s every 30 minutes where there is a cue output), sampled every 10 s, and reports the
+growth in MB/h after the warm-up (the least-squares slope of the per-minute medians, ± one standard error) for the
+renderer, for the renderer less the audio the app holds (deck-to-deck noise removed; a leak stays), the decode helper
+and the whole app; the renderer's median and peak per hour; and whether the audio-memory ledger is back to 0 within
+2 s of Stop. Pass: growth below 1 MB/h and peak at most 700 MB, besides every target and gate of a normal run.
+Audio discontinuities are not measured live (that needs a loopback capture). The workflow runs weekly and by hand on
+the three hosted runners for 5 hours, the longest that fits their 6-hour job limit; over four hours after the
+warm-up, the slope's uncertainty on a noisy runner is close to the 1 MB/h limit, so the 12-hour figure #16 asks
+for has to come from a bench machine.
 
 ## The v0.1.1 baseline (`2026-12-15-windows.md`)
 

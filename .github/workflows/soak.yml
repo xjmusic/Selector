@@ -1,0 +1,133 @@
+# The soak of issue #16 (C10, C11; #2 workstream 5) on the three operating systems: the 10-minute reference crate
+# played as one long set with a Reroll every 30 s (and Prepare opened every 30 minutes where the runner has a cue
+# output, which hosted runners do not), sampled every 10 s, by `verify-memory.mjs --soak`. It fails when the app
+# window's renderer grows 1 MB/h or more after the one-hour warm-up (slope of the per-minute medians), peaks over
+# 700 MB, misses another #16 target or gate (lock-ins, waits, decode helper), or when the audio-memory ledger is not
+# back to 0 within 2 s of Stop. The report (with the per-hour figures, the decode helper's and the whole app's growth)
+# is the artifact soak-<os>.
+#
+# The issue asks for 12 hours. A GitHub-hosted job is stopped after 6 hours, so the longest soak that fits is
+# 5 hours (about 15-25 minutes go to installing, generating the crate and analysing it): growth is then measured over
+# hours 1-5, four hours, where a 12-hour soak measures eleven. The 12-hour soak is run on a bench machine
+# (`node scripts/verify-memory.mjs --soak --gate`, 12 hours by default).
+#
+# Triggers: weekly (Sunday 03:23 UTC, off the hour), and by hand with the soak's length.
+name: Soak
+
+on:
+  schedule:
+    - cron: "23 3 * * 0"
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: Soak length in hours (at most 5 on a hosted runner; growth is measured after the warm-up)
+        required: false
+        default: "5"
+        type: string
+      warmup_minutes:
+        description: Warm-up before growth is measured, in minutes (the issue's figure is 60; shorter only to try the workflow out)
+        required: false
+        default: "60"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: soak-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "22"
+  HOURS: ${{ inputs.hours || '5' }}
+  WARMUP_MINUTES: ${{ inputs.warmup_minutes || '60' }}
+
+jobs:
+  soak:
+    name: Soak (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # The hosted-runner limit is 360 minutes; the soak itself is at most 300 of them.
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      # No version input: the action reads the "packageManager" pin in package.json.
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Cache the Electron binary
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/electron
+            ~/Library/Caches/electron
+            ~/AppData/Local/electron/Cache
+          key: electron-binary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # As in nightly-memory.yml: ffmpeg encodes the reference crate; on macOS the keg-only ffmpeg-full has libvorbis.
+      - name: Install ffmpeg
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg ;;
+            macOS)
+              brew install ffmpeg-full
+              echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
+              export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
+              ;;
+            Windows) command -v ffmpeg || choco install ffmpeg --no-progress -y ;;
+          esac
+          ffmpeg -hide_banner -version | head -n 1
+
+      # Linux: a virtual display, and a PulseAudio null sink so the set's audio clock runs in real time.
+      - name: Start a virtual display server and a dummy audio output
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb pulseaudio
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=ci
+          pactl set-default-sink ci
+          echo "RUN_APP=xvfb-run --auto-servernum" >> "$GITHUB_ENV"
+
+      - name: Build the app
+        run: pnpm build
+
+      - name: Soak, ${{ env.HOURS }} hours (gated)
+        shell: bash
+        run: |
+          mkdir -p soak-report
+          $RUN_APP node scripts/verify-memory.mjs --soak --hours "$HOURS" --warmup-minutes "$WARMUP_MINUTES" \
+            --fixture "$RUNNER_TEMP/crate" --out "soak-report/${{ matrix.os }}-soak.md" \
+            --summary soak-report/gate.md --gate --raw "soak-report/${{ matrix.os }}-soak.samples.jsonl"
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Soak, ${{ matrix.os }}"
+            echo
+            if [[ -f soak-report/gate.md ]]; then cat soak-report/gate.md; else echo "No report: the soak broke off before it was written."; fi
+            echo
+            echo "The full report is in the run's artifact soak-${{ matrix.os }}."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: soak-${{ matrix.os }}
+          path: soak-report/
+          if-no-files-found: warn
+          retention-days: 30

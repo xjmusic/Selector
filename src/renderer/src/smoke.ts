@@ -33,7 +33,8 @@ interface SmokeCheck {
 
 declare global {
   interface Window {
-    __selectorSmoke?: () => Promise<SmokeResult>
+    /** `only`: run just these checks, by name (SELECTOR_SMOKE_ONLY, src/main/smoke.ts); null or absent: all of them. */
+    __selectorSmoke?: (only?: readonly string[] | null) => Promise<SmokeResult>
   }
 }
 
@@ -98,14 +99,18 @@ async function collectGarbage(): Promise<boolean> {
 }
 
 /** Sequential, because checks share one library and must not see each other's half-done changes. */
-export async function runSmokeChecks(): Promise<SmokeResult> {
+export async function runSmokeChecks(only?: readonly string[] | null): Promise<SmokeResult> {
   const passed: string[] = []
   const errors: string[] = []
+  // A name nobody registered is an error, not an empty pass: a renamed check must not turn a CI step green by vanishing.
+  const unknown = (only ?? []).filter((name) => !checks.some((check) => check.name === name))
+  for (const name of unknown) errors.push(`${name}: no such smoke check`)
+  const selected = only && only.length > 0 ? checks.filter((check) => only.includes(check.name)) : checks
   runMemory = new MemoryWatch()
   const stopSampling = sampleMemory(runMemory)
   try {
     // Registration order, except that the checks about the whole run come after all the others.
-    for (const check of [...checks.filter((c) => !c.last), ...checks.filter((c) => c.last)]) {
+    for (const check of [...selected.filter((c) => !c.last), ...selected.filter((c) => c.last)]) {
       await collectGarbage()
       runningCheck = check.name
       try {

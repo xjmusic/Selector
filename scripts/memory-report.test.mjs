@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
+import { predictSpikeBytes } from '../src/main/deckBuilder'
 import {
   MB,
+  combineRuns,
+  decodeFactors,
+  driftFlags,
+  ledgerWaits,
+  predictedSpikeBytes,
+  renderCombined,
+  slopeOf,
+  soakGrowth,
   breakdownOf,
   consistentSamples,
   gateOf,
@@ -338,5 +347,176 @@ describe('gateOf (issue #16, step 9)', () => {
     expect(gate.failures).toEqual(['no sample of the app window was taken during the session'])
     expect(gate.renderer).toBeNull()
     expect(renderGate(gate, 'x')).toContain('| app renderer')
+  })
+})
+
+describe('the decode-factor drift flag (issue #16 C32, step 10b)', () => {
+  it("copies the decode helper's predicted spike exactly (src/main/deckBuilder.ts predictSpikeBytes)", () => {
+    const cases = [undefined, {}, { format: 'mp3' }, { format: 'M4A', durationSec: 600, sizeBytes: 19_000_000 }, { format: 'wav', durationSec: 75.5, sizeBytes: 13e6 }, { format: 'aif' }, { format: 'ogg', durationSec: -1, sizeBytes: -5 }, { format: 'flac', durationSec: 3600 }]
+    for (const facts of cases) expect(predictedSpikeBytes(facts)).toBe(predictSpikeBytes(facts))
+  })
+
+  const prep = (recordId, helperPeakMb, extra = {}) => ({ recordId, format: 'mp3', ran: true, inHelper: true, otherDecode: false, helperPeak: helperPeakMb * MB, ...extra })
+  const records = {
+    a: { format: 'mp3', sizeBytes: 24 * MB, durationSec: 600, sampleRate: 44100, channels: 2 },
+    w: { format: 'wav', sizeBytes: 106 * MB, durationSec: 600, sampleRate: 44100, channels: 2 },
+  }
+
+  it('measures the helper peak over the decoded bytes per format, against the estimate, and flags a drift above 20%', () => {
+    // MP3, ten minutes at a 48 kHz context: 230.4 MB decoded; predicted 60 + 600 + 24 = 684 MB.
+    const factors = decodeFactors([prep('a', 680), prep('a', 700), prep('a', 900, { otherDecode: true }), prep('w', 300, { format: 'wav' })], records, { contextRate: 48000 })
+    expect(factors.map((row) => row.format)).toEqual(['mp3', 'wav'])
+    const [mp3, wav] = factors
+    expect(mp3.preparations).toBe(2)
+    expect(mp3.decodedBytes).toBeCloseTo(230.4 * MB, 0)
+    expect(mp3.predictedBytes).toBe(684 * MB)
+    expect(mp3.measured).toBeCloseTo((680 * MB) / (230.4 * MB), 6)
+    expect(mp3.flagged).toBe(false)
+    // WAV is decoded at the file's rate (44.1 kHz: 211.7 MB); predicted 60 + 350 + 106 = 516 MB, measured 300: -42%.
+    expect(wav.decodedBytes).toBeCloseTo(600 * 44100 * 8, 0)
+    expect(wav.drift).toBeCloseTo(300 / 516 - 1, 6)
+    expect(wav.flagged).toBe(true)
+    expect(driftFlags(factors)).toEqual([expect.stringMatching(/^wav: .*\(-42%; the helper needed less than/)])
+  })
+
+  it('flags a helper that needed more than estimated, and leaves out preparations it cannot judge', () => {
+    const factors = decodeFactors(
+      [prep('a', 900), prep('a', 900, { inHelper: false }), prep('a', 900, { ran: false }), prep('a', undefined, { helperPeak: undefined }), prep('nobody', 900)],
+      records,
+      { contextRate: 48000 },
+    )
+    expect(factors).toHaveLength(1)
+    expect(factors[0].preparations).toBe(1)
+    expect(factors[0].drift).toBeCloseTo(900 / 684 - 1, 6)
+    expect(driftFlags(factors)[0]).toMatch(/\+32%; the helper needed more than/)
+    // A run without the records' facts (reports from before step 10b) has no factor at all.
+    expect(decodeFactors([prep('a', 900)], undefined)).toBeNull()
+  })
+})
+
+describe('the lock-in and wait gate (issue #16 C7/C8, step 10b)', () => {
+  const run = (samples, extra = {}) => ({ samples, sessionStartMs: 0, sessionEndMs: 600_000, ...extra })
+  const locked = (atMs, playId, deck) => at(atMs, 200, null, { session: { status: 'playing', locked: true, upcomingPlayId: playId, upcomingDeck: deck } })
+
+  it('reads every wait the session log reports, the engine\'s and the audition\'s', () => {
+    expect(
+      ledgerWaits([
+        'engine: Loading "A" waited 2.5 s for the blend to end.',
+        'engine: Prepare waited 12.0 s to load "B" while the set needed the memory.',
+        'transition: something else',
+      ]),
+    ).toEqual([
+      { seconds: 2.5, line: 'engine: Loading "A" waited 2.5 s for the blend to end.' },
+      { seconds: 12, line: 'engine: Prepare waited 12.0 s to load "B" while the set needed the memory.' },
+    ])
+    expect(ledgerWaits(undefined)).toEqual([])
+  })
+
+  it('fails a lock-in whose deck was not ready, and a wait over 10 s', () => {
+    const samples = [at(0, 200), locked(60_000, 'p1', 'ready'), locked(61_000, 'p1', 'preparing'), locked(482_000, 'p2', 'preparing'), at(500_000, 210)]
+    const gate = gateOf(run(samples, { sessionLog: ['engine: Loading "X" waited 10.4 s for memory.', 'engine: Loading "Y" waited 3.0 s for memory.'] }))
+    expect(gate.lockIns).toEqual({ count: 2, ready: 1 })
+    expect(gate.longestWaitSec).toBe(10.4)
+    expect(gate.failures).toEqual([
+      '1 of 2 lock-ins found the next deck not ready (8:02: preparing)',
+      '1 audio-memory wait was longer than 10 s (longest: "engine: Loading "X" waited 10.4 s for memory.")',
+    ])
+    const text = renderGate(gate, 'x')
+    expect(text).toContain('Lock-ins with the next deck ready: 1 of 2. Audio-memory waits: 2, longest 10.4 s (at most 10 s).')
+  })
+
+  it('passes a session whose lock-ins were all ready and whose waits were short, and one with no lock-in at all', () => {
+    expect(gateOf(run([at(0, 200), locked(60_000, 'p1', 'scheduled'), at(70_000, 200)], { sessionLog: ['engine: Loading "X" waited 9.9 s for memory.'] })).failures).toEqual([])
+    const none = gateOf(run([at(0, 200), at(1000, 200)]))
+    expect(none.failures).toEqual([])
+    expect(none.lockIns).toBeNull()
+  })
+
+  it('can leave the median to the gate over several runs', () => {
+    const samples = [at(0, 450), at(1000, 460), at(2000, 470)]
+    expect(gateOf(run(samples)).failures).toEqual(['renderer median 460 MB is over the target of 400 MB'])
+    const gate = gateOf(run(samples), { medianGate: false })
+    expect(gate.failures).toEqual([])
+    expect(renderGate(gate, 'x')).toContain('The median is gated over the night\'s runs together')
+  })
+
+  it('fails a ledger that is not back to 0 within 2 s of Stop', () => {
+    const gate = gateOf(run([at(0, 200), at(1000, 200)], { stopRelease: { zeroAfterMs: null, residualBytes: 38.3 * MB } }))
+    expect(gate.failures).toEqual(['the audio-memory ledger still held 38 MB 2 s after Stop (it must return to 0)'])
+    expect(gateOf(run([at(0, 200), at(1000, 200)], { stopRelease: { zeroAfterMs: 300, residualBytes: 0 } })).failures).toEqual([])
+  })
+})
+
+describe('combineRuns: the nightly gate over three runs (issue #16 C31, step 10b)', () => {
+  const gate = (medianMb, failures = []) => ({ metric: 'private bytes', renderer: { median: medianMb * MB, p95: 0, peak: 0, aboveShare: 0 }, helper: null, wholeApp: null, failures, lockIns: { count: 3, ready: 3 }, longestWaitSec: null, decodeFactors: null })
+
+  it('gates the peak of the runs\' medians against 400 MB plus 10%', () => {
+    const passed = combineRuns([gate(300), gate(439), gate(250)])
+    expect(passed.peakOfMedians).toBe(439 * MB)
+    expect(passed.thresholdBytes).toBeCloseTo(440 * MB, 0)
+    expect(passed.failures).toEqual([])
+    expect(renderCombined(passed, [gate(300), gate(439), gate(250)], 'Nightly')).toContain('**Gate passed.** Peak of the 3 runs\' renderer medians: 439 MB ≤ 400 MB + 10% tolerance = 440 MB.')
+    expect(combineRuns([gate(300), gate(441), gate(250)]).failures).toEqual(["the peak of the 3 runs' renderer medians, 441 MB, is over 400 MB + 10% = 440 MB"])
+  })
+
+  it("keeps every run's own failures, and fails a run that measured nothing", () => {
+    const combined = combineRuns([gate(200), gate(200, ['renderer peak 720 MB is over the target of 700 MB']), { renderer: null, failures: ['x.json: not written'] }])
+    expect(combined.failures).toEqual(['1 of 3 runs measured no renderer median', 'run 2: renderer peak 720 MB is over the target of 700 MB', 'run 3: x.json: not written'])
+  })
+
+  it('lists the drift flags of every run without failing on them', () => {
+    const drifting = { ...gate(200), decodeFactors: [{ format: 'm4a', measured: 6, predicted: 4, drift: 0.5, flagged: true }] }
+    const combined = combineRuns([drifting])
+    expect(combined.failures).toEqual([])
+    expect(renderCombined(combined, [drifting], 'x')).toContain('**Decode-factor drift (flagged, not failed):** run 1, m4a: measured 6.00×')
+  })
+})
+
+describe('the soak (issue #16 C10, step 10b)', () => {
+  it('fits a least-squares slope with its standard error', () => {
+    const fit = slopeOf([
+      [0, 1],
+      [1, 3],
+      [2, 5],
+      [3, 7],
+    ])
+    expect(fit.slope).toBeCloseTo(2, 9)
+    expect(fit.standardError).toBeCloseTo(0, 9)
+    expect(slopeOf([[0, 1]])).toBeNull()
+    expect(slopeOf([[1, 1], [1, 2], [1, 3]])).toBeNull()
+  })
+
+  // Samples every 10 s for three hours: the renderer at 200 MB plus `perHour` MB per hour, with a preparation's
+  // spike of 300 MB every 2 minutes (the per-minute median must not be moved by it).
+  const soakSamples = (perHour, hours = 3) =>
+    Array.from({ length: (hours * 3600) / 10 }, (_, i) => {
+      const t = i * 10_000
+      const spike = i % 12 === 0 ? 250 : 0
+      return at(t, 200 + (perHour * t) / 3_600_000 + spike + (i % 2) * 4)
+    })
+
+  it('measures growth in MB/h from the per-minute medians after the warm-up', () => {
+    const flat = soakGrowth(soakSamples(0), { startMs: 0, endMs: 3 * 3_600_000, warmupMs: 3_600_000 })
+    expect(flat.minutes).toBe(120)
+    expect(flat.spanHours).toBe(2)
+    expect(Math.abs(flat.mbPerHour)).toBeLessThan(0.1)
+    const leaking = soakGrowth(soakSamples(5), { startMs: 0, endMs: 3 * 3_600_000, warmupMs: 3_600_000 })
+    expect(leaking.mbPerHour).toBeCloseTo(5, 0)
+    // A leak only during the warm-up is not growth.
+    const warmupOnly = soakSamples(0).map((sample) => (sample.atMs < 3_600_000 ? at(sample.atMs, 100 + sample.atMs / 36_000) : sample))
+    expect(Math.abs(soakGrowth(warmupOnly, { startMs: 0, endMs: 3 * 3_600_000, warmupMs: 3_600_000 }).mbPerHour)).toBeLessThan(0.1)
+  })
+
+  it('gates growth of 1 MB/h or more, reports it in the report, and fails a soak too short to measure', () => {
+    const run = (perHour, extra = {}) => ({ samples: soakSamples(perHour), sessionStartMs: 0, sessionEndMs: 3 * 3_600_000, events: [], notes: [], setup: [], title: 't', date: 'd', soak: { hours: 3, warmupMs: 3_600_000, intervalMs: 10_000 }, ...extra })
+    expect(gateOf(run(0.2)).failures).toEqual([])
+    expect(gateOf(run(1.5)).failures).toEqual([expect.stringMatching(/^the renderer grew 1\.\d\d MB\/h after the warm-up; the target is below 1 MB\/h$/)])
+    expect(gateOf(run(0, { sessionEndMs: 3_600_000 + 60_000 })).failures).toContain('the soak had too few minutes after its warm-up to measure growth')
+    const report = renderReport(run(0.2, { stopRelease: { zeroAfterMs: 400, residualBytes: 0 } }))
+    expect(report).toContain('## Soak')
+    expect(report).toMatch(/\| app renderer \| 0\.\d\d ± 0\.\d\d MB\/h \| 120 \| met \|/)
+    expect(report).toContain('| 2–3 |')
+    expect(report).toContain('After Stop the audio-memory ledger was back to 0 after 0.4 s')
+    expect(renderGate(gateOf(run(0.2)), 'x')).toMatch(/Soak: 3 h, growth after the 60-minute warm-up 0\.\d\d ± 0\.\d\d MB\/h over 120 per-minute medians/)
   })
 })
