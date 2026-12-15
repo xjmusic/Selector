@@ -8,7 +8,8 @@ import { SessionPlanner } from '@core/session'
 import { playabilityOf } from '@core/structure'
 import { primeDropMasterBeat, recordBeatOf } from '@core/timeline'
 import { fadeGain } from '@core/transition'
-import { deckSourceBuffers, stretchedDeckSource } from '@dsp/deckSource'
+import { bestLag, compareSnr, countDiscontinuities, countMismatches } from '@dsp/audioCompare'
+import { cloneDeckSource, deckSourceBuffers, stretchedDeckSource, type DeckSource } from '@dsp/deckSource'
 import { isolateBand } from '@dsp/filters'
 import { slidingLoudness } from '@dsp/loudness'
 import { detectTransients } from '@dsp/stretch'
@@ -766,6 +767,165 @@ async function liveChecksWithoutAudio({ engine, events, first, second, transitio
   smokeAssert(events.some((event) => event.type === 'stopped'), 'no stopped event')
   smokeAssert(engine.getDeckIds().length === 0, 'decks survived stop()')
   smokeAssert(engine.clockMode === 'audio', 'the engine is still on the simulated clock after stop()')
+}
+
+/** Two-record plan of the smoke records at 126 BPM, as 'engine-mix' and 'deck-source' render it. */
+function smokePlan(made: DemoRecord[], targetBpm: number): { plays: readonly Play[]; transitions: readonly Transition[]; from: number; to: number } {
+  const records = made.map((m) => m.record)
+  const byId = new Map(made.map((m) => [m.record.id, m]))
+  const playlist: Playlist = { id: 'smoke-playlist', provider: 'local', name: 'Smoke', recordIds: records.map((r) => r.id), syncEnabled: false }
+  const planner = new SessionPlanner({
+    settings: { ...DEFAULT_SETTINGS, targetBpm },
+    rng: seededRandom(3),
+    getLibrary: () => ({ records, playlists: [playlist] }),
+    getAnalysis: (recordId) => byId.get(recordId)?.analysis,
+  })
+  const started = planner.start(playlist.id)
+  smokeAssert(started.ok, `the planner refused to start: ${started.ok ? '' : started.reason}`)
+  const state = planner.getState()
+  const [outgoing, incoming] = state.plays as [Play, Play]
+  return { plays: state.plays, transitions: state.transitions, from: primeDropMasterBeat(outgoing), to: primeDropMasterBeat(incoming) + incoming.prime.primeBeats }
+}
+
+/**
+ * The objective gates of #16 step 6b, through the real worklet (nobody can listen to this change, so these stand in):
+ *
+ * 1. The offline mix of 'engine-mix' rendered three times: decks holding the whole stretched buffer (the old path,
+ *    read through an identity plan), the Float32 source + plan, and the Int16 source + plan (what the app plays).
+ *    Stretched vs Float32: exactly 0 differing samples. Int16 vs Float32: SNR >= 88 dB, the worst 1-second window
+ *    reported, cross-correlation lag 0, no discontinuity the Float32 render does not have.
+ * 2. One deck through every slip effect (pitch push to 2x and a dip, loop rolls changed while engaged, a brake, a
+ *    scratch back and forth, the fade tail of every release), the commands landing on exact frames
+ *    (OfflineAudioContext.suspend), the same three ways and the same gates.
+ */
+registerSmokeCheck(
+  'deck-source',
+  async () => {
+    const targetBpm = 126
+    const made = await smokeRecords()
+    const records = made.map((m) => m.record)
+    const byId = new Map(made.map((m) => [m.record.id, m]))
+    const plan = smokePlan(made, targetBpm)
+    const renderAs = (deckSource: 'stretched' | 'float32' | 'int16'): Promise<[Float32Array, Float32Array]> =>
+      renderMixOffline({
+        plays: plan.plays,
+        transitions: plan.transitions,
+        records,
+        analyses: (recordId) => byId.get(recordId)?.analysis,
+        targetBpm,
+        fromMasterBeat: plan.from,
+        toMasterBeat: plan.to,
+        deckSource,
+        loadAudio: async (record) => {
+          const track = (byId.get(record.id) as DemoRecord).track
+          return { channels: track.channels, sampleRate: track.sampleRate }
+        },
+      }).then((mix) => mix.master)
+    const mixStretched = await renderAs('stretched')
+    const mixFloat = await renderAs('float32')
+    const mixInt16 = await renderAs('int16')
+    const mixGates = gatesOf('the offline mix', mixStretched, mixFloat, mixInt16, 48000)
+
+    // One deck, every slip effect.
+    const track = made[0].track
+    const rate = 48000
+    const ratio = track.grid.bpm / targetBpm
+    const beatFrames = (60 / targetBpm) * track.sampleRate
+    const dsp = getDspClient()
+    const copy = (): Float32Array[] => track.channels.map((channel) => channel.slice())
+    const sources: Record<'stretched' | 'float32' | 'int16', DeckSource> = {
+      stretched: stretchedDeckSource(await dsp.stretch({ channels: copy(), sampleRate: track.sampleRate, ratio })),
+      float32: await dsp.deckSource({ channels: copy(), sampleRate: track.sampleRate, ratio, format: 'float32' }),
+      int16: await dsp.deckSource({ channels: copy(), sampleRate: track.sampleRate, ratio, format: 'int16' }),
+    }
+    const perform = (source: DeckSource): Promise<[Float32Array, Float32Array]> => performDeck(source, track.sampleRate, beatFrames, rate)
+    const fxStretched = await perform(sources.stretched)
+    const fxFloat = await perform(sources.float32)
+    const fxInt16 = await perform(sources.int16)
+    const fxGates = gatesOf('the deck through every effect', fxStretched, fxFloat, fxInt16, rate)
+    note('deck-source', { mix: mixGates, effects: fxGates })
+  },
+  120000,
+)
+
+/** Asserts the gates of 'deck-source' on one render three ways, and returns the figures. */
+function gatesOf(label: string, stretched: Float32Array[], float: Float32Array[], int16: Float32Array[], sampleRate: number): Record<string, number | string> {
+  let energy = 0
+  for (const v of float[0]) energy += v * v
+  smokeAssert(energy / float[0].length > 1e-4, `${label}: the render is silent, so the gates would prove nothing`)
+  const mismatches = countMismatches(stretched, float)
+  smokeAssert(mismatches === 0, `${label}: the Float32 source + plan differs from the whole stretched buffer in ${mismatches} samples (must be 0)`)
+  const snr = compareSnr(float, int16, sampleRate)
+  smokeAssert(snr.overall >= 88, `${label}: the Int16 source is ${snr.overall.toFixed(1)} dB from the Float32 one (gate 88 dB)`)
+  const lag = bestLag(float[0], int16[0], 48, Math.round(0.5 * sampleRate), float[0].length - Math.round(0.5 * sampleRate))
+  smokeAssert(lag === 0, `${label}: the Int16 render lines up ${lag} samples off the Float32 one`)
+  const jumps = countDiscontinuities(float, int16)
+  smokeAssert(jumps.count === 0, `${label}: ${jumps.count} discontinuities the Float32 render does not have (first at frame ${jumps.first})`)
+  return {
+    mismatches,
+    snrDb: Math.round(snr.overall * 10) / 10,
+    worstSecondDb: Math.round(snr.worstSecond * 10) / 10,
+    worstSecondAt: `${snr.worstSecondAt.toFixed(0)} s`,
+    lag,
+    discontinuities: jumps.count,
+  }
+}
+
+/**
+ * Plays `source` on one deck worklet in an OfflineAudioContext with the slip effects engaged and released on exact
+ * frames: rendering is suspended at each and resumed once the worklet has the commands (`sync`).
+ */
+async function performDeck(source: DeckSource, bufferRate: number, beatFrames: number, rate: number): Promise<[Float32Array, Float32Array]> {
+  const seconds = 7
+  const context = new OfflineAudioContext(2, seconds * rate, rate)
+  await loadDeckWorklet(context)
+  const node = new AudioWorkletNode(context, DECK_PROCESSOR_NAME, { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] })
+  node.connect(context.destination)
+  let syncId = 0
+  const waiters = new Map<number, () => void>()
+  node.port.onmessage = (event: MessageEvent<DeckReport>) => {
+    if (event.data.type === 'synced') waiters.get(event.data.id)?.()
+  }
+  const send = async (commands: DeckCommand[], transfer: Transferable[] = []): Promise<void> => {
+    commands.forEach((command, i) => node.port.postMessage(command, i === 0 ? transfer : []))
+    const id = ++syncId
+    await new Promise<void>((resolve) => {
+      waiters.set(id, resolve)
+      node.port.postMessage({ type: 'sync', id } satisfies DeckCommand)
+    })
+  }
+  // A copy: the source is used for three renders.
+  const own = cloneDeckSource(source)
+  await send([{ type: 'load', source: own, sampleRate: bufferRate, beatFrames }, { type: 'start', contextFrame: 1003, bufferFrame: 4 * beatFrames + 0.375 }], deckSourceBuffers(own))
+  const script: [number, DeckCommand[]][] = [
+    [0.6, [{ type: 'pitch', rate: 2 }]],
+    [1.1, [{ type: 'pitch', rate: null }]],
+    [1.4, [{ type: 'pitch', rate: 0.5 }]],
+    [1.7, [{ type: 'pitch', rate: null }]],
+    [2.0, [{ type: 'loop', beats: 0.25 }]],
+    [2.5, [{ type: 'loop', beats: 1 }]],
+    [3.1, [{ type: 'loop', beats: 0.125 }]],
+    [3.4, [{ type: 'loop', beats: null }]],
+    [3.7, [{ type: 'brake', on: true, seconds: 0.4 }]],
+    [4.3, [{ type: 'brake', on: false }]],
+    [4.6, [{ type: 'scratchStart' }, { type: 'scratchMove', frames: -6000 }]],
+    [4.8, [{ type: 'scratchMove', frames: 9000 }]],
+    [5.0, [{ type: 'scratchMove', frames: -4000 }]],
+    [5.2, [{ type: 'scratchEnd' }]],
+    [5.5, [{ type: 'pitch', rate: 2 }, { type: 'loop', beats: 4 }]],
+    [6.2, [{ type: 'loop', beats: null }, { type: 'pitch', rate: null }]],
+    [6.5, [{ type: 'stop', contextFrame: Math.round(6.8 * rate) + 37 }]],
+  ]
+  for (const [sec, commands] of script) {
+    const at = (Math.round((sec * rate) / 128) * 128) / rate
+    void context.suspend(at).then(async () => {
+      await send(commands)
+      await context.resume()
+    })
+  }
+  const rendered = await context.startRendering()
+  node.port.postMessage({ type: 'dispose' } satisfies DeckCommand)
+  return [rendered.getChannelData(0), rendered.getChannelData(1)]
 }
 
 /**
