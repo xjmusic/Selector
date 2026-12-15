@@ -18,6 +18,7 @@ import { decodePcmWindow } from '@dsp/pcmWindow'
 import { frameSpan } from '@dsp/span'
 import type { DecoderJobFacts, DecoderPriority } from '@shared/decoder'
 import { audioUrl } from '@shared/ipc'
+import { sharedAudioMemory } from '../engine/audioMemory'
 import { getDecoderClient, isDecoderUnavailable } from './decoderClient'
 import { discardBuffers } from './discard'
 import { getDeckDspClient, isDspCancelled } from './dspClient'
@@ -254,6 +255,15 @@ export function nameForMessage(recordId: RecordId, title?: string): string {
   return trimmed ? `"${trimmed}"` : `record ${recordId}`
 }
 
+/**
+ * A decode that falls back to the app window (no helper could start): in the console and in the audio-memory log,
+ * which reaches the session log, because it is what puts a decode's whole spike into the renderer (#16 step 9).
+ */
+function inWindow(message: string): void {
+  console.warn(`[decode] ${message}`)
+  sharedAudioMemory().log(message)
+}
+
 /** Who is asking for a whole record, for the decode helper's queue and its free-memory gate. */
 export interface LoadRecordOptions {
   priority?: DecoderPriority
@@ -304,7 +314,7 @@ export async function loadRecordAudio(recordId: RecordId, cacheBust?: string, ti
       }
     } catch (error) {
       if (!isDecoderUnavailable(error)) throw error
-      console.warn(`[decode] no decode helper (${error.message}); decoding ${nameForMessage(recordId, title)} in the app window`)
+      inWindow(`no decode helper (${error.message}); decoding ${nameForMessage(recordId, title)} in the app window`)
     }
   }
   return loadRecordAudioHere(recordId, cacheBust, title, decodePcmOffThread, options.window ? { window: options.window } : {})
@@ -349,7 +359,7 @@ export async function loadRecordAudioInt16(recordId: RecordId, cacheBust?: strin
       return { pcm: result.audio.pcm, scales: result.audio.scales, sampleRate: result.sampleRate, durationSec: result.durationSec, peak: result.peak }
     } catch (error) {
       if (!isDecoderUnavailable(error)) throw error
-      console.warn(`[decode] no decode helper (${error.message}); decoding ${nameForMessage(recordId, title)} in the app window`)
+      inWindow(`no decode helper (${error.message}); decoding ${nameForMessage(recordId, title)} in the app window`)
     }
   }
   const audio = await loadRecordAudioHere(recordId, cacheBust, title)

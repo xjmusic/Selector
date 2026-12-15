@@ -349,8 +349,9 @@ export class MixEngine {
     this.memory.onLog((message) => this.emit({ type: 'notice', message }))
     const assertBudget = options.assertBudget
     if (assertBudget) {
-      this.memory.onOverBudget((snapshot) => {
-        if (!assertBudget() || this.violation !== null) return
+      this.memory.onOverBudget((snapshot, cause) => {
+        // Allowed over by policy (an analysis with no set playing; memoryBudget.ts OverBudgetCause): not a violation.
+        if (cause.allowed || !assertBudget() || this.violation !== null) return
         const held = snapshot.entries.map((entry) => `${entry.kind} ${entry.title ? `"${entry.title}" ` : ''}${megabytesText(entry.bytes)}`).join(', ')
         this.violation = `the audio-memory ledger went over its limit: ${megabytesText(snapshot.usedBytes)} of ${megabytesText(snapshot.limitBytes)} (${snapshot.tier} tier), holding ${held}`
         console.error(`[engine] BUDGET ASSERTION: ${this.violation}`)

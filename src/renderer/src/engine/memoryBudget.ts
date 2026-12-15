@@ -176,20 +176,31 @@ export const REFERENCE_PREPARATION_BYTES = estimatePreparationBytes(REFERENCE_PR
  */
 export const REFERENCE_AUDITION_BYTES = 600 * 48000 * 3 * I16
 
+/** Bytes Prepare's audition keeps for a record of `frames` frames: the stereo Int16, its mono copy and their scales. */
+export function auditionBytesFor(frames: number, channels: number): number {
+  return frames * (channels + 1) * I16 + Math.ceil(frames / SCALE_BLOCK) * F32 * 2
+}
+
 /**
  * The limit, from the issue's formula with measured sizes:
  *
- * - low tier: 2·D + P. The two decks of a set and one preparation; no spare, no audition during a set.
+ * - low tier: 2·D + A + P. The two decks of a set, Prepare's audition and one preparation; no spare kept for a
+ *   reroll back (MixEngine lets every spare go on this tier).
  * - standard tier: 2·D + max(D, A) + P. One more deck's worth for the next record's deck (or a spare kept for a
  *   reroll back), or for Prepare's audition opened during a set (step 1's worst case), whichever is larger.
  *
- * With step 6b's decks that is 233 MB and 405 MB (827 and 1,058 MB with step 1's Float32 decks and an in-renderer
- * preparation). The renderer's other memory (~150 MB measured) comes on top, so both stay under the 700 MB peak target.
+ * Why the low tier holds the audition (#16 step 6c): with step 6b's decks its old 2·D + P (233 MB) left no room for
+ * A, and Prepare's audition must not go over the budget while a set plays (`mayExceed`), so it never loaded during a
+ * set on an 8 GB machine: a regression from v0.1.1 for a DJ preparing the next records on a cue output. The renderer
+ * target (peak ≤ 700 MB) has the room: the renderer's other memory (~150 MB measured) on top of 405 MB is ~555 MB.
+ * With A > D the two tiers now have the same limit (405 MB); they differ in the spare, which the low tier never
+ * keeps, so a reroll back there prepares the record again instead of holding a third deck's worth for it.
+ * (827 and 1,058 MB with step 1's Float32 decks and an in-renderer preparation.)
  */
 export function limitFor(tier: MemoryTier): number {
   const deck = REFERENCE_DECK_BYTES
   const preparation = REFERENCE_PREPARATION_BYTES
-  return tier === 'low' ? 2 * deck + preparation : 2 * deck + Math.max(deck, REFERENCE_AUDITION_BYTES) + preparation
+  return tier === 'low' ? 2 * deck + REFERENCE_AUDITION_BYTES + preparation : 2 * deck + Math.max(deck, REFERENCE_AUDITION_BYTES) + preparation
 }
 
 export interface AudioMemoryBudget {
@@ -236,6 +247,15 @@ const PRIORITY_RANK: Record<AdmissionPriority, number> = { deck: 0, audition: 1,
 
 /** What a request was held back by. */
 export type WaitReason = 'slot' | 'blend' | 'memory'
+
+/**
+ * Why the ledger went over its limit. `allowed`: the load that took it over was let go over by its caller's
+ * `mayExceed` (an analysis of a record larger than the whole budget, with no set playing: on the low tier a ten-minute
+ * record is), which is the policy working. Otherwise something went over that should have waited or did not fit.
+ */
+export interface OverBudgetCause {
+  allowed: boolean
+}
 
 export interface AdmissionRequest {
   /** Reserved when admitted; the caller resizes and releases it afterwards. Bytes 0 reserves nothing. */
@@ -338,7 +358,9 @@ export class AudioMemoryLedger {
   private readonly roomMakers = new Set<RoomMaker>()
   private readonly blendSources = new Set<() => boolean>()
   private readonly logListeners = new Set<(line: string) => void>()
-  private readonly overListeners = new Set<(snapshot: AudioMemorySnapshot) => void>()
+  private readonly overListeners = new Set<(snapshot: AudioMemorySnapshot, cause: OverBudgetCause) => void>()
+  /** Set while a grant that `mayExceed` allowed over the limit is being added (see `OverBudgetCause`). */
+  private allowing = false
   private stopPoll: (() => void) | null = null
   private pumping = false
   private readonly now: () => number
@@ -346,6 +368,14 @@ export class AudioMemoryLedger {
   private readonly stats: AudioMemorySnapshot['stats'] = { admissions: 0, waits: 0, totalWaitMs: 0, longestWaitMs: 0, evictions: 0, overBudget: 0, platformDecodes: 0 }
   /** Above the limit right now; an excursion is counted once, when it starts. */
   private over = false
+  /**
+   * The excursion now under way was started by a load `mayExceed` allowed over (see `OverBudgetCause`), and nothing
+   * else has grown the ledger since. Anything that adds to it while it is still over is then told to the listeners as
+   * a new, not-allowed excursion: an allowed analysis must not hide a load that should have waited.
+   */
+  private overOnlyAllowed = false
+  /** What the ledger held at its last change while over the limit (what "grown since" is measured against). */
+  private overLevel = 0
 
   constructor(budget: AudioMemoryBudget = budgetFor(null), options: LedgerOptions = {}) {
     this.budgetValue = budget
@@ -460,8 +490,8 @@ export class AudioMemoryLedger {
     return () => this.logListeners.delete(listener)
   }
 
-  /** Told each time the ledger goes over its limit (once per excursion), with what it held at that moment. */
-  onOverBudget(listener: (snapshot: AudioMemorySnapshot) => void): () => void {
+  /** Told each time the ledger goes over its limit (once per excursion), with what it held at that moment and why. */
+  onOverBudget(listener: (snapshot: AudioMemorySnapshot, cause: OverBudgetCause) => void): () => void {
     this.overListeners.add(listener)
     return () => this.overListeners.delete(listener)
   }
@@ -545,6 +575,8 @@ export class AudioMemoryLedger {
   resetPeak(): void {
     this.peak = this.used
     this.over = this.used > this.budgetValue.limitBytes
+    this.overOnlyAllowed = false
+    this.overLevel = this.used
     for (const key of Object.keys(this.stats) as (keyof AudioMemorySnapshot['stats'])[]) this.stats[key] = 0
   }
 
@@ -553,15 +585,20 @@ export class AudioMemoryLedger {
   private noteLevel(): void {
     if (this.used > this.peak) this.peak = this.used
     const over = this.used > this.budgetValue.limitBytes
-    const started = over && !this.over
+    const grew = this.used > this.overLevel
+    const started = over && (!this.over || (this.overOnlyAllowed && !this.allowing && grew))
     this.over = over
+    if (!over) this.overOnlyAllowed = false
+    if (over) this.overLevel = this.used
     if (!started) return
+    this.overOnlyAllowed = this.allowing
     this.stats.overBudget += 1
     if (this.overListeners.size === 0) return
     const snapshot = this.snapshot()
+    const cause: OverBudgetCause = { allowed: this.allowing }
     for (const listener of [...this.overListeners]) {
       try {
-        listener(snapshot)
+        listener(snapshot, cause)
       } catch (error) {
         console.error('[memory] over-budget listener failed', error)
       }
@@ -626,7 +663,14 @@ export class AudioMemoryLedger {
     if (waiter.onAbort) request.signal?.removeEventListener('abort', waiter.onAbort)
     const token = {}
     this.slotHolder = { priority: request.priority, ...(request.entry.title ? { title: request.entry.title } : {}), token }
-    if (request.entry.bytes > 0) this.add(request.entry)
+    // A load its caller allowed over the limit (`mayExceed`: an analysis with no set playing) is policy, not a fault;
+    // a deck that goes over is still reported as one.
+    this.allowing = overBudget && request.priority !== 'deck'
+    try {
+      if (request.entry.bytes > 0) this.add(request.entry)
+    } finally {
+      this.allowing = false
+    }
     const waitedMs = waiter.reasons.length > 0 ? Math.max(0, this.now() - waiter.since) : 0
     this.stats.admissions += 1
     if (request.platformDecode) this.stats.platformDecodes += 1

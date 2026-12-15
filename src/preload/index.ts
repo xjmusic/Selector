@@ -27,6 +27,41 @@ const sendImportBuffer = (api.library as Record<string, (...args: unknown[]) => 
   }
 }
 
+// macOS: Electron's process metrics give only the working set, which there counts shared framework pages and is no
+// measure of what this window holds. This window can ask for its own private footprint (phys_footprint, what Activity
+// Monitor shows as Memory), so its entry gets it as its private bytes (issue #16 step 9: the memory gate compares
+// like with like). Other processes keep the working set only.
+//
+// The read is never waited for: it asks Chromium for a memory dump, which on the nightly macOS runner could take 15 s
+// (while a decode helper was going away), and a sampler waiting on it stood still that long. Each call starts a read if
+// none is running and answers with the latest figure the window has.
+if (process.platform === 'darwin') {
+  const diagnostics = api.diagnostics as Record<string, (...args: unknown[]) => Promise<unknown>>
+  const getMemory = diagnostics.getMemory
+  let footprintBytes: number | undefined
+  let reading = false
+  const readFootprint = (): void => {
+    if (reading) return
+    reading = true
+    process
+      .getProcessMemoryInfo()
+      .then((info) => {
+        if (Number.isFinite(info.private)) footprintBytes = info.private * 1024
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        reading = false
+      })
+  }
+  diagnostics.getMemory = async (): Promise<unknown> => {
+    readFootprint()
+    const samples = (await getMemory()) as Array<{ pid: number; privateBytes?: number }>
+    const own = samples.find((sample) => sample.pid === process.pid)
+    if (own && own.privateBytes === undefined && footprintBytes !== undefined) own.privateBytes = footprintBytes
+    return samples
+  }
+}
+
 api.onEvent = (listener: (event: AppEvent) => void): (() => void) => {
   const handler = (_e: IpcRendererEvent, event: AppEvent): void => listener(event)
   ipcRenderer.on(EVENT_CHANNEL, handler)

@@ -4,8 +4,20 @@ Reports written by `pnpm verify:memory` (`scripts/verify-memory.mjs`), one file 
 The raw samples (`--raw`) are megabytes of JSON and stay out of the repository; a report can be written again from
 them with `node scripts/verify-memory.mjs --rerender <file.jsonl>` after a change to `scripts/memory-report.mjs`.
 
-The targets and the plan are in issue #16. "MB" is 10^6 bytes. On Windows the renderer figure is private bytes; on
-macOS and Linux Electron reports only the working set.
+The targets and the plan are in issue #16. "MB" is 10^6 bytes. On Windows the renderer figure is private bytes. On
+Linux it is the resident memory the process alone owns (`RssAnon` from `/proc/<pid>/status`, read by the main process
+since step 9; earlier Linux reports show the working set, which also counts about 100 MB of shared library pages per
+process). On macOS Electron reports only the working set, so the same targets are stricter there.
+
+## Nightly (`.github/workflows/nightly-memory.yml`)
+
+Every night, and on demand (Actions → Nightly memory → Run workflow, with an optional session length), the same
+15-minute run on `windows-latest`, `macos-latest` and `ubuntu-latest`, with the crate generated in the job. It fails
+when the app renderer misses a target (`verify-memory.mjs --gate`), when the self-checks fail without an audio device
+(`SELECTOR_SMOKE_NO_AUDIO=1`: their memory tripwire, the decode helper's process isolation, the audio null and SNR
+gates), or when the deck worklet's p99 per render quantum is over 25% of the quantum (`bench-worklet.mjs`). The
+decode helper's and the whole app's figures are on the run's summary page next to the renderer's, reported, never
+gated. Each leg uploads its report as the artifact `memory-<os>`; those reports are not committed here.
 
 ## The v0.1.1 baseline (`2026-12-15-windows.md`)
 
@@ -132,6 +144,45 @@ How to read it:
   re-derived in this step: their P is the reference record's worst preparation, which is still a platform decode
   until step 5.
 
+## Step 6c: Prepare can audition during a set on the low tier (`2026-12-15-windows-step6c-*.md`)
+
+The low tier's limit was 2D + P = 233 MB, with no room for Prepare's audition (A = 173 MB), which may not go over the
+budget while a set plays: on an 8 GB machine it never loaded during a set (step 6b's `-low` run). It is now
+2D + A + P = 405 MB, the same as the standard tier's 2D + max(D, A) + P; the tiers differ in the spare for a reroll
+back, which the low tier never keeps. Same machine, crate and 15-minute session, both with `--tier low`, back to back:
+`-before-low` is main (fd21734) with only this step's `scripts/verify-memory.mjs` (it now says whether the audition
+loaded), `-low` this change.
+
+| app renderer, low tier | before (main) | **after** |
+|---|---|---|
+| median | 207 MB | **208 MB** |
+| 95th percentile | 287 MB | **289 MB** |
+| peak | 296 MB | **452 MB** (Prepare's audition with two decks) |
+| time above 500 MB | 0.0% | **0.0%** |
+| highest during a blend | 295 MB | 295 MB |
+| steady state (decks) | 207 MB (73 MB, 1) | 208 MB (72 MB, 1) |
+| whole app median / 95th / peak | 741 / 855 / 1,598 MB | 654 / 901 / 1,940 MB |
+| decode helper median / 95th / peak | 25 / 251 / 1,187 MB | 24 / 279 / 1,190 MB |
+| ledger limit / most held / waits | 233 / 218 MB / 0 | 405 / 313 MB / 1 |
+| Prepare's audition during the set | **did not load** in the 20 s Prepare was open | loaded 5.1 s after Prepare opened (173 MB) |
+| lock-ins with the deck ready | 2 of 3 | 3 of 3 |
+
+- **The renderer peak is the audition**, 452 MB: two decks (67 + 72 MB), the audition's 173 MB and the rest. That is
+  the standard tier's figure in step 6b (455–457 MB), under the 700 MB target with ~250 MB to spare.
+- **The audition waited 2.3 s** for its turn ("Prepare waited 2.3 s to load … while the set needed the memory"), then
+  loaded; it never went over the budget (0 times over the limit, ledger peak 385 MB of 405).
+- **The whole app's peak** moved from 1,598 to 1,940 MB because the M4A audition's decode now runs in the helper
+  during the set (1,190 MB helper peak); before, it never ran. Whole-app memory is the follow-up issue's subject.
+- **Lock-in 2 of 3 before** (8:02, still preparing) is main's run and the script's Reroll every 15 s landing just
+  before a lock-in, as in step 6b's eager run; no deck was late in either run.
+- Per-format preparation peaks (added, alone, median): before AIFF 73, FLAC 84, MP3 80, Ogg 80 MB (M4A had no
+  preparation alone); after AIFF 73, FLAC 81, M4A 80, WAV 74 MB, MP3 2 MB (its preparation replaced a deck released
+  just before it; largest 86 MB). Decode helper peaks unchanged (AIFF/WAV ~290, FLAC/MP3/Ogg ~570–620, M4A ~1,190 MB).
+- **Seeking the audition** (not a memory change, same PR): `DeckCore.seek` keeps the old place playing until one
+  fade before the new start, then cross-fades, instead of fading out at once and leaving ~20 ms of silence before
+  the audition's 30 ms start-ahead. Unit-tested on a steady 1 kHz tone (`deckCore.test.ts`): 0 ms below −60 dBFS
+  (1 ms RMS) at any phase or lead, against 19.3 ms before. Nobody has listened to it.
+
 ## Step 6b: decks hold an Int16 source and a stretch plan (`2026-12-15-windows-step6b-*.md`)
 
 A deck no longer holds the stretched Float32 record. The decode helper returns the played window of the record as
@@ -167,7 +218,8 @@ How to read it:
 - **A deck is 64–73 MB** (the largest measured: 72.8 MB, a 44.1 kHz MP3 decoded at 48 kHz), where it was 129–147 MB
   of Float32. Half for 16 bits, and the source is the unstretched window, so 1/ratio of the stretched length. That
   makes D = 80 MB (rounded up) and P = the reference deck source, 72.5 MB; the limits are 2D + P = 233 MB (low) and
-  2D + max(D, A) + P = 405 MB (standard), from 827 / 1,058 MB (`src/renderer/src/engine/memoryBudget.ts`).
+  2D + max(D, A) + P = 405 MB (standard), from 827 / 1,058 MB (`src/renderer/src/engine/memoryBudget.ts`). Step 6c
+  made the low tier 2D + A + P = 405 MB, so Prepare's audition loads there during a set (above).
 - **Added per preparation** is now the deck source for every format: median 71–81 MB alone in the renderer (eager
   run: AIFF 74, FLAC 81, M4A 78, MP3 80, Ogg 80 MB; WAV 71 MB in the run before it), against ~150 MB of stretched
   Float32 before. AIFF and WAV read "2–3 MB" before only because their preparation replaced a deck released just

@@ -141,13 +141,14 @@ describe('estimatePreparationBytes', () => {
 describe('budget tiers', () => {
   it('derives the limits from the measured deck and the reference preparation', () => {
     const preparation = REFERENCE_PREPARATION_BYTES
-    expect(limitFor('low')).toBe(2 * REFERENCE_DECK_BYTES + preparation)
+    expect(limitFor('low')).toBe(2 * REFERENCE_DECK_BYTES + REFERENCE_AUDITION_BYTES + preparation)
     expect(limitFor('standard')).toBe(2 * REFERENCE_DECK_BYTES + REFERENCE_AUDITION_BYTES + preparation)
     expect(limitFor('standard')).toBeGreaterThan(3 * REFERENCE_DECK_BYTES + preparation)
-    // Room for three of the largest decks at once on the low tier (outgoing, incoming and the next one), and for
-    // those plus Prepare's audition on the standard tier.
+    // #16 step 6c: on an 8 GB machine Prepare's audition loads while a set plays its two decks and prepares the next
+    // record (the old low tier, 2·D + P = 233 MB, could not hold it). The tiers differ in the spare, not the limit.
+    expect(limitFor('low') - 2 * REFERENCE_DECK_BYTES - preparation).toBeGreaterThanOrEqual(REFERENCE_AUDITION_BYTES)
     expect(limitFor('low')).toBeGreaterThanOrEqual(3 * 74 * MB)
-    expect(Math.round(limitFor('low') / MB)).toBe(233)
+    expect(Math.round(limitFor('low') / MB)).toBe(405)
     expect(Math.round(limitFor('standard') / MB)).toBe(405)
   })
 
@@ -357,6 +358,45 @@ describe('AudioMemoryLedger: admission', () => {
     expect(ledger.snapshot().stats.overBudget).toBe(1)
   })
 
+  it('tells its listeners whether going over was allowed by the caller (mayExceed) or not (a deck)', async () => {
+    const { ledger } = harness(500 * MB)
+    const causes: boolean[] = []
+    ledger.onOverBudget((_snapshot, cause) => causes.push(cause.allowed))
+    ledger.add({ id: 'held', kind: 'audition', bytes: 300 * MB })
+    const analysis = await ledger.admit({ entry: { id: 'analysis', kind: 'analysis', bytes: 430 * MB }, priority: 'analysis', platformDecode: false, canFreeBytes: () => false, mayExceed: () => true })
+    expect(analysis.overBudget).toBe(true)
+    analysis.done()
+    ledger.release('analysis')
+    const deck = await ledger.admit(request('next', 430 * MB, { canFreeBytes: () => false }))
+    expect(deck.overBudget).toBe(true)
+    deck.done()
+    ledger.release('next')
+    // Added outside an admission: never allowed.
+    ledger.add({ id: 'kept', kind: 'analysis', bytes: 400 * MB })
+    expect(causes).toEqual([true, false, false])
+  })
+
+  it('does not let an allowed excursion hide a load that grows the ledger while it is still over', async () => {
+    const { ledger } = harness(500 * MB)
+    const causes: boolean[] = []
+    ledger.onOverBudget((_snapshot, cause) => causes.push(cause.allowed))
+    const analysis = await ledger.admit({ entry: { id: 'analysis', kind: 'analysis', bytes: 600 * MB }, priority: 'analysis', platformDecode: false, canFreeBytes: () => false, mayExceed: () => true })
+    expect(causes).toEqual([true])
+    // Shrinking while over is no new excursion; growing past where it was, outside an allowed grant, is.
+    ledger.resize('analysis', 550 * MB)
+    expect(causes).toEqual([true])
+    ledger.add({ id: 'cache', kind: 'analysis', bytes: 100 * MB })
+    expect(causes).toEqual([true, false])
+    // Once reported, further growth in the same excursion is not reported again.
+    ledger.add({ id: 'more', kind: 'analysis', bytes: 10 * MB })
+    expect(causes).toEqual([true, false])
+    analysis.done()
+    ledger.release('analysis')
+    ledger.release('cache')
+    ledger.release('more')
+    expect(ledger.snapshot().usedBytes).toBe(0)
+  })
+
   it('goes over for a deck that is needed now, even when waiting could free the room', async () => {
     const { ledger } = harness(500 * MB)
     ledger.add({ id: 'outgoing', kind: 'deck', bytes: 300 * MB })
@@ -379,6 +419,32 @@ describe('AudioMemoryLedger: admission', () => {
     await flush()
     expect(admitted).toBe(true)
     expect(ledger.peakBytes).toBeLessThanOrEqual(500 * MB)
+  })
+
+  it("lets Prepare's audition load during a set on an 8 GB machine, and the next deck's preparation after it (#16 step 6c)", async () => {
+    const ledger = new AudioMemoryLedger(budgetFor(7.8 * GIB))
+    expect(ledger.snapshot().tier).toBe('low')
+    // A set in a blend: two decks of the reference size on the worklet. Prepare must not go over while it plays.
+    ledger.add({ id: 'outgoing', kind: 'deck', bytes: REFERENCE_DECK_BYTES })
+    ledger.add({ id: 'incoming', kind: 'deck', bytes: REFERENCE_DECK_BYTES })
+    const waits: (WaitReason | null)[] = []
+    const audition = await ledger.admit({
+      entry: { id: 'audition', kind: 'audition', bytes: REFERENCE_AUDITION_BYTES },
+      priority: 'audition',
+      platformDecode: false,
+      canFreeBytes: () => false,
+      mayExceed: () => false,
+      onWait: (reason) => waits.push(reason),
+    })
+    expect(waits).toEqual([])
+    expect(audition.reasons).toEqual([])
+    audition.done()
+    // The next record's preparation still fits next to it, without waiting and without going over.
+    const preparation = await ledger.admit(request('next', REFERENCE_PREPARATION_BYTES, { canFreeBytes: () => false }))
+    expect(preparation.reasons).toEqual([])
+    expect(preparation.overBudget).toBe(false)
+    preparation.done()
+    expect(ledger.peakBytes).toBeLessThanOrEqual(ledger.limitBytes)
   })
 
   it('lets Prepare go over the budget when no set is playing and waiting cannot help', async () => {

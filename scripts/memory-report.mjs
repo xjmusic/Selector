@@ -11,13 +11,31 @@ export const MB = 1_000_000
 export const TARGETS = { peakBytes: 700 * MB, medianBytes: 400 * MB, above500Share: 0.01 }
 
 /**
- * The figure the targets are about: the renderer's private bytes where the OS reports them (Windows), else its
- * working set (macOS, Linux). Undefined for a sample without the app window's renderer.
+ * The figure the targets are about: the renderer's private bytes where they are known (Windows; on Linux the main
+ * process reads RssAnon from /proc since #16 step 9; on macOS the app window reads its own private footprint), else
+ * its working set (reports from before step 9 off Windows). Undefined for a sample without the app window's renderer.
  */
 export function metricOf(sample) {
   const renderer = sample.renderer
   if (!renderer) return undefined
   return renderer.privateBytes ?? renderer.workingSetBytes
+}
+
+/**
+ * The samples with one figure for the renderer throughout. When the run has the renderer's private figure, a sample
+ * that lacks it (the macOS footprint read had not answered yet, or failed) is left without a renderer figure rather
+ * than counted by its working set: on macOS that is 1.1-1.7 GB, and it once passed for a renderer peak (#16 step 9).
+ * Returns the samples and how many were left out.
+ */
+export function consistentSamples(samples) {
+  if (!samples.some((sample) => sample.renderer?.privateBytes !== undefined)) return { samples, leftOut: 0 }
+  let leftOut = 0
+  const consistent = samples.map((sample) => {
+    if (!sample.renderer || sample.renderer.privateBytes !== undefined) return sample
+    leftOut++
+    return { ...sample, renderer: null }
+  })
+  return { samples: consistent, leftOut }
 }
 
 /**
@@ -76,7 +94,14 @@ export function helperIsolation(samples) {
   return { helperSamples, helperPids: [...helperPids], appPids: [...appPids], sharedSamples: shared, ok: helperSamples > 0 && shared === 0 }
 }
 
-export const metricName = (samples) => (samples.some((sample) => sample.renderer?.privateBytes !== undefined) ? 'private bytes' : 'working set')
+export const metricName = (samples, osName) =>
+  samples.some((sample) => sample.renderer?.privateBytes !== undefined)
+    ? osName === 'linux'
+      ? 'private memory (RssAnon)'
+      : osName === 'macos'
+        ? 'private footprint'
+        : 'private bytes'
+    : 'working set'
 
 /** The value below which `share` of the sorted values lie (nearest rank). */
 export function quantile(sorted, share) {
@@ -332,10 +357,11 @@ const verdict = (ok) => (ok ? 'met' : '**MISSED**')
 
 /** The Markdown report of one run. `run` carries what the driver knows: setup, timeline, events, samples. */
 export function renderReport(run) {
-  const { samples, sessionStartMs, sessionEndMs } = run
+  const { sessionStartMs, sessionEndMs } = run
+  const { samples, leftOut } = consistentSamples(run.samples)
   const inSession = samples.filter((sample) => sample.atMs >= sessionStartMs && sample.atMs <= sessionEndMs)
   const stats = summarize(inSession)
-  const name = metricName(samples)
+  const name = metricName(samples, run.osName)
   // Only the session's own: after Stop the Perform screen's pre-flight loads the next session's first two records.
   const preparations = preparationEvents(samples).filter((event) => event.startMs >= sessionStartMs - 1000 && event.startMs <= sessionEndMs)
   const lines = []
@@ -356,7 +382,11 @@ export function renderReport(run) {
     line('No samples of the app window were taken during the session.')
     return lines.join('\n') + '\n'
   }
-  line(`Renderer of the app window, ${name}, ${stats.count.toLocaleString('en-US')} samples over ${seconds(stats.durationMs)} of session (largest gap between samples: ${stats.maxGapMs} ms).`)
+  line(
+    `Renderer of the app window, ${name}, ${stats.count.toLocaleString('en-US')} samples over ${seconds(stats.durationMs)} of session (largest gap between samples: ${stats.maxGapMs} ms)${
+      leftOut > 0 ? `; ${leftOut.toLocaleString('en-US')} samples without the ${name} were left out` : ''
+    }.`,
+  )
   line()
   line('| | measured | target (#16) | |')
   line('|---|---|---|---|')
@@ -539,5 +569,63 @@ export function renderReport(run) {
     for (const note of run.notes) line(`- ${note}`)
     line()
   }
+  return lines.join('\n') + '\n'
+}
+
+/** The share of the session's samples the gate may leave out for want of the renderer's private figure. */
+export const MAX_LEFT_OUT_SHARE = 0.01
+
+/**
+ * The gate of the nightly benchmark (issue #16, step 9): the session's renderer figures against the #16 targets, with
+ * the decode helper's and the whole app's next to them (reported, never gated: the whole-app goal is a follow-up
+ * issue). `failures` is empty when every renderer target is met. A run without samples of the app window fails: a gate
+ * that measured nothing must not pass.
+ */
+export function gateOf(run) {
+  const { sessionStartMs, sessionEndMs } = run
+  const { samples } = consistentSamples(run.samples)
+  const inSession = samples.filter((sample) => sample.atMs >= sessionStartMs && sample.atMs <= sessionEndMs)
+  const stats = summarize(inSession)
+  const side = processesSideBySide(inSession)
+  const steady = steadyState(inSession)
+  const failures = []
+  // Samples left out for want of the private figure are not measured: a few (a read that had not answered yet) are
+  // harmless, but a gate over a run that lost many of them would pass on what it did not see.
+  const withRenderer = run.samples.filter((sample) => sample.renderer && sample.atMs >= sessionStartMs && sample.atMs <= sessionEndMs).length
+  const leftOut = withRenderer - (stats?.count ?? 0)
+  if (withRenderer > 0 && leftOut / withRenderer > MAX_LEFT_OUT_SHARE)
+    failures.push(`${percent(leftOut / withRenderer)} of the session's samples had no ${metricName(samples, run.osName)} for the renderer (at most ${percent(MAX_LEFT_OUT_SHARE)} may be left out)`)
+  if (!stats) failures.push('no sample of the app window was taken during the session')
+  else {
+    if (stats.median > TARGETS.medianBytes) failures.push(`renderer median ${mb(stats.median)} is over the target of ${mb(TARGETS.medianBytes)}`)
+    if (stats.peak > TARGETS.peakBytes) failures.push(`renderer peak ${mb(stats.peak)} is over the target of ${mb(TARGETS.peakBytes)}`)
+    if (stats.aboveShare > TARGETS.above500Share) failures.push(`the renderer spent ${percent(stats.aboveShare)} of the session above 500 MB; the target is at most ${percent(TARGETS.above500Share)}`)
+  }
+  const figures = (value) => (value ? { median: value.median, p95: value.p95, peak: value.peak } : null)
+  return {
+    metric: metricName(samples, run.osName),
+    renderer: stats ? { median: stats.median, p95: stats.p95, peak: stats.peak, aboveShare: stats.aboveShare, samples: stats.count, maxGapMs: stats.maxGapMs } : null,
+    steadyRenderer: steady?.renderer ?? null,
+    helper: figures(side.helper),
+    helperPresentShare: side.presentShare,
+    wholeApp: figures(side.wholeApp),
+    targets: TARGETS,
+    failures,
+  }
+}
+
+/** The gate as a short Markdown table, for a CI job's summary page. */
+export function renderGate(gate, title) {
+  const lines = [`### ${title}`, '']
+  lines.push(`${gate.failures.length === 0 ? '**Renderer targets met.**' : `**Renderer targets MISSED:** ${gate.failures.join('; ')}.`} Figures are ${gate.metric}; the helper and whole-app figures are reported, not gated.`)
+  lines.push('')
+  lines.push('| | median | 95th percentile | peak | time above 500 MB |')
+  lines.push('|---|---|---|---|---|')
+  const row = (name, value, above) => lines.push(`| ${name} | ${mb(value?.median)} | ${mb(value?.p95)} | ${mb(value?.peak)} | ${above ?? ''} |`)
+  row(`app renderer (target: median ≤ ${mb(TARGETS.medianBytes)}, peak ≤ ${mb(TARGETS.peakBytes)}, ≤ ${percent(TARGETS.above500Share)} above 500 MB)`, gate.renderer, gate.renderer ? percent(gate.renderer.aboveShare) : '—')
+  row(`decode helper (while one existed: ${percent(gate.helperPresentShare)} of samples)`, gate.helper)
+  row('whole app', gate.wholeApp)
+  lines.push('')
+  if (gate.steadyRenderer !== null) lines.push(`Renderer in the steady state (nothing being decoded or prepared): ${mb(gate.steadyRenderer)} median.`, '')
   return lines.join('\n') + '\n'
 }

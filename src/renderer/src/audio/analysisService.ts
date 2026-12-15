@@ -20,7 +20,7 @@ import { TaggedLru, analysisAttemptKey, analysisNeedOf } from './analysisCache'
 import { decodesOnPlatform, getDecodeSampleRate, loadRecordAudio, recordDecodeKey, type LoadedAudio } from './decode'
 import { decoderFactsOf } from './decoderClient'
 import { sharedAudioMemory } from '../engine/audioMemory'
-import { estimatePreparationBytes } from '../engine/memoryBudget'
+import { estimatePreparationBytes, megabytesText } from '../engine/memoryBudget'
 import { getDspClient } from './dspClient'
 
 export type AnalysisPhase = 'queued' | 'decoding' | 'analysing' | 'saving' | 'done' | 'error'
@@ -284,13 +284,25 @@ async function decodedAudioOf(record: SelectorRecord): Promise<LoadedAudio> {
   const key = `${record.id}|${record.audio?.importedAt ?? ''}`
   if (decoded?.key !== key) {
     releaseDecodedAudio()
+    let audio: LoadedAudio
     decodesInFlight++
     try {
-      decoded = { key, audio: await decodeForAnalysis(record) }
+      audio = await decodeForAnalysis(record)
     } finally {
       decodesInFlight--
     }
-    sharedAudioMemory().add({ id: KEPT_ENTRY, kind: 'analysis', bytes: decodedAudioBytes(), recordId: record.id, title: record.title })
+    // The copy kept for nudges is a cache, so it is kept only where it fits the budget. On the low tier a whole
+    // ten-minute record (about 230 MB of Float32) is larger than the whole limit; keeping it anyway put the ledger
+    // over its limit (found by the nightly memory job on a 7 GB macOS runner, issue #16 step 9). Each nudge then
+    // decodes again, in the helper, which is slower but holds nothing.
+    const bytes = audio.channels.reduce((total, channel) => total + channel.byteLength, 0)
+    const ledger = sharedAudioMemory()
+    if (!ledger.fits(bytes)) {
+      ledger.log(`Not keeping "${record.title}" decoded for grid nudges: ${megabytesText(bytes)} does not fit the audio-memory budget.`)
+      return audio
+    }
+    decoded = { key, audio }
+    ledger.add({ id: KEPT_ENTRY, kind: 'analysis', bytes, recordId: record.id, title: record.title })
   }
   if (decodedTimer !== undefined) clearTimeout(decodedTimer)
   decodedTimer = setTimeout(() => {

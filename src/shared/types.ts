@@ -809,6 +809,11 @@ export interface ProcessMemorySample {
   /** True for a decode helper's renderer (issue #16, step 4b): the hidden window `decodeAudioData` runs in. */
   decoderHelper?: boolean
   workingSetBytes: number
-  /** Memory the process alone has committed. Windows only: what paging pressure is measured by there. */
+  /**
+   * Memory the process alone has. Windows: its private bytes (committed), what paging pressure is measured by there.
+   * Linux: its resident anonymous memory (`RssAnon` in /proc, since #16 step 9), the closest figure Linux keeps.
+   * macOS: only for the app window, its private footprint as the window itself reads it (the preload fills it in);
+   * absent for every other process, where only the working set is known.
+   */
   privateBytes?: number
 }
