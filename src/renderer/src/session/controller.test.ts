@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { gainsAt } from '@core/transition'
 import { sessionBarBeat } from '@core/session'
-import { audioEndMasterBeat, audioEndRecordBeat, masterBeatOf, primeDropMasterBeat, recordBeatOf } from '@core/timeline'
+import { LATE_RUNWAY_BEATS, audioEndMasterBeat, audioEndRecordBeat, masterBeatOf, playStartMasterBeat, mixOutEndMasterBeat, playableEndMasterBeat, playableEndRecordBeat, primeDropMasterBeat, recordBeatOf } from '@core/timeline'
 import { buildRecord, libraryOf, makePlaylist, randomLibrary, seededRng, standardSpec } from '@core/testing/fixtures'
 import type { TestLibrary } from '@core/testing/fixtures'
 import { BANDS, DEFAULT_SETTINGS } from '@shared/types'
@@ -76,6 +76,32 @@ async function run(r: Rig, toBeat: number, each?: () => void, step = 0.25): Prom
 /** Four records with the same generous structure: 32 beats in, 64 of Prime Drop, 128 out. */
 function standardLibrary(ids: string[] = ['a', 'b', 'c', 'd']): TestLibrary {
   return libraryOf(ids.map((id, index) => buildRecord(standardSpec(id, { tonic: (9 + index * 7) % 12, title: `Track ${id.toUpperCase()}` }))))
+}
+
+/**
+ * Four extended mixes whose decks are cut short (#16, step 3): a labelled Drop 32 beats after the Postprime Break,
+ * then 256 beats of outro, twice the late runway. Preprime Break at 96, Prime Drop at 160, Postprime Break at 224,
+ * the Drop at 256, the audio to 576; the deck holds up to 256 + LATE_RUNWAY_BEATS = 384.
+ */
+function windowedLibrary(ids: string[] = ['a', 'b', 'c', 'd']): TestLibrary {
+  return libraryOf(
+    ids.map((id, index) =>
+      buildRecord(
+        standardSpec(id, {
+          tonic: (9 + index * 7) % 12,
+          title: `Track ${id.toUpperCase()}`,
+          sections: [
+            { kind: 'drop', beats: 64 },
+            { kind: 'break', beats: 64 },
+            { kind: 'drop', beats: 64, prime: true },
+            { kind: 'break', beats: 32 },
+            { kind: 'drop', beats: 64 },
+            { kind: 'break', beats: 256 },
+          ],
+        }),
+      ),
+    ),
+  )
 }
 
 const count = <T,>(items: readonly T[], item: T): number => items.filter((other) => other === item).length
@@ -665,10 +691,13 @@ describe('a deck that started on time', () => {
   })
 })
 
-describe('a record that is not ready in time', () => {
+describe.each([
+  ['records prepared to the end of their audio', standardLibrary],
+  ['decks cut at the window end (#16)', windowedLibrary],
+])('a record that is not ready in time, %s', (_, library) => {
   /** A session whose upcoming record (rerolled right after the start) is still being prepared. */
   async function withPendingUpcoming(): Promise<{ r: Rig; first: Play; late: Play; planned: Transition }> {
-    const r = rig(standardLibrary())
+    const r = rig(library())
     await r.controller.start(r.lib.playlist.id)
     await settle()
     r.engine.autoPrepare = false
@@ -694,10 +723,10 @@ describe('a record that is not ready in time', () => {
     expect(view.alert).toMatchObject({ severity: 'warning', code: 'deck-late' })
     expect(view.currentPlayId).toBe(late.id)
     expect(view.session.log.some((entry) => entry.kind === 'warning' && entry.message.includes('not ready for its transition'))).toBe(true)
-    // The engine no longer fades the first record out, and plays it to the end of its audio.
+    // The engine no longer fades the first record out, and plays it to the end of what its deck holds.
     expect(r.engine.outgoing.has(first.id)).toBe(false)
-    expect(r.engine.decks.get(first.id)?.play.endRecordBeat).toBe(audioEndRecordBeat(first))
-    expect(r.play(first.id).endRecordBeat).toBe(audioEndRecordBeat(first))
+    expect(r.engine.decks.get(first.id)?.play.endRecordBeat).toBe(playableEndRecordBeat(first))
+    expect(r.play(first.id).endRecordBeat).toBe(playableEndRecordBeat(first))
     expect(r.engine.sounding()).toEqual([first.id])
     expect(r.controller.editMove(planned.id, 'high', { inEnd: start + 20 }).ok).toBe(false)
 
@@ -742,7 +771,7 @@ describe('a record that is not ready in time', () => {
     expect(view.session.log.filter((entry) => entry.kind === 'engine' && entry.message.includes('late, in phase'))).toHaveLength(1)
     // The re-timed transition is part of the plan: the planner's own state carries it, marked as delayed.
     // The blend may run on into the outgoing audio, but never past the late record's Prime Drop (README 9e).
-    expect(r.transitionInto(late.id).delayed).toMatchObject({ joinMasterBeat: joinBeat, blendUntilMasterBeat: Math.min(audioEndMasterBeat(first), primeDropMasterBeat(late)) })
+    expect(r.transitionInto(late.id).delayed).toMatchObject({ joinMasterBeat: joinBeat, blendUntilMasterBeat: Math.min(mixOutEndMasterBeat(first), primeDropMasterBeat(late)) })
     // While its transition was withheld the engine was told to bring the deck on silent, before the deck came on.
     expect(r.engine.calls.heldSilent).toEqual([late.id])
 
@@ -775,6 +804,52 @@ describe('a record that is not ready in time', () => {
     expect(r.engine.ended).toEqual([first.id])
     expect(count(r.engine.calls.prepare, late.id)).toBe(1)
     expect(count(r.engine.calls.schedule, late.id)).toBe(1)
+  })
+
+  it('brings a deck made 20 s late in, in phase, inside the runway, with no silence on the way', async () => {
+    const { r, first, late, planned } = await withPendingUpcoming()
+    const start = planned.startMasterBeat
+    // The test-only delay: the preparation is held back for 20 s of the session (42 beats at 126 BPM).
+    const delayBeats = Math.ceil((20 * r.view().targetBpm) / 60)
+    const joinAt = start + delayBeats
+    // The whole wait fits in what the first deck holds: the late runway past its mix-out (or its audio, if shorter).
+    expect(joinAt).toBeLessThan(playableEndMasterBeat(first) - 8)
+    expect(joinAt).toBeGreaterThan(mixOutEndMasterBeat(first))
+    const codes = new Set<string>()
+    const silentAt: number[] = []
+    const watch = (): void => {
+      if (r.engine.beat >= playStartMasterBeat(first) && r.engine.sounding().length === 0) silentAt.push(r.engine.beat)
+      const alert = r.view().alert
+      if (alert) codes.add(alert.code)
+    }
+    await run(r, joinAt, watch)
+    expect(r.engine.sounding()).toEqual([first.id])
+    expect(r.engine.decks.get(first.id)?.play.endRecordBeat).toBe(playableEndRecordBeat(first))
+
+    r.engine.finishPrepare(late.id)
+    await settle()
+    r.controller.tick()
+    await settle()
+    // In phase: the record comes on where the plan has its beats, not from its start.
+    expect(r.engine.scheduled.get(late.id)).toEqual({ late: true, atBeat: joinAt })
+    expect(r.engine.decks.get(late.id)?.play.anchorMasterBeat).toBe(late.anchorMasterBeat)
+    expect(r.engine.decks.get(late.id)?.play.startRecordBeat).toBe(late.startRecordBeat)
+    expect(r.view().decks[late.id]).toMatchObject({ status: 'scheduled', late: true, lateBeats: delayBeats })
+    const applied = r.engine.incoming.get(late.id) as Transition
+    expect(applied.id).toBe(planned.id)
+    expect(applied.delayed).toBeDefined()
+    // The first record ends inside what its deck holds, never on audio it does not have.
+    const firstEnd = r.engine.decks.get(first.id)?.play.endRecordBeat as number
+    expect(firstEnd).toBeLessThanOrEqual(playableEndRecordBeat(first))
+    expect(masterBeatOf(first, firstEnd)).toBeGreaterThanOrEqual(joinAt)
+
+    await run(r, Math.max(applied.endMasterBeat, masterBeatOf(first, firstEnd)) + 4, watch)
+    expect(r.engine.sounding()).toEqual([late.id])
+    expect(r.engine.ended).toContain(first.id)
+    // Something played on every tick from the start to here, and nothing worse than "late" was ever shown.
+    expect(silentAt).toEqual([])
+    expect([...codes]).toEqual(['deck-late'])
+    expect(r.view().alert).toBeNull()
   })
 
   it('does not call a deck late that comes on inside the margin, before the first beat of its transition', async () => {
@@ -825,9 +900,11 @@ describe('a record that is not ready in time', () => {
     }
   })
 
-  it('surfaces the end of the audio as an error, and recovers when a deck finally arrives', async () => {
+  it('surfaces the end of what the deck holds as an error, and recovers when a deck finally arrives', async () => {
     const { r, first, late, planned } = await withPendingUpcoming()
-    const audioEnd = audioEndMasterBeat(first)
+    // The deck runs out at its window end: the end of the audio, or the late runway past the mix-out if that is sooner.
+    const audioEnd = playableEndMasterBeat(first)
+    expect(audioEnd).toBe(Math.min(audioEndMasterBeat(first), mixOutEndMasterBeat(first) + LATE_RUNWAY_BEATS))
     const codes = new Set<string>()
     await run(r, audioEnd - 10, () => {
       const alert = r.view().alert
@@ -836,6 +913,7 @@ describe('a record that is not ready in time', () => {
     expect(r.view().alert).toMatchObject({ severity: 'error', code: 'running-out' })
     expect(r.view().alert?.message).toContain('runs out of audio in 10 beats')
     expect(r.engine.sounding()).toEqual([first.id])
+    expect(r.engine.decks.get(first.id)?.play.endRecordBeat).toBe(playableEndRecordBeat(first))
 
     // By now the late record's own mix-out has come and gone: it is skipped, and the mix waits for the record after it.
     const third = r.play(r.view().currentPlayId)
@@ -888,7 +966,7 @@ describe('a record that is not ready in time', () => {
     expect(r.engine.outgoing.get(first.id)?.toPlayId).toBe(third.id)
     expect(r.engine.incoming.get(third.id)?.id).toBe(next.id)
     expect(r.engine.sounding().sort()).toEqual([first.id, third.id].sort())
-    expect(r.engine.decks.get(first.id)?.play.endRecordBeat).toBe(Math.min(audioEndRecordBeat(first), recordBeatOf(first, next.endMasterBeat)))
+    expect(r.engine.decks.get(first.id)?.play.endRecordBeat).toBe(Math.min(playableEndRecordBeat(first), recordBeatOf(first, next.endMasterBeat)))
     expect(view.alert).toBeNull()
 
     await run(r, next.endMasterBeat + 1, finishOthers)

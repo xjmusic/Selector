@@ -5,6 +5,7 @@
  */
 import { analyzeRecord, refreshBeatFeatures, type AnalysisStage } from '@dsp/analyze'
 import { decodeAiff, decodeWav, encodeWav } from '@dsp/decode'
+import { takeSpan } from '@dsp/span'
 import { timeStretch } from '@dsp/stretch'
 import { synthesizeDemoTrack } from '@dsp/synth'
 import { detectGrid } from '@dsp/tempo'
@@ -59,9 +60,9 @@ scope.onmessage = (event) => {
         break
       }
       case 'stretch': {
-        // A view, not a copy: the whole decoded record was handed over so that the page never holds it twice.
-        const skip = job.skipFrames ?? 0
-        const input = skip > 0 ? job.channels.map((channel) => channel.subarray(skip)) : job.channels
+        // The whole decoded record was handed over so that the page never holds it twice. This worker owns it now, so
+        // the span is cut out and the rest is freed before the stretch allocates its working memory (#16).
+        const input = takeSpan(job.channels, job.skipFrames ?? 0, job.frames)
         const result = timeStretch(input, job.sampleRate, job.ratio, { onProgress: (fraction) => onProgress(fraction) })
         scope.postMessage({ id, type: 'result', result }, buffersOf(result))
         break

@@ -8,8 +8,11 @@ export type DspJob =
   /** The phase of a known tempo: where the beats fall when the BPM is what the human says. */
   | { op: 'phase'; channels: Float32Array[]; sampleRate: number; bpm: number }
   | { op: 'refresh'; analysis: RecordAnalysis; channels: Float32Array[]; sampleRate: number; grid: BeatGrid }
-  /** `skipFrames`: leading frames of `channels` that are not part of what is stretched (the record before the play starts). */
-  | { op: 'stretch'; channels: Float32Array[]; sampleRate: number; ratio: number; skipFrames?: number }
+  /**
+   * `skipFrames`: leading frames of `channels` that are not part of what is stretched (the record before the play
+   * starts); `frames`: how many frames from there on are (the rest, after the window end, is never heard).
+   */
+  | { op: 'stretch'; channels: Float32Array[]; sampleRate: number; ratio: number; skipFrames?: number; frames?: number }
   | { op: 'synth'; options: SynthOptions; wav: boolean }
   | { op: 'decode'; bytes: ArrayBuffer; format: 'wav' | 'aiff' }
 

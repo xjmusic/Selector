@@ -15,7 +15,7 @@ import {
   sessionBarBeat,
   moveEditMessage,
 } from './session'
-import { audioEndMasterBeat } from './timeline'
+import { LATE_RUNWAY_BEATS, audioEndMasterBeat, audioEndRecordBeat, mixOutEndRecordBeat, playableEndMasterBeat, playableEndRecordBeat } from './timeline'
 import { LATE_FADE_IN_BEATS, bandGainsAt, gainsAt, isValidMove } from './transition'
 import { buildRecord, libraryOf, makePlaylist, playOf, randomLibrary, seededRng, standardSpec } from './testing/fixtures'
 import type { TestLibrary } from './testing/fixtures'
@@ -38,6 +38,8 @@ function expectConsistent(state: SessionState, fromPlay = 0): void {
   expect(state.plays.length).toBeLessThanOrEqual(MAX_PLAYS)
   expect(state.log.length).toBeLessThanOrEqual(MAX_LOG_ENTRIES)
   state.plays.forEach((play, i) => {
+    // A play never runs past what its deck holds: the late runway after its mix-out, or the end of its audio (#16).
+    expect(playEndMasterBeat(play)).toBeLessThanOrEqual(playableEndMasterBeat(play))
     // Only the opening record of a session may start inside its Preprime Break (see OPENING_RUN_UP_BARS).
     if (play.id === 'play-1') {
       expect(play.startRecordBeat).toBe(openingStartBeat(play.prime, 4))
@@ -83,6 +85,44 @@ describe('timeline helpers', () => {
     expect(recordBeatOf(play, 1032)).toBe(play.prime.primeDropBeat)
     expect(recordBeatOf(play, masterBeatOf(play, 77))).toBe(77)
     expect(playEndMasterBeat(play)).toBe(1000 + 32 + 64 + 128)
+  })
+
+  it('end what a deck holds at the late runway past the mix-out, or at the end of the audio if that is sooner (#16)', () => {
+    // standardSpec: Postprime Break at 192, the next Drop at 224, the audio to 320. The runway reaches past the audio.
+    const short = playOf(buildRecord(standardSpec('a')), 0)
+    expect(mixOutEndRecordBeat(short)).toBe(224)
+    expect(playableEndRecordBeat(short)).toBe(audioEndRecordBeat(short))
+    // An extended mix: 512 beats of outro after that Drop. The deck holds 128 beats of it.
+    const sections = [...standardSpec('b').sections.slice(0, 5), { kind: 'break' as const, beats: 512 }]
+    const long = playOf(buildRecord(standardSpec('b', { sections })), 1000)
+    expect(audioEndRecordBeat(long)).toBe(288 + 512)
+    expect(playableEndRecordBeat(long)).toBe(224 + LATE_RUNWAY_BEATS)
+    expect(playableEndMasterBeat(long)).toBe(masterBeatOf(long, 224 + LATE_RUNWAY_BEATS))
+    // Without a Drop labelled after the Postprime Break nothing is cut, however long the record.
+    const unlabelled = playOf(buildRecord(standardSpec('c', { sections: [...standardSpec('c').sections.slice(0, 4), { kind: 'break', beats: 600 }] })), 0)
+    expect(unlabelled.prime.postprimeBreakBeats).toBeUndefined()
+    expect(playableEndRecordBeat(unlabelled)).toBe(audioEndRecordBeat(unlabelled))
+  })
+})
+
+describe('plays of extended mixes (#16, step 3)', () => {
+  it('end at the late runway until a transition takes them out, and a late join is never taken past it', () => {
+    const sections = [...standardSpec('x').sections.slice(0, 5), { kind: 'break' as const, beats: 512 }]
+    const lib = libraryOf(['a', 'b', 'c'].map((id, index) => buildRecord(standardSpec(id, { tonic: (9 + index * 7) % 12, sections }))))
+    const planner = plannerFor(lib)
+    expect(planner.start(lib.playlist.id)).toEqual({ ok: true })
+    const [first, next] = planner.getState().plays
+    expect(playableEndRecordBeat(first)).toBeLessThan(audioEndRecordBeat(first))
+    // The upcoming play has no transition out yet: it runs to the end of what its deck will hold, not of its file.
+    expect(next.endRecordBeat).toBe(playableEndRecordBeat(next))
+    expectConsistent(planner.getState())
+    // A join so late that the blend could run on past the runway: the outgoing play still stops inside it.
+    const transition = planner.getState().transitions[0]
+    const join = transition.startMasterBeat + 8
+    planner.advance(join)
+    expect(planner.delayTransition(transition.id, join, audioEndMasterBeat(first), join)).toEqual({ ok: true })
+    expect(playEndMasterBeat(planner.getState().plays[0])).toBeLessThanOrEqual(playableEndMasterBeat(first))
+    expectConsistent(planner.getState())
   })
 })
 

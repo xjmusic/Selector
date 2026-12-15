@@ -28,7 +28,7 @@ import type {
 import { formatBars } from './format'
 import { selectNext } from './selection'
 import { isUsableMeter, playabilityOf } from './structure'
-import { audioEndRecordBeat, nextAnchorMasterBeat, primeDropMasterBeat, recordBeatOf } from './timeline'
+import { nextAnchorMasterBeat, playableEndRecordBeat, primeDropMasterBeat, recordBeatOf } from './timeline'
 import { applyMoveEdit, delayTransition, planTransition } from './transition'
 
 export {
@@ -36,6 +36,8 @@ export {
   audioEndRecordBeat,
   masterBeatOf,
   nextAnchorMasterBeat,
+  playableEndMasterBeat,
+  playableEndRecordBeat,
   playEndMasterBeat,
   playStartMasterBeat,
   postprimeBreakMasterBeat,
@@ -374,7 +376,7 @@ export class SessionPlanner {
     // The limit is kept in `delayed.blendUntilMasterBeat`, so a later reset re-times against the same one.
     const delayed = delayTransition(transition, joinMasterBeat, Math.min(blendUntilMasterBeat, primeDropMasterBeat(incoming)))
     this.transitions = replaceAt(this.transitions, index, delayed)
-    this.plays = replaceAt(this.plays, index, { ...outgoing, endRecordBeat: Math.min(audioEndRecordBeat(outgoing), recordBeatOf(outgoing, delayed.endMasterBeat)) })
+    this.plays = replaceAt(this.plays, index, { ...outgoing, endRecordBeat: Math.min(playableEndRecordBeat(outgoing), recordBeatOf(outgoing, delayed.endMasterBeat)) })
     this.write(
       nowMasterBeat,
       'engine',
@@ -700,8 +702,8 @@ export class SessionPlanner {
     const current = this.plays[this.currentIndex]
     const incoming = this.buildPlay(decision, library, nextAnchorMasterBeat(current))
     if (!incoming) return false
-    // A replaced plan may have trimmed the outgoing audio; start again from everything the file has.
-    const outgoingFull: Play = { ...current, endRecordBeat: audioEndRecordBeat(current) }
+    // A replaced plan may have trimmed the outgoing audio; start again from everything its deck holds.
+    const outgoingFull: Play = { ...current, endRecordBeat: playableEndRecordBeat(current) }
     const transition = this.planTransitionFor(`tr-${++this.sequence}`, outgoingFull, incoming, library)
     const outgoing: Play = { ...outgoingFull, endRecordBeat: recordBeatOf(outgoingFull, transition.endMasterBeat) }
 
@@ -745,7 +747,8 @@ export class SessionPlanner {
       anchorMasterBeat: anchorMasterBeat - (startRecordBeat - prime.preprimeBreakBeat),
       prime,
       startRecordBeat,
-      endRecordBeat: prime.postprimeBreakBeat + prime.mixOutBeats,
+      // Until a transition takes it out, the play runs to the end of what its deck holds (the late runway, #16).
+      endRecordBeat: playableEndRecordBeat({ prime }),
       selection: decision,
     }
   }

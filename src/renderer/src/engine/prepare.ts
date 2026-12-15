@@ -4,10 +4,32 @@
  * one record beat is exactly one master beat and a deck only has to be started
  * on the right sample.
  */
+import { LATE_RUNWAY_BEATS, audioEndRecordBeat, playableEndRecordBeat } from '@core/timeline'
 import type { BeatGrid, Play, RecordId, SelectorRecord } from '@shared/types'
+
+export { LATE_RUNWAY_BEATS }
 
 /** Audio kept ahead of the first heard beat: room for the deck's fade-in and the stretcher's transient guard. */
 export const LEAD_IN_BEATS = 0.25
+/**
+ * Audio kept after the last beat a play can be heard on (its window end): room for the deck's stop fade
+ * (DECK_FADE_SEC), the 4-point read either side of the last frame, and the stretcher's frames at the very end of its
+ * input, so that what is heard up to the window end is exactly what the whole record would have given.
+ */
+export const LEAD_OUT_BEATS = 1
+
+/** What of a play decides which part of the record is prepared: where it starts, and its prime structure (where it can end). */
+export type PlaySpan = Pick<Play, 'startRecordBeat' | 'prime'>
+
+/**
+ * Record beat the prepared audio of a play ends on, or undefined when it runs to the end of the audio. Only a
+ * record with a labelled Drop after its Postprime Break and more than the late runway of audio after that Drop is
+ * cut short; everything else is prepared to the end exactly as before (#16, step 3).
+ */
+export function windowEndRecordBeat(play: Pick<Play, 'prime'>): number | undefined {
+  const end = playableEndRecordBeat(play)
+  return end < audioEndRecordBeat(play) ? end : undefined
+}
 
 export interface PreparedDeck {
   /** Cache identity: record, analysis, tempo and span. */
@@ -27,6 +49,8 @@ export interface PreparedDeck {
 export interface StretchSpan {
   /** First source frame of the span. */
   startFrame: number
+  /** Source frame the span ends before (exclusive), clamped to the audio: nothing after it can be heard. */
+  endFrame: number
   /** Output duration / input duration. */
   ratio: number
   beatFrames: number
@@ -35,15 +59,30 @@ export interface StretchSpan {
 
 /**
  * Where to cut the source and how the stretched result maps to beats. The span
- * starts a little before `startRecordBeat` and runs to the end of the audio.
+ * starts a little before `startRecordBeat` and ends a little after
+ * `endRecordBeat` (the last beat that can be heard, see `windowEndRecordBeat`),
+ * or at the end of the audio (`frames`) when there is no such beat or it lies
+ * beyond. The end never moves the start or the beat mapping, so a deck cut
+ * short plays every beat it holds exactly where the whole record would.
  */
-export function stretchSpan(grid: BeatGrid, startRecordBeat: number, targetBpm: number, sampleRate: number): StretchSpan {
+export function stretchSpan(
+  grid: BeatGrid,
+  startRecordBeat: number,
+  targetBpm: number,
+  sampleRate: number,
+  endRecordBeat?: number,
+  frames = Number.POSITIVE_INFINITY,
+): StretchSpan {
   if (!(grid.bpm > 0) || !(targetBpm > 0)) throw new Error(`Cannot stretch from ${grid.bpm} BPM to ${targetBpm} BPM.`)
   const ratio = grid.bpm / targetBpm
   const leadSec = grid.firstBeatSec + ((startRecordBeat - LEAD_IN_BEATS) * 60) / grid.bpm
   const startFrame = Math.max(0, Math.floor(leadSec * sampleRate))
+  const tailSec = endRecordBeat === undefined ? Number.POSITIVE_INFINITY : grid.firstBeatSec + ((endRecordBeat + LEAD_OUT_BEATS) * 60) / grid.bpm
+  // Never before the start: an end at or before it leaves an empty span, which the caller refuses.
+  const endFrame = Math.max(startFrame, Math.min(frames, Math.ceil(tailSec * sampleRate)))
   return {
     startFrame,
+    endFrame,
     ratio,
     beatFrames: (60 / targetBpm) * sampleRate,
     // The stretcher maps source frame i of the span to i * ratio.
@@ -56,14 +95,20 @@ export function bufferFrameOfBeat(prepared: Pick<PreparedDeck, 'beatZeroFrame' |
   return prepared.beatZeroFrame + recordBeat * prepared.beatFrames
 }
 
-export function prepareKey(record: Pick<SelectorRecord, 'id' | 'analysisKey' | 'audio'>, startRecordBeat: number, targetBpm: number): string {
+/**
+ * Cache identity of a prepared deck: record, analysis, audio file, tempo and span (start and window end). The window
+ * end comes from the play's prime structure only, never from where the plan currently ends the play, so the key
+ * stays the same when a transition is re-timed or edited (`setPlayEnd`) and a deck is never prepared twice for it.
+ */
+export function prepareKey(record: Pick<SelectorRecord, 'id' | 'analysisKey' | 'audio'>, play: PlaySpan, targetBpm: number): string {
+  const end = windowEndRecordBeat(play)
   // importedAt distinguishes a replaced audio file even before it has been analysed again.
-  return [record.id, record.analysisKey ?? '', record.audio?.importedAt ?? '', targetBpm.toFixed(4), startRecordBeat].join('|')
+  return [record.id, record.analysisKey ?? '', record.audio?.importedAt ?? '', targetBpm.toFixed(4), play.startRecordBeat, end ?? 'end'].join('|')
 }
 
 export interface PrepareInput {
   record: SelectorRecord
-  play: Pick<Play, 'startRecordBeat'>
+  play: PlaySpan
   targetBpm: number
   audio: { channels: readonly Float32Array[]; sampleRate: number }
   /** The stretcher; it may take ownership of (detach) the arrays it is given. */
@@ -77,6 +122,8 @@ export interface CutForStretch {
   channels: Float32Array[]
   /** Leading frames of `channels` that are before the span and must be left out of the stretch. */
   skipFrames: number
+  /** Frames of `channels` from `skipFrames` on that make up the span; whatever follows them is never heard. */
+  frames: number
   sampleRate: number
 }
 
@@ -85,13 +132,15 @@ export interface CutForStretch {
  *
  * By default it is copied out, so the result does not refer to `audio` (which
  * may be shared, or a view the decoder owns). With `take` the decoded arrays
- * themselves are handed on, with the number of frames to skip: for audio that
- * was decoded for this deck alone, which saves holding a seven-minute record
- * twice (160 MB each) for the moment between the copy and the release.
+ * themselves are handed on, with the frames to skip and the frames to keep: for
+ * audio that was decoded for this deck alone, which saves holding a seven-minute
+ * record twice (160 MB each) for the moment between the copy and the release.
+ * The stretcher's worker then lets go of everything outside the span before it
+ * starts (see `takeSpan` in @dsp/span).
  */
 export function cutForStretch(
   record: SelectorRecord,
-  play: Pick<Play, 'startRecordBeat'>,
+  play: PlaySpan,
   targetBpm: number,
   audio: { channels: readonly Float32Array[]; sampleRate: number },
   options: { take?: boolean } = {},
@@ -99,24 +148,27 @@ export function cutForStretch(
   const grid = record.prep.grid
   if (!grid) throw new Error(`"${record.title}" has no beat grid, so it cannot be brought to the session tempo.`)
   if (audio.channels.length === 0 || audio.channels[0].length === 0) throw new Error(`"${record.title}" has no audio to play.`)
-  const span = stretchSpan(grid, play.startRecordBeat, targetBpm, audio.sampleRate)
-  if (span.startFrame >= audio.channels[0].length) {
+  const length = Math.min(...audio.channels.slice(0, 2).map((channel) => channel.length))
+  const span = stretchSpan(grid, play.startRecordBeat, targetBpm, audio.sampleRate, windowEndRecordBeat(play), length)
+  if (span.startFrame >= length || span.endFrame <= span.startFrame) {
     throw new Error(`"${record.title}" starts at beat ${play.startRecordBeat}, which is past the end of its audio.`)
   }
-  if (options.take) return { span, channels: audio.channels.slice(0, 2), skipFrames: span.startFrame, sampleRate: audio.sampleRate }
+  const frames = span.endFrame - span.startFrame
+  if (options.take) return { span, channels: audio.channels.slice(0, 2), skipFrames: span.startFrame, frames, sampleRate: audio.sampleRate }
   // Copies: the decoded audio may be shared (and may be a view the decoder owns), while the stretcher takes what it is given.
-  return { span, channels: audio.channels.slice(0, 2).map((channel) => channel.slice(span.startFrame)), skipFrames: 0, sampleRate: audio.sampleRate }
+  const channels = audio.channels.slice(0, 2).map((channel) => channel.slice(span.startFrame, span.endFrame))
+  return { span, channels, skipFrames: 0, frames, sampleRate: audio.sampleRate }
 }
 
 export function finishPreparedDeck(
   record: SelectorRecord,
-  play: Pick<Play, 'startRecordBeat'>,
+  play: PlaySpan,
   targetBpm: number,
   cut: Pick<CutForStretch, 'span' | 'sampleRate'>,
   channels: Float32Array[],
 ): PreparedDeck {
   return {
-    key: prepareKey(record, play.startRecordBeat, targetBpm),
+    key: prepareKey(record, play, targetBpm),
     recordId: record.id,
     channels,
     sampleRate: cut.sampleRate,

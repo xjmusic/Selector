@@ -105,10 +105,11 @@ export class DspClient {
    * Pitch-preserving time-stretch; output length is exactly round(length * ratio).
    * With `transfer` (default) the input arrays are handed to the worker and
    * become unusable here, so pass copies you own. `skipFrames` leading frames
-   * are left out of the stretch, which saves cutting them off (a copy) first.
+   * are left out of the stretch, and so is everything after `frames` more,
+   * which saves cutting them off (a copy) here; the worker frees them.
    */
   stretch(
-    input: { channels: Float32Array[]; sampleRate: number; ratio: number; skipFrames?: number },
+    input: { channels: Float32Array[]; sampleRate: number; ratio: number; skipFrames?: number; frames?: number },
     options: DspJobOptions & { transfer?: boolean } = {},
   ): Promise<Float32Array[]> {
     return this.enqueue({ op: 'stretch', ...input }, options.transfer === false ? [] : buffersOf(input.channels), options)
