@@ -40,4 +40,8 @@ describe('API_SHAPE', () => {
   it('has the onboarding namespace of the tutorial', () => {
     expect(API_SHAPE.onboarding).toEqual(['get', 'update'])
   })
+
+  it('has the read-only diagnostics namespace the memory measurements sample through', () => {
+    expect(API_SHAPE.diagnostics).toEqual(['getMemory'])
+  })
 })

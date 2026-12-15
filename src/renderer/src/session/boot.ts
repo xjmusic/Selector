@@ -15,6 +15,10 @@ void useLibrary
   .init()
   .then(() => {
     getSessionController()
+    // Only for the memory measurements (scripts/verify-memory.mjs); a chunk of its own, never loaded otherwise.
+    if (useLibrary.getState().appInfo?.memoryProbe) {
+      void import('../diagnostics/memoryProbe').then((probe) => probe.installMemoryProbe()).catch((error: unknown) => console.error('[memory-probe] not installed', error))
+    }
     // Follows Settings → Audio and the hardware from here on. Only lists devices; opens none.
     startOutputDevices((listener) => {
       listener(useLibrary.getState().settings)

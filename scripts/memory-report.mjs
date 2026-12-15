@@ -1,0 +1,360 @@
+// The arithmetic of scripts/verify-memory.mjs, apart from the driving so it can be tested
+// (scripts/memory-report.test.mjs): statistics over the probe's samples, the events in them, the breakdown at the
+// peak, and the Markdown report.
+//
+// A sample is what renderer/src/diagnostics/memoryProbe.ts takes (`ProbeSample`). "MB" is 10^6 bytes throughout,
+// as in issue #16; Electron's kilobytes have already been turned into bytes in the main process.
+
+export const MB = 1_000_000
+
+/** The targets of issue #16 (Q6: adopted now, frozen after this baseline). */
+export const TARGETS = { peakBytes: 700 * MB, medianBytes: 400 * MB, above500Share: 0.01 }
+
+/**
+ * The figure the targets are about: the renderer's private bytes where the OS reports them (Windows), else its
+ * working set (macOS, Linux). Undefined for a sample without the app window's renderer.
+ */
+export function metricOf(sample) {
+  const renderer = sample.renderer
+  if (!renderer) return undefined
+  return renderer.privateBytes ?? renderer.workingSetBytes
+}
+
+export const metricName = (samples) => (samples.some((sample) => sample.renderer?.privateBytes !== undefined) ? 'private bytes' : 'working set')
+
+/** The value below which `share` of the sorted values lie (nearest rank). */
+export function quantile(sorted, share) {
+  if (sorted.length === 0) return undefined
+  const rank = Math.min(sorted.length - 1, Math.max(0, Math.ceil(share * sorted.length) - 1))
+  return sorted[rank]
+}
+
+/**
+ * Median, 95th percentile, peak (and when), the share of time above `threshold`, and the largest gap between two
+ * samples. Time above is weighted by how long each sample stood until the next one (capped at `maxHoldMs`, so a
+ * stall in sampling is not read as time spent at the stalled value).
+ */
+export function summarize(samples, { threshold = 500 * MB, maxHoldMs = 1000 } = {}) {
+  const points = samples.map((sample) => ({ atMs: sample.atMs, value: metricOf(sample), sample })).filter((point) => point.value !== undefined)
+  if (points.length === 0) return null
+  const sorted = points.map((point) => point.value).sort((a, b) => a - b)
+  let peak = points[0]
+  let aboveMs = 0
+  let totalMs = 0
+  let maxGapMs = 0
+  for (let i = 0; i < points.length; i++) {
+    if (points[i].value > peak.value) peak = points[i]
+    if (i + 1 < points.length) {
+      const gap = points[i + 1].atMs - points[i].atMs
+      maxGapMs = Math.max(maxGapMs, gap)
+      const held = Math.min(Math.max(0, gap), maxHoldMs)
+      totalMs += held
+      if (points[i].value > threshold) aboveMs += held
+    }
+  }
+  return {
+    count: points.length,
+    durationMs: points[points.length - 1].atMs - points[0].atMs,
+    median: quantile(sorted, 0.5),
+    p95: quantile(sorted, 0.95),
+    peak: peak.value,
+    peakAtMs: peak.atMs,
+    peakSample: peak.sample,
+    aboveShare: totalMs > 0 ? aboveMs / totalMs : 0,
+    aboveMs,
+    maxGapMs,
+  }
+}
+
+/**
+ * Every preparation seen in the samples: from the first sample that shows it in the engine's `preparing` list to
+ * the last, with the renderer's peak over that span (plus `tailMs`, in which its result is handed on and the
+ * worker that stretched it is replaced), the figure just before it began, the floor under its peak, and whether a
+ * blend was playing. The floor is the lowest figure from just before the preparation began to its peak: a reroll
+ * releases the upcoming deck (and making room drops any spare) first, so "peak minus before" would understate what
+ * the preparation itself added.
+ * Two preparations of one record are told apart by a gap between their appearances.
+ */
+export function preparationEvents(samples, { tailMs = 500 } = {}) {
+  const open = new Map()
+  const done = []
+  let previousMetric
+  for (const sample of samples) {
+    const seen = new Set()
+    for (const job of sample.engine?.preparing ?? []) {
+      seen.add(job.recordId)
+      let event = open.get(job.recordId)
+      if (!event) {
+        event = { recordId: job.recordId, title: job.title, format: job.format, startMs: sample.atMs, endMs: sample.atMs, before: undefined, decodedBytes: 0, decodeStartMs: undefined }
+        open.set(job.recordId, event)
+      }
+      event.endMs = sample.atMs
+      // "Before" is the figure just before its own work began, not before it waited for its turn behind another.
+      if (job.stage !== 'queued' && event.decodeStartMs === undefined) {
+        event.decodeStartMs = sample.atMs
+        event.before = previousMetric
+      }
+      event.decodedBytes = Math.max(event.decodedBytes, job.decodedBytes)
+    }
+    for (const [recordId, event] of open) {
+      if (!seen.has(recordId)) {
+        done.push(event)
+        open.delete(recordId)
+      }
+    }
+    const metric = metricOf(sample)
+    if (metric !== undefined) previousMetric = metric
+  }
+  done.push(...open.values())
+  return done
+    .map((event) => {
+      const from = event.decodeStartMs ?? event.startMs
+      const window = samples.filter((sample) => sample.atMs >= from && sample.atMs <= event.endMs + tailMs)
+      let peak
+      let peakSample
+      let blend = false
+      let otherDecode = false
+      for (const sample of window) {
+        const metric = metricOf(sample)
+        if (metric !== undefined && (peak === undefined || metric > peak)) {
+          peak = metric
+          peakSample = sample
+        }
+        if (sample.engine?.blend) blend = true
+        if (sample.decodingElsewhere?.audition || sample.decodingElsewhere?.analysis) otherDecode = true
+        if ((sample.engine?.preparing ?? []).some((job) => job.recordId !== event.recordId && job.stage !== 'queued')) otherDecode = true
+      }
+      let floor = event.before
+      for (const sample of window) {
+        if (peakSample && sample.atMs > peakSample.atMs) break
+        const metric = metricOf(sample)
+        if (metric !== undefined && (floor === undefined || metric < floor)) floor = metric
+      }
+      return {
+        recordId: event.recordId,
+        title: event.title,
+        format: event.format,
+        startMs: event.startMs,
+        decodeStartMs: event.decodeStartMs,
+        endMs: event.endMs,
+        decodedBytes: event.decodedBytes,
+        // A preparation that only ever waited its turn (rerolled away before it began) held nothing of its own.
+        ran: event.decodeStartMs !== undefined,
+        blend,
+        /** Another decode (another preparation, the Prepare audition, an analysis) overlapped this one. */
+        otherDecode,
+        before: event.before,
+        floor,
+        peak,
+        peakSample,
+      }
+    })
+    .sort((a, b) => a.startMs - b.startMs)
+}
+
+/** The renderer's peak between two times (and the sample it was in). */
+export function peakBetween(samples, fromMs, toMs) {
+  let best
+  for (const sample of samples) {
+    if (sample.atMs < fromMs || sample.atMs > toMs) continue
+    const metric = metricOf(sample)
+    if (metric !== undefined && (!best || metric > best.value)) best = { value: metric, sample }
+  }
+  return best
+}
+
+/**
+ * What the renderer held at one sample, by owner: decks on the AudioWorklet, stretched records waiting or kept for a
+ * reroll back, preparations in flight (file bytes, then the decoded record), the analysis service's decoded record,
+ * the Prepare audition, and the rest, which is everything the probe cannot see: Chromium, V8 and the UI, and the
+ * transient working memory of the platform decoder and of the stretcher.
+ */
+export function breakdownOf(sample) {
+  const engine = sample.engine
+  const rows = []
+  for (const deck of engine?.decks ?? []) rows.push({ what: `Deck (${deck.state})`, recordId: deck.recordId, bytes: deck.bytes })
+  for (const entry of engine?.prepared ?? []) rows.push({ what: entry.waiting ? 'Prepared, waiting for its deck' : 'Spare kept for a reroll back', recordId: entry.recordId, bytes: entry.bytes })
+  for (const job of engine?.preparing ?? []) {
+    rows.push({ what: `Preparing (${job.stage}, ${job.format})`, recordId: job.recordId, bytes: job.fileBytes + job.decodedBytes })
+  }
+  if (sample.analysisDecodedBytes > 0) rows.push({ what: 'Analysis: decoded record kept for grid nudges', bytes: sample.analysisDecodedBytes })
+  if (sample.auditionBytes > 0) rows.push({ what: 'Prepare audition', bytes: sample.auditionBytes })
+  // In flight, and holding only Chromium's working memory so far: shown so the rest below can be read for what it is.
+  if (sample.decodingElsewhere?.audition) rows.push({ what: 'Prepare audition: decoding now (its memory is in the rest below)', bytes: 0 })
+  if (sample.decodingElsewhere?.analysis) rows.push({ what: 'Analysis: decoding now (its memory is in the rest below)', bytes: 0 })
+  const accounted = rows.reduce((total, row) => total + row.bytes, 0)
+  const total = metricOf(sample)
+  return { rows, accounted, total, rest: total !== undefined ? total - accounted : undefined }
+}
+
+/**
+ * The steady state: samples in which nothing is being decoded or prepared. Medians of the renderer, of the audio on
+ * decks, of stretched records waiting or kept as spares, and of the rest (the renderer minus all audio the app holds).
+ */
+export function steadyState(samples) {
+  const quiet = samples.filter((sample) => metricOf(sample) !== undefined && (sample.engine?.preparing ?? []).length === 0 && !sample.decodingElsewhere?.audition && !sample.decodingElsewhere?.analysis)
+  if (quiet.length === 0) return null
+  const median = (values) => quantile([...values].sort((a, b) => a - b), 0.5)
+  const parts = quiet.map((sample) => breakdownOf(sample))
+  const decks = quiet.map((sample) => (sample.engine?.decks ?? []).reduce((total, deck) => total + deck.bytes, 0))
+  return {
+    count: quiet.length,
+    renderer: median(quiet.map(metricOf)),
+    deckBytes: median(decks),
+    maxDeckBytes: Math.max(...decks),
+    deckCount: median(quiet.map((sample) => (sample.engine?.decks ?? []).length)),
+    preparedBytes: median(quiet.map((sample) => (sample.engine?.prepared ?? []).reduce((total, entry) => total + entry.bytes, 0))),
+    maxPreparedBytes: Math.max(...quiet.map((sample) => (sample.engine?.prepared ?? []).reduce((total, entry) => total + entry.bytes, 0))),
+    rest: median(parts.map((part) => part.rest)),
+  }
+}
+
+const mb = (bytes) => (bytes === undefined || !Number.isFinite(bytes) ? '—' : `${Math.round(bytes / MB).toLocaleString('en-US')} MB`)
+const seconds = (ms) => (ms === undefined ? '—' : `${(ms / 1000).toFixed(1)} s`)
+const percent = (share) => `${(share * 100).toFixed(1)}%`
+const verdict = (ok) => (ok ? 'met' : '**MISSED**')
+
+/** The Markdown report of one run. `run` carries what the driver knows: setup, timeline, events, samples. */
+export function renderReport(run) {
+  const { samples, sessionStartMs, sessionEndMs } = run
+  const inSession = samples.filter((sample) => sample.atMs >= sessionStartMs && sample.atMs <= sessionEndMs)
+  const stats = summarize(inSession)
+  const name = metricName(samples)
+  // Only the session's own: after Stop the Perform screen's pre-flight loads the next session's first two records.
+  const preparations = preparationEvents(samples).filter((event) => event.startMs >= sessionStartMs - 1000 && event.startMs <= sessionEndMs)
+  const lines = []
+  const line = (text = '') => lines.push(text)
+  const relative = (ms) => (ms === undefined ? '—' : `${Math.floor((ms - sessionStartMs) / 60000)}:${String(Math.floor(((ms - sessionStartMs) % 60000) / 1000)).padStart(2, '0')}`)
+
+  line(`# Renderer memory, ${run.title}`)
+  line()
+  line(`Measured by \`pnpm verify:memory\` (scripts/verify-memory.mjs) on ${run.date}. Issue #16, step 1. "MB" is 10^6 bytes.`)
+  line()
+  line('## Setup')
+  line()
+  for (const [key, value] of run.setup) line(`- **${key}:** ${value}`)
+  line()
+  line('## Result')
+  line()
+  if (!stats) {
+    line('No samples of the app window were taken during the session.')
+    return lines.join('\n') + '\n'
+  }
+  line(`Renderer of the app window, ${name}, ${stats.count.toLocaleString('en-US')} samples over ${seconds(stats.durationMs)} of session (largest gap between samples: ${stats.maxGapMs} ms).`)
+  line()
+  line('| | measured | target (#16) | |')
+  line('|---|---|---|---|')
+  line(`| median | ${mb(stats.median)} | ≤ ${mb(TARGETS.medianBytes)} | ${verdict(stats.median <= TARGETS.medianBytes)} |`)
+  line(`| 95th percentile | ${mb(stats.p95)} | | |`)
+  line(`| peak | ${mb(stats.peak)} at ${relative(stats.peakAtMs)} | ≤ ${mb(TARGETS.peakBytes)} | ${verdict(stats.peak <= TARGETS.peakBytes)} |`)
+  line(`| time above 500 MB | ${percent(stats.aboveShare)} (${seconds(stats.aboveMs)}) | ≤ ${percent(TARGETS.above500Share)} | ${verdict(stats.aboveShare <= TARGETS.above500Share)} |`)
+  line()
+  if (run.idle) line(`Before the session (library imported, records confirmed, nothing loaded): ${mb(run.idle)} median.`)
+  const all = summarize(inSession.map((sample) => ({ ...sample, renderer: { workingSetBytes: sample.all.workingSetBytes, ...(sample.all.privateBytes !== undefined ? { privateBytes: sample.all.privateBytes } : {}) } })))
+  if (all) line(`Whole app (every Electron process), ${name}: median ${mb(all.median)}, peak ${mb(all.peak)}.`)
+  const others = new Map()
+  for (const sample of inSession) {
+    for (const [kind, value] of Object.entries(sample.others ?? {})) {
+      const bytes = value.privateBytes ?? value.workingSetBytes
+      const seen = others.get(kind) ?? []
+      seen.push(bytes)
+      others.set(kind, seen)
+    }
+  }
+  if (others.size > 0) {
+    line()
+    line('| other processes | median | peak |')
+    line('|---|---|---|')
+    for (const [kind, values] of [...others].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const sorted = [...values].sort((a, b) => a - b)
+      line(`| ${kind} | ${mb(quantile(sorted, 0.5))} | ${mb(sorted[sorted.length - 1])} |`)
+    }
+  }
+
+  line()
+  const steady = steadyState(inSession)
+  if (steady) {
+    line('## Steady state')
+    line()
+    line(`Over the ${steady.count.toLocaleString('en-US')} samples in which nothing was being decoded or prepared: renderer ${mb(steady.renderer)} (median), of which audio on the decks ${mb(steady.deckBytes)} (median ${steady.deckCount} decks; at most ${mb(steady.maxDeckBytes)}), stretched records waiting off the decks ${mb(steady.preparedBytes)} (at most ${mb(steady.maxPreparedBytes)}), and everything else ${mb(steady.rest)}.`)
+    line()
+  }
+
+  const breakdownTable = (heading, sample) => {
+    const parts = breakdownOf(sample)
+    line(heading)
+    line()
+    line('| held by | record | MB |')
+    line('|---|---|---|')
+    for (const row of parts.rows) line(`| ${row.what} | ${row.recordId ? (run.titles?.[row.recordId] ?? row.recordId) : ''} | ${mb(row.bytes)} |`)
+    line(`| **Audio the app holds (sum of the above)** | | **${mb(parts.accounted)}** |`)
+    line(`| Everything else: Chromium, V8 heap, UI, and the platform decoder's or stretcher's working memory | | ${mb(parts.rest)} |`)
+    line()
+    if (run.idle !== undefined && parts.rest !== undefined) {
+      line(`Against the ${mb(run.idle)} the renderer held before the session, "everything else" is ${mb(parts.rest - run.idle)} above the idle app here: mostly the transient working memory of what was being decoded.`)
+      line()
+    }
+  }
+  line('## What the renderer held at its peak')
+  line()
+  breakdownTable(
+    `At ${relative(stats.peakAtMs)}, ${mb(stats.peak)} (${stats.peakSample.engine?.blend ? 'during a blend' : 'no blend playing'}; session ${stats.peakSample.session?.status}; screen: ${stats.peakSample.screen}):`,
+    stats.peakSample,
+  )
+  const blendPeak = summarize(inSession.filter((sample) => sample.engine?.blend))
+  if (blendPeak && blendPeak.peakAtMs !== stats.peakAtMs) {
+    breakdownTable(`The highest point during a blend, at ${relative(blendPeak.peakAtMs)}: ${mb(blendPeak.peak)} (screen: ${blendPeak.peakSample.screen}):`, blendPeak.peakSample)
+  }
+
+  line('## Each preparation')
+  line()
+  line(`${preparations.filter((event) => event.ran).length} preparations ran (${preparations.filter((event) => !event.ran).length} more were rerolled away while still waiting their turn). "Added" is the peak during the preparation minus the floor under it: the lowest figure from just before it started to its peak (a reroll releases the upcoming deck before its replacement is prepared, so the floor is often below "before"). "Decoded" is the size of the decoded record handed to the stretcher (— where no sample caught it).`)
+  line()
+  line('| at | record | format | decoded | blend playing | another decode at once | before | floor | peak | added | took |')
+  line('|---|---|---|---|---|---|---|---|---|---|---|')
+  for (const event of preparations.filter((candidate) => candidate.ran)) {
+    line(
+      `| ${relative(event.decodeStartMs ?? event.startMs)} | ${event.title} | ${event.format} | ${event.decodedBytes > 0 ? mb(event.decodedBytes) : '—'} | ${event.blend ? 'yes' : 'no'} | ${event.otherDecode ? 'yes' : 'no'} | ${mb(event.before)} | ${mb(event.floor)} | ${mb(event.peak)} | ${mb(event.peak !== undefined && event.floor !== undefined ? event.peak - event.floor : undefined)} | ${seconds(event.endMs - (event.decodeStartMs ?? event.startMs))} |`,
+    )
+  }
+  line()
+  const byFormat = new Map()
+  for (const event of preparations.filter((candidate) => candidate.ran && candidate.peak !== undefined && candidate.floor !== undefined)) {
+    const list = byFormat.get(event.format) ?? []
+    list.push(event)
+    byFormat.set(event.format, list)
+  }
+  if (byFormat.size > 0) {
+    line('Per format, over the preparations that had the decoder to themselves (no other decode at once), and the highest peak of any:')
+    line()
+    line('| format | preparations (alone) | median added, alone | largest added, alone | highest peak | highest peak during a blend |')
+    line('|---|---|---|---|---|---|')
+    for (const [format, list] of [...byFormat].sort((a, b) => a[0].localeCompare(b[0]))) {
+      const alone = list.filter((event) => !event.otherDecode).map((event) => event.peak - event.floor).sort((a, b) => a - b)
+      const blendPeaks = list.filter((event) => event.blend).map((event) => event.peak)
+      line(
+        `| ${format} | ${list.length} (${alone.length}) | ${alone.length ? mb(quantile(alone, 0.5)) : '—'} | ${alone.length ? mb(alone[alone.length - 1]) : '—'} | ${mb(Math.max(...list.map((event) => event.peak)))} | ${blendPeaks.length ? mb(Math.max(...blendPeaks)) : '—'} |`,
+      )
+    }
+    line()
+  }
+
+  if (run.events.length > 0) {
+    line('## Other events')
+    line()
+    line('| at | event | renderer peak in it |')
+    line('|---|---|---|')
+    for (const event of run.events) {
+      const peak = event.toMs !== undefined ? peakBetween(samples, event.atMs, event.toMs) : undefined
+      line(`| ${relative(event.atMs)} | ${event.what} | ${peak ? mb(peak.value) : ''} |`)
+    }
+    line()
+  }
+  if (run.notes.length > 0) {
+    line('## Notes')
+    line()
+    for (const note of run.notes) line(`- ${note}`)
+    line()
+  }
+  return lines.join('\n') + '\n'
+}

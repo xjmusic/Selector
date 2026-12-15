@@ -22,6 +22,9 @@ const userDataOverride = process.env.SELECTOR_USER_DATA
 // thing over the DevTools protocol (scripts/verify-formats.mjs). Honoured only together with SELECTOR_USER_DATA,
 // so it can never hide the window of someone's own library.
 const isHidden = process.env.SELECTOR_HIDDEN === '1' && !!userDataOverride
+// The renderer installs its memory probe (scripts/verify-memory.mjs drives a session through it). Under the same
+// condition as the hidden window, so it can never be switched on for someone's own library.
+const isMemoryProbe = process.env.SELECTOR_MEMORY_PROBE === '1' && !!userDataOverride
 
 // The product name decides the userData folder (%APPDATA%/XJ Selector, ~/Library/Application
 // Support/XJ Selector, ~/.config/XJ Selector). Electron already takes it from productName in
@@ -156,7 +159,7 @@ async function start(): Promise<void> {
   }
 
   installMediaProtocol(library)
-  registerHandlers(ctx, { smoke: isSmoke, smokeNoAudio: isSmokeNoAudio })
+  registerHandlers(ctx, { smoke: isSmoke, smokeNoAudio: isSmokeNoAudio, memoryProbe: isMemoryProbe })
   const providers = await import('./providers')
   providerWindows = providers.registerProviders(ctx)
 

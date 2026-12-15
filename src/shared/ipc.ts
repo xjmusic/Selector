@@ -19,6 +19,7 @@ import type {
   Playlist,
   PlaylistId,
   Preparation,
+  ProcessMemorySample,
   ProviderConfig,
   RecordAnalysis,
   RecordAudio,
@@ -120,6 +121,12 @@ export interface AppInfo {
   smokeNoAudio: boolean
   /** False when the OS keychain is unavailable and tokens are stored unencrypted. */
   secretsEncrypted: boolean
+  /**
+   * True only when a measurement script launched the app with SELECTOR_MEMORY_PROBE=1 on a throwaway
+   * SELECTOR_USER_DATA (scripts/verify-memory.mjs): the renderer then installs its memory probe
+   * (renderer/src/diagnostics/memoryProbe.ts). Never true for someone's own library.
+   */
+  memoryProbe: boolean
 }
 
 export interface SelectorApi {
@@ -274,6 +281,12 @@ export interface SelectorApi {
     update(patch: OnboardingPatch): Promise<OnboardingState>
   }
 
+  /** What the app knows about itself while it runs, for Help → Diagnostics and the measurement scripts. Read-only. */
+  diagnostics: {
+    /** Memory of every process of the app right now, read in the main process (`app.getAppMetrics()`). */
+    getMemory(): Promise<ProcessMemorySample[]>
+  }
+
   /** Subscribes to push events from the main process. Returns an unsubscribe function. */
   onEvent(listener: (event: AppEvent) => void): () => void
 }
@@ -320,6 +333,7 @@ export const API_SHAPE = {
   acquire: ['findOnBeatport', 'cancel'],
   settings: ['get', 'set'],
   onboarding: ['get', 'update'],
+  diagnostics: ['getMemory'],
 } as const satisfies { [K in Exclude<keyof SelectorApi, 'onEvent'>]: readonly (keyof SelectorApi[K])[] }
 
 export const channelOf = (namespace: string, method: string): string => `selector:${namespace}.${method}`

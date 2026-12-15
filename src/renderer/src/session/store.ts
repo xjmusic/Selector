@@ -19,7 +19,7 @@ import type { Band, BandMove, Play, PlayId, PlaylistId, RecordAnalysis, RecordId
 import { getAnalysisCached, getWaveformCached, loadAnalyses, loadWaveform, pauseBackgroundAnalysis, releaseDecodedAudio, useAnalysis } from '../audio/analysisService'
 import { currentSinkId, registerOutputSink, type OutputFacts } from '../audio/outputDevices'
 import { clockFallbackOf } from '../engine/clock'
-import { MixEngine, type DeckState } from '../engine/MixEngine'
+import { MixEngine, type DeckState, type EngineMemorySnapshot } from '../engine/MixEngine'
 import { useLibrary } from '../state/library'
 import { SessionController, idleSessionView, type DeckTarget, type SessionView } from './controller'
 import type { LockInfo } from './plan'
@@ -187,6 +187,11 @@ export function outputFacts(): (OutputFacts & { sinkId: string }) | null {
 /** Bytes of stretched audio held ready for decks that are not playing yet; for the memory measurements. */
 export function preparedBytes(): number {
   return engine?.preparedBytes ?? 0
+}
+
+/** Every buffer of audio the engine holds, by owner (debug only: the memory probe asks); null before the engine exists. */
+export function engineMemorySnapshot(): EngineMemorySnapshot | null {
+  return engine?.memorySnapshot() ?? null
 }
 
 // --- lookups ------------------------------------------------------------------

@@ -58,6 +58,8 @@ export class DeckChannel {
   play: Play
   /** Latest state reported by the worklet (about 30 times a second). */
   state: DeckCoreState | null = null
+  /** Bytes of audio handed to the worklet by `load`; it holds them until `dispose` has them handed back. */
+  audioBytes = 0
   /** The transition that brings this deck in, and the one that takes it out. */
   incoming: Transition | undefined
   outgoing: Transition | undefined
@@ -142,6 +144,7 @@ export class DeckChannel {
     if (channels.length === 0 || channels.some((channel) => channel.length === 0)) {
       throw new Error('The prepared audio of this deck is empty (it was already handed to another deck).')
     }
+    this.audioBytes = channels.reduce((total, channel) => total + channel.byteLength, 0)
     this.send(
       { type: 'load', channels, sampleRate: this.prepared.sampleRate, beatFrames: this.prepared.beatFrames },
       channels.map((channel) => channel.buffer as ArrayBuffer),
@@ -203,7 +206,8 @@ export class DeckChannel {
     return (bufferFrame - this.prepared.beatZeroFrame) / this.prepared.beatFrames
   }
 
-  dispose(): void {
+  /** `onReturned` is told once the worklet has handed the audio back and it has been freed. */
+  dispose(onReturned?: () => void): void {
     if (this.disposed) return
     this.send({ type: 'dispose' })
     this.disposed = true
@@ -213,6 +217,7 @@ export class DeckChannel {
       if (event.data.type !== 'returned') return
       port.onmessage = null
       discardBuffers(event.data.channels)
+      onReturned?.()
     }
     try {
       this.node.disconnect()

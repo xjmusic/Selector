@@ -1,0 +1,167 @@
+import { describe, expect, it } from 'vitest'
+import { MB, breakdownOf, metricOf, peakBetween, preparationEvents, quantile, renderReport, steadyState, summarize } from './memory-report.mjs'
+
+/** A probe sample with the renderer at `mb` MB private bytes and the given engine state. */
+const at = (atMs, mb, engine = null, extra = {}) => ({
+  atMs,
+  renderer: { privateBytes: mb * MB, workingSetBytes: mb * MB + 1 },
+  all: { privateBytes: mb * MB * 2, workingSetBytes: mb * MB * 2 },
+  others: { GPU: { privateBytes: 50 * MB, workingSetBytes: 60 * MB } },
+  engine,
+  analysisDecodedBytes: 0,
+  auditionBytes: 0,
+  session: { status: 'playing' },
+  screen: 'perform',
+  ...extra,
+})
+const engine = ({ preparing = [], decks = [], prepared = [], blend = false } = {}) => ({ preparing, decks, prepared, blend, totals: {} })
+const job = (recordId, stage, decodedBytes = 0, format = 'mp3') => ({ recordId, title: `Title ${recordId}`, format, stage, fileBytes: 0, decodedBytes })
+
+describe('metricOf', () => {
+  it('takes private bytes where the OS reports them, else the working set', () => {
+    expect(metricOf(at(0, 300))).toBe(300 * MB)
+    expect(metricOf({ renderer: { workingSetBytes: 5 } })).toBe(5)
+    expect(metricOf({ renderer: null })).toBeUndefined()
+  })
+})
+
+describe('quantile (nearest rank)', () => {
+  it('gives the median and the 95th percentile of sorted values', () => {
+    const values = Array.from({ length: 100 }, (_, i) => i + 1)
+    expect(quantile(values, 0.5)).toBe(50)
+    expect(quantile(values, 0.95)).toBe(95)
+    expect(quantile([7], 0.95)).toBe(7)
+    expect(quantile([], 0.5)).toBeUndefined()
+  })
+})
+
+describe('summarize', () => {
+  it('weights the time above 500 MB by how long each sample stood', () => {
+    const stats = summarize([at(0, 300), at(100, 600), at(400, 300), at(500, 300)])
+    expect(stats.peak).toBe(600 * MB)
+    expect(stats.peakAtMs).toBe(100)
+    expect(stats.aboveMs).toBe(300)
+    expect(stats.aboveShare).toBeCloseTo(0.6)
+    expect(stats.maxGapMs).toBe(300)
+  })
+
+  it('does not read a stall in sampling as time spent at the stalled value', () => {
+    const stats = summarize([at(0, 900), at(10_000, 300), at(11_000, 300)], { maxHoldMs: 1000 })
+    expect(stats.aboveMs).toBe(1000)
+    expect(stats.maxGapMs).toBe(10_000)
+  })
+
+  it('is null without samples of the app window', () => {
+    expect(summarize([{ atMs: 0, renderer: null }])).toBeNull()
+  })
+})
+
+describe('preparationEvents', () => {
+  it('follows a preparation from its turn to its end, with the peak while it ran and the figure before it', () => {
+    const samples = [
+      at(0, 300, engine()),
+      at(50, 300, engine({ preparing: [job('a', 'queued')] })),
+      at(100, 320, engine({ preparing: [job('a', 'decoding')] })),
+      at(150, 900, engine({ preparing: [job('a', 'decoding')], blend: true })),
+      at(200, 500, engine({ preparing: [job('a', 'stretching', 230 * MB)] })),
+      at(250, 450, engine()),
+      at(2000, 999, engine()),
+    ]
+    const [event] = preparationEvents(samples, { tailMs: 100 })
+    expect(event).toMatchObject({ recordId: 'a', format: 'mp3', startMs: 50, decodeStartMs: 100, endMs: 200, ran: true, blend: true, otherDecode: false, before: 300 * MB, floor: 300 * MB, peak: 900 * MB, decodedBytes: 230 * MB })
+  })
+
+  it('measures what a preparation added from the floor under its peak, below the spare it dropped to make room', () => {
+    const samples = [
+      at(0, 480, engine()),
+      at(50, 480, engine({ preparing: [job('a', 'decoding')] })),
+      at(100, 320, engine({ preparing: [job('a', 'decoding')] })),
+      at(150, 1440, engine({ preparing: [job('a', 'decoding')] })),
+      at(200, 200, engine({ preparing: [job('a', 'stretching')] })),
+      at(250, 500, engine()),
+    ]
+    const [event] = preparationEvents(samples, { tailMs: 0 })
+    expect(event.before).toBe(480 * MB)
+    // The dip after the peak does not count: the floor is what the peak stood on.
+    expect(event.floor).toBe(320 * MB)
+    expect(event.peak - event.floor).toBe(1120 * MB)
+  })
+
+  it('tells two preparations of the same record apart, and marks one that never got its turn', () => {
+    const samples = [
+      at(0, 300, engine({ preparing: [job('a', 'queued')] })),
+      at(50, 300, engine()),
+      at(100, 300, engine({ preparing: [job('a', 'decoding')] })),
+      at(150, 300, engine({ preparing: [job('a', 'stretching')] })),
+    ]
+    const events = preparationEvents(samples)
+    expect(events.map((event) => [event.startMs, event.ran])).toEqual([
+      [0, false],
+      [100, true],
+    ])
+  })
+})
+
+describe('preparationEvents, overlapping decodes', () => {
+  it('marks a preparation that shared its moment with the Prepare audition or another preparation', () => {
+    const samples = [
+      at(0, 300, engine({ preparing: [job('a', 'decoding')] }), { decodingElsewhere: { audition: true, analysis: false } }),
+      at(50, 300, engine({ preparing: [job('a', 'stretching')] })),
+      at(100, 300, engine({ preparing: [job('b', 'decoding')] })),
+      at(150, 300, engine()),
+    ]
+    expect(preparationEvents(samples, { tailMs: 0 }).map((event) => [event.recordId, event.otherDecode])).toEqual([
+      ['a', true],
+      ['b', false],
+    ])
+  })
+})
+
+describe('breakdownOf', () => {
+  it('lists what the engine holds and leaves the rest to Chromium', () => {
+    const sample = at(
+      0,
+      1000,
+      engine({
+        decks: [{ recordId: 'a', bytes: 200 * MB, state: 'audible' }],
+        prepared: [{ recordId: 'b', bytes: 150 * MB, waiting: false }],
+        preparing: [{ ...job('c', 'decoding'), fileBytes: 20 * MB }],
+      }),
+      { analysisDecodedBytes: 10 * MB, auditionBytes: 5 * MB },
+    )
+    const parts = breakdownOf(sample)
+    expect(parts.rows.map((row) => row.what)).toEqual(['Deck (audible)', 'Spare kept for a reroll back', 'Preparing (decoding, mp3)', 'Analysis: decoded record kept for grid nudges', 'Prepare audition'])
+    expect(parts.accounted).toBe(385 * MB)
+    expect(parts.rest).toBe(615 * MB)
+  })
+})
+
+describe('steadyState', () => {
+  it('reads only the samples in which nothing is decoded or prepared', () => {
+    const decks = [{ recordId: 'a', bytes: 200 * MB, state: 'audible' }, { recordId: 'b', bytes: 190 * MB, state: 'scheduled' }]
+    const steady = steadyState([
+      at(0, 520, engine({ decks })),
+      at(50, 1400, engine({ decks, preparing: [job('c', 'decoding')] })),
+      at(100, 900, engine({ decks }), { decodingElsewhere: { audition: true, analysis: false } }),
+      at(150, 540, engine({ decks })),
+    ])
+    expect(steady).toMatchObject({ count: 2, renderer: 520 * MB, deckBytes: 390 * MB, deckCount: 2, preparedBytes: 0, rest: 130 * MB })
+  })
+})
+
+describe('peakBetween', () => {
+  it('finds the highest sample inside the span only', () => {
+    expect(peakBetween([at(0, 900), at(10, 400), at(20, 500), at(30, 800)], 5, 25).value).toBe(500 * MB)
+    expect(peakBetween([at(0, 900)], 5, 25)).toBeUndefined()
+  })
+})
+
+describe('renderReport', () => {
+  it('says plainly which target was missed', () => {
+    const samples = [at(0, 300, engine()), at(50, 800, engine({ preparing: [job('a', 'decoding', 0, 'm4a')] })), at(100, 300, engine()), at(150, 300, engine())]
+    const report = renderReport({ title: 'test', date: '2026-12-14', setup: [['Machine', 'test']], samples, sessionStartMs: 0, sessionEndMs: 150, events: [], notes: [], idle: 250 * MB })
+    expect(report).toContain('| median | 300 MB | ≤ 400 MB | met |')
+    expect(report).toContain('| peak | 800 MB at 0:00 | ≤ 700 MB | **MISSED** |')
+    expect(report).toContain('| m4a | 1 (1) | 500 MB | 500 MB | 800 MB | — |')
+  })
+})
