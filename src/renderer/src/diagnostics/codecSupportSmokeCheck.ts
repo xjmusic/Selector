@@ -46,7 +46,8 @@ registerSmokeCheck('codec-support', async () => {
       const found = toneProblems(toneFacts(buffer.getChannelData(0), buffer.sampleRate), { hz: TONE_HZ, seconds: TONE_SECONDS })
       if (found.length > 0) problems.push(`${fixture.format} through decodeAudioData: ${found.join(', ')}`)
     } catch (error) {
-      problems.push(`${fixture.format} through decodeAudioData: ${error instanceof Error ? error.message : String(error) || 'rejected'}`)
+      // Chromium rejects an unsupported file with a DOMException whose message may be empty: still say what happened.
+      problems.push(`${fixture.format} through decodeAudioData: ${(error instanceof Error ? error.message : String(error)) || 'rejected'}`)
     }
   }
   smokeAssert(problems.length === 0, problems.join('; '))

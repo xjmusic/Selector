@@ -825,6 +825,30 @@ export function ledgerWaits(sessionLog) {
   return waits
 }
 
+/** How many lines the session keeps (MAX_LOG_ENTRIES in src/core/session.ts). */
+export const SESSION_LOG_CAPACITY = 500
+
+/**
+ * Adds to `into` (the log gathered so far) the lines of `latest` (the session's last `capacity` lines, newest last)
+ * it does not have yet. The two overlap where the end of `into` equals the start of `latest`; the longest such overlap
+ * is taken, so a line that repeats (the log has no timestamps) is not mistaken for the join. Returns false when lines
+ * may have been missed: `latest` is full and nothing in it overlaps what was gathered, so the session dropped lines
+ * between the two reads. A soak outlives the session's log, which is why the driver gathers it as it goes.
+ */
+export function mergeLog(into, latest, capacity = SESSION_LOG_CAPACITY) {
+  for (let overlap = Math.min(into.length, latest.length); overlap > 0; overlap--) {
+    let same = true
+    for (let i = 0; i < overlap && same; i++) same = into[into.length - overlap + i] === latest[i]
+    if (same) {
+      into.push(...latest.slice(overlap))
+      return true
+    }
+  }
+  const complete = into.length === 0 || latest.length < capacity
+  into.push(...latest)
+  return complete
+}
+
 /** Issue #16: "no ledger wait exceeds 10 s". */
 export const MAX_LEDGER_WAIT_SEC = 10
 

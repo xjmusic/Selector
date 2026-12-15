@@ -63,7 +63,7 @@ import { createRequire } from 'node:module'
 import { cpus, platform, release, tmpdir, totalmem } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { STOP_RELEASE_MS, gateOf, helperIsolation, preparationEvents, renderGate, renderReport, summarize } from './memory-report.mjs'
+import { STOP_RELEASE_MS, gateOf, helperIsolation, mergeLog, preparationEvents, renderGate, renderReport, summarize } from './memory-report.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const args = process.argv.slice(2)
@@ -271,23 +271,6 @@ const rerolls = { ok: 0, refused: new Map() }
 const sessionLog = []
 let logOverflowed = false
 let stopRelease = null
-/**
- * Adds to `into` the lines of `latest` (the session's last 500 log lines) it does not have yet: `latest` ends with the
- * newest line, and its start overlaps the end of `into`. False when no overlap was found although both are non-empty
- * and `latest` is full: lines may have been missed between two reads.
- */
-function mergeLog(into, latest) {
-  const most = Math.min(into.length, latest.length)
-  for (let overlap = most; overlap >= 0; overlap--) {
-    let same = true
-    for (let i = 0; i < overlap && same; i++) same = into[into.length - overlap + i] === latest[i]
-    if (same) {
-      into.push(...latest.slice(overlap))
-      return overlap > 0 || into.length === latest.length || latest.length < 500
-    }
-  }
-  return true
-}
 let cueLabel = null
 let golden = null
 

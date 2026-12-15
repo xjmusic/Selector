@@ -6,6 +6,7 @@ import {
   decodeFactors,
   driftFlags,
   ledgerWaits,
+  mergeLog,
   predictedSpikeBytes,
   renderCombined,
   slopeOf,
@@ -391,6 +392,37 @@ describe('the decode-factor drift flag (issue #16 C32, step 10b)', () => {
     expect(driftFlags(factors)[0]).toMatch(/\+32%; the helper needed more than/)
     // A run without the records' facts (reports from before step 10b) has no factor at all.
     expect(decodeFactors([prep('a', 900)], undefined)).toBeNull()
+  })
+})
+
+describe('mergeLog (the session log gathered through a run, step 10b)', () => {
+  const lines = (from, to) => Array.from({ length: to - from }, (_, i) => `info: line ${from + i}`)
+
+  it('takes the whole log while it is short, then only the new lines', () => {
+    const into = []
+    expect(mergeLog(into, lines(0, 3), 5)).toBe(true)
+    expect(mergeLog(into, lines(0, 5), 5)).toBe(true)
+    expect(into).toEqual(lines(0, 5))
+  })
+
+  it('joins a full log that has scrolled, where its start overlaps the end of what was gathered', () => {
+    const into = lines(0, 5)
+    expect(mergeLog(into, lines(3, 8), 5)).toBe(true)
+    expect(into).toEqual(lines(0, 8))
+    expect(mergeLog(into, lines(3, 8), 5)).toBe(true)
+    expect(into).toEqual(lines(0, 8))
+  })
+
+  it('takes the longest overlap, so repeated lines are not mistaken for the join', () => {
+    const into = ['a', 'b', 'a', 'b']
+    expect(mergeLog(into, ['a', 'b', 'a', 'b', 'c'], 10)).toBe(true)
+    expect(into).toEqual(['a', 'b', 'a', 'b', 'c'])
+  })
+
+  it('says so when a full log no longer overlaps: lines were dropped between two reads', () => {
+    const into = lines(0, 5)
+    expect(mergeLog(into, lines(20, 25), 5)).toBe(false)
+    expect(into).toEqual([...lines(0, 5), ...lines(20, 25)])
   })
 })
 
