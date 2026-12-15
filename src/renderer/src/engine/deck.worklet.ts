@@ -3,6 +3,7 @@
  * timing comes from the worklet's own `currentFrame`, so scheduling is exact
  * to the sample whatever the main thread is doing.
  */
+import { deckSourceArrays, deckSourceBuffers, deckSourceFrames, type DeckSource } from '@dsp/deckSource'
 import { DeckCore } from './deckCore'
 import { DECK_PROCESSOR_NAME, DECK_STATE_HZ, type DeckCommand, type DeckReport } from './deckProtocol'
 
@@ -24,8 +25,8 @@ class DeckProcessor extends AudioWorkletProcessor implements WorkletProcessorBas
   private loaded = false
   private endedSent = false
   private scratch = new Float32Array(128)
-  /** The audio as it was handed over, kept to be handed back on `dispose`. */
-  private channels: Float32Array[] = []
+  /** The audio (source and plan) as it was handed over, kept to be handed back on `dispose`. */
+  private source: DeckSource | null = null
 
   constructor() {
     super()
@@ -39,14 +40,18 @@ class DeckProcessor extends AudioWorkletProcessor implements WorkletProcessorBas
   private handle(command: DeckCommand): void {
     switch (command.type) {
       case 'load':
-        this.core.load(command.channels, command.sampleRate, command.beatFrames)
-        this.channels = command.channels
+        this.core.load(command.source, command.sampleRate, command.beatFrames)
+        this.source = command.source
         this.loaded = true
         this.endedSent = false
-        this.send({ type: 'loaded', frames: command.channels[0]?.length ?? 0 })
+        this.send({ type: 'loaded', frames: deckSourceFrames(command.source) })
         break
       case 'start':
         this.core.start(command.contextFrame, command.bufferFrame)
+        this.endedSent = false
+        break
+      case 'seek':
+        this.core.seek(command.contextFrame, command.bufferFrame)
         this.endedSent = false
         break
       case 'stop':
@@ -80,15 +85,15 @@ class DeckProcessor extends AudioWorkletProcessor implements WorkletProcessorBas
         break
       case 'dispose':
         this.alive = false
-        this.core.load([new Float32Array(0)], sampleRate, 0)
+        this.core.load(null, sampleRate, 0)
         this.port.onmessage = null
         // The audio goes back to the page, which can free it at once. Left here it would wait for this scope's
-        // garbage collector, which has little reason to run: a rerolled seven-minute deck is 160 MB.
+        // garbage collector, which has little reason to run: a rerolled seven-minute deck is 80 MB even as Int16.
         {
-          const channels = this.channels
-          this.channels = []
-          const buffers = [...new Set(channels.map((channel) => channel.buffer as ArrayBuffer))].filter((buffer) => buffer.byteLength > 0)
-          if (buffers.length > 0) this.port.postMessage({ type: 'returned', channels } satisfies DeckReport, buffers)
+          const source = this.source
+          this.source = null
+          const buffers = source ? deckSourceBuffers(source) : []
+          if (source && buffers.length > 0) this.port.postMessage({ type: 'returned', arrays: deckSourceArrays(source) } satisfies DeckReport, buffers)
         }
         break
     }

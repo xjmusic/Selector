@@ -1287,3 +1287,41 @@ describe('a long night', () => {
     expect(r.view().decks).toEqual({})
   })
 })
+
+describe('SessionController.setPrepareAhead (#16 step 6b: the spare-deck experiment)', () => {
+  it('prepares a deck after the current one only once its transition is near, and every deck is still on time', async () => {
+    const r = rig(standardLibrary(['a', 'b', 'c', 'd', 'e', 'f']))
+    r.controller.setPrepareAhead(48)
+    expect((await r.controller.start(r.lib.playlist.id)).ok).toBe(true)
+    await settle()
+    const first = r.view()
+    // The first two decks are prepared before the clock starts, as always.
+    expect(r.engine.calls.prepare).toEqual([first.currentPlayId, first.upcomingPlayId])
+    // The lead is the lock lead (32) + 32 here, since that is more than the 48 asked for.
+    const lead = Math.max(48, DEFAULT_SETTINGS.lockLeadBeats + 32)
+    const preparedAt = new Map<PlayId, number>()
+    const plannedAt = new Map<PlayId, number>()
+    const startOf = new Map<PlayId, number>()
+    let lateEver = false
+    await run(r, 1200, () => {
+      const view = r.view()
+      for (const play of view.session.plays) if (!plannedAt.has(play.id)) plannedAt.set(play.id, r.engine.beat)
+      for (const transition of view.session.transitions) startOf.set(transition.toPlayId, transition.startMasterBeat)
+      for (const id of r.engine.calls.prepare) if (!preparedAt.has(id)) preparedAt.set(id, r.engine.beat)
+      for (const deck of Object.values(view.decks)) if (deck.late) lateEver = true
+    })
+    const later = [...preparedAt.keys()].filter((id) => id !== first.currentPlayId && id !== first.upcomingPlayId)
+    expect(later.length).toBeGreaterThanOrEqual(2)
+    let waited = 0
+    for (const id of later) {
+      const start = startOf.get(id) as number
+      // Never before its lead (one tick of slack) ...
+      expect(preparedAt.get(id) as number).toBeGreaterThanOrEqual(start - lead - 0.25)
+      if ((preparedAt.get(id) as number) > (plannedAt.get(id) as number) + 0.25) waited++
+    }
+    // ... at least one of them was planned well before that and so waited ...
+    expect(waited).toBeGreaterThan(0)
+    // ... and no deck was ever late.
+    expect(lateEver).toBe(false)
+  })
+})

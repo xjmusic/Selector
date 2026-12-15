@@ -35,7 +35,11 @@ export function asDecoderJob(value: unknown): DecoderJob {
     priority,
     ...(facts ? { facts } : {}),
   }
-  if (job.kind === 'decode') return { kind: 'decode', ...base }
+  if (job.kind === 'decode') {
+    if (job.as !== undefined && job.as !== 'float32' && job.as !== 'int16') throw new ValidationError('job.as must be float32 or int16')
+    const as = job.as as 'float32' | 'int16' | undefined
+    return { kind: 'decode', ...base, ...(as !== undefined ? { as } : {}) }
+  }
   if (job.kind === 'prepare') {
     const record = asObject(job.record, 'job.record')
     const play = asObject(job.play, 'job.play')
@@ -43,7 +47,9 @@ export function asDecoderJob(value: unknown): DecoderJob {
     asObject(play.prime, 'job.play.prime')
     const targetBpm = asFiniteNumber(job.targetBpm, 'job.targetBpm', { min: 1, max: 1000 })
     if (record.id !== recordId) throw new ValidationError('job.record must be the record of job.recordId')
-    return { kind: 'prepare', ...base, record: record as unknown as Extract<DecoderJob, { kind: 'prepare' }>['record'], play: play as unknown as Extract<DecoderJob, { kind: 'prepare' }>['play'], targetBpm }
+    if (job.format !== undefined && job.format !== 'float32' && job.format !== 'int16') throw new ValidationError('job.format must be float32 or int16')
+    const format = job.format as 'float32' | 'int16' | undefined
+    return { kind: 'prepare', ...base, ...(format !== undefined ? { format } : {}), record: record as unknown as Extract<DecoderJob, { kind: 'prepare' }>['record'], play: play as unknown as Extract<DecoderJob, { kind: 'prepare' }>['play'], targetBpm }
   }
   throw new ValidationError('job.kind must be decode or prepare')
 }

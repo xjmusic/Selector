@@ -6,7 +6,11 @@
  * - decode: `loadRecordAudioHere` at the job's context rate (the platform decoder; WAV and AIFF by the pure decoders
  *   at the file's rate; MP3 by the streaming decoder, demuxer and WebCodecs, at the file's rate, issue #16 step 5,
  *   with Chromium's decoder for a file it refuses).
- * - prepare: the same decode, `cutForStretch` (span-relative, as today), `takeSpan`, `timeStretch`, all Float32. A WAV
+ * - decode as Int16 (Prepare's audition, #16 step 6b): the same decode, quantised (`quantizeToInt16`) here, so the
+ *   app window receives half the bytes and never holds the Float32 record at all.
+ * - prepare: the same decode, `cutForStretch` (span-relative, as today), `takeSpan`, then `buildDeckSource`: the
+ *   stretch plan (`planStretch`, made from the Float32 window exactly as `timeStretch` made it) and the window
+ *   quantised to Int16 (#16 step 6b). The deck synthesises the stretched record from the two as it plays. A WAV
  *   or AIFF record decodes only the play's window, read by range (step 4, `loadRecordWindow`): exactly the frames
  *   `cutForStretch` would cut from the whole decode, so the deck is the same to the bit, and the helper never holds
  *   the file or the whole record. A window that cannot be read that way falls back to the whole decode. An MP3 record
@@ -14,7 +18,8 @@
  *   the whole decode, so the deck is the same to the bit too.
  */
 import { takeSpan } from '@dsp/span'
-import { timeStretch } from '@dsp/stretch'
+import { buildDeckSource, deckSourceBuffers } from '@dsp/deckSource'
+import { quantizeToInt16 } from '@dsp/pcm16'
 import type { DecoderJob, DecoderMessage, DecoderOrigin, DecoderStage, PrepareJob } from '@shared/decoder'
 import { streamsFormat } from '@dsp/demux/registry'
 import {
@@ -82,6 +87,14 @@ export async function runDecoderJob(job: DecoderJob, deps: JobDeps = {}): Promis
   const audio = await loadFor(job, deps)
   if (job.kind === 'decode') {
     const channels = audio.channels.slice(0, 2)
+    if (job.as === 'int16') {
+      const peak = peakOf(channels)
+      const { pcm, scales } = quantizeToInt16(channels)
+      return {
+        message: { type: 'decodedInt16', audio: { pcm, scales }, sampleRate: audio.sampleRate, durationSec: audio.durationSec, peak, ...originOf(audio) },
+        transfer: [...pcm.map((c) => c.buffer as ArrayBuffer), scales.buffer as ArrayBuffer],
+      }
+    }
     return {
       message: { type: 'decoded', channels, sampleRate: audio.sampleRate, durationSec: audio.durationSec, ...originOf(audio) },
       transfer: buffersOf(channels),
@@ -92,17 +105,29 @@ export async function runDecoderJob(job: DecoderJob, deps: JobDeps = {}): Promis
   const cut = cutForStretch(job.record, job.play, job.targetBpm, audio, { take: true })
   const input = takeSpan(cut.channels, cut.skipFrames, cut.frames)
   progress('stretching', 0)
-  const channels = timeStretch(input, cut.sampleRate, cut.span.ratio, { onProgress: (fraction) => progress('stretching', fraction) })
+  const source = buildDeckSource(input, cut.sampleRate, cut.span.ratio, job.format ?? 'int16', { onProgress: (fraction) => progress('stretching', fraction) })
   const { startFrame, endFrame, ratio, beatFrames, beatZeroFrame } = cut.span
   return {
-    message: { type: 'prepared', channels, sampleRate: cut.sampleRate, span: { startFrame, endFrame, ratio, beatFrames, beatZeroFrame }, decodedFrames, ...originOf(audio) },
-    transfer: buffersOf(channels),
+    message: { type: 'prepared', source, sampleRate: cut.sampleRate, span: { startFrame, endFrame, ratio, beatFrames, beatZeroFrame }, decodedFrames, ...originOf(audio) },
+    transfer: deckSourceBuffers(source),
   }
 }
 
 /** Which decoder read the file, and why a file of a streamed format was not streamed (`DecoderOrigin`). */
 function originOf(audio: LoadedAudio): DecoderOrigin {
   return { ...(audio.decoder ? { decoder: audio.decoder } : {}), ...(audio.fallback ? { fallback: audio.fallback } : {}) }
+}
+
+/** Largest absolute sample, for scaling the audition's raw waveform (as the audition measured it before). */
+function peakOf(channels: readonly Float32Array[]): number {
+  let peak = 0
+  for (const channel of channels) {
+    for (let i = 0; i < channel.length; i++) {
+      const v = channel[i] < 0 ? -channel[i] : channel[i]
+      if (v > peak) peak = v
+    }
+  }
+  return peak
 }
 
 /** Distinct, transferable buffers behind the channels (two channels may share one). */

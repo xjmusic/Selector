@@ -7,6 +7,7 @@ import { analyzeRecord, refreshBeatFeatures, type AnalysisStage } from '@dsp/ana
 import { decodeAiff, decodeWav, encodeWav } from '@dsp/decode'
 import { decodePcmWindow } from '@dsp/pcmWindow'
 import { frameSpan, takeSpan } from '@dsp/span'
+import { buildDeckSource, deckSourceBuffers } from '@dsp/deckSource'
 import { timeStretch } from '@dsp/stretch'
 import { synthesizeDemoTrack } from '@dsp/synth'
 import { detectGrid } from '@dsp/tempo'
@@ -109,6 +110,14 @@ scope.onmessage = (event) => {
         const input = takeSpan(job.channels, job.skipFrames ?? 0, job.frames, (buffers) => scope.postMessage({ id, type: 'discard', buffers }, buffers))
         const result = timeStretch(input, job.sampleRate, job.ratio, { onProgress: (fraction) => onProgress(fraction) })
         scope.postMessage({ id, type: 'result', result }, buffersOf(result))
+        break
+      }
+      case 'deckSource': {
+        // As 'stretch': the span is cut out and the rest goes back to the page first. The Float32 span itself is let
+        // go when the job ends (an Int16 source is a copy of it).
+        const input = takeSpan(job.channels, job.skipFrames ?? 0, job.frames, (buffers) => scope.postMessage({ id, type: 'discard', buffers }, buffers))
+        const result = buildDeckSource(input, job.sampleRate, job.ratio, job.format, { onProgress: (fraction) => onProgress(fraction) })
+        scope.postMessage({ id, type: 'result', result }, deckSourceBuffers(result))
         break
       }
       case 'decode': {

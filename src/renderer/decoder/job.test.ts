@@ -5,6 +5,9 @@ import { frameSpan } from '@dsp/span'
 import { takeSpan } from '@dsp/span'
 import { timeStretch } from '@dsp/stretch'
 import { synthesizeDemoTrack } from '@dsp/synth'
+import { compareSnr } from '@dsp/audioCompare'
+import { deckSourceBytes, renderDeckSource } from '@dsp/deckSource'
+import { INT16_BLOCK_SHIFT } from '@dsp/pcm16'
 import type { DecoderJob, DecoderStage } from '@shared/decoder'
 import type { PrimeStructure, SelectorRecord } from '@shared/types'
 import { decodeAudioBytes, decodePcmInline } from '../src/audio/decode'
@@ -44,7 +47,8 @@ describe('runDecoderJob (what the decode helper does with a job)', () => {
 
   it("prepares a deck that is the app window's own, sample for sample: same cut, same span, same stretch", async () => {
     const stages: DecoderStage[] = []
-    const job: DecoderJob = { kind: 'prepare', priority: 'deck', ...base, record, play, targetBpm: 126 }
+    // The Float32 source: rendered through its plan it must be the app window's stretched deck to the bit.
+    const job: DecoderJob = { kind: 'prepare', priority: 'deck', ...base, record, play, targetBpm: 126, format: 'float32' }
     const { message, transfer } = await runDecoderJob(job, { load, progress: (stage) => stages.push(stage) })
     // The path MixEngine took before step 4b: decode, cutForStretch (taking the decoded record), the deck worker's
     // takeSpan and timeStretch.
@@ -55,19 +59,50 @@ describe('runDecoderJob (what the decode helper does with a job)', () => {
     expect(message.span).toEqual({ startFrame: cut.span.startFrame, endFrame: cut.span.endFrame, ratio: cut.span.ratio, beatFrames: cut.span.beatFrames, beatZeroFrame: cut.span.beatZeroFrame })
     expect(message.sampleRate).toBe(cut.sampleRate)
     expect(message.decodedFrames).toBe(decodeWav(wav.slice(0)).channels[0].length)
-    expect(message.channels).toHaveLength(2)
+    expect(message.source.pcm).toHaveLength(2)
+    expect(message.source.format).toBe('float32')
+    const rendered = renderDeckSource(message.source)
     for (let c = 0; c < 2; c++) {
-      expect(message.channels[c].length).toBe(expected[c].length)
+      expect(rendered[c].length).toBe(expected[c].length)
       // Bit for bit: the bytes, not the values (which would let -0 equal 0 and miss a NaN).
-      expect(new Uint8Array(message.channels[c].buffer, message.channels[c].byteOffset, message.channels[c].byteLength)).toEqual(
+      expect(new Uint8Array(rendered[c].buffer, rendered[c].byteOffset, rendered[c].byteLength)).toEqual(
         new Uint8Array(expected[c].buffer, expected[c].byteOffset, expected[c].byteLength),
       )
     }
-    expect(transfer).toHaveLength(2)
+    // Both channels and the plan's positions.
+    expect(transfer).toHaveLength(3)
+    expect(transfer).toContain(message.source.plan.positions.buffer)
     expect(stages[0]).toBe('decoding')
     expect(stages.at(-1)).toBe('stretching')
     // The window end of step 3 is kept: the play's key is the same as for a deck prepared in the app window.
     expect(prepareKey(record, play, 126)).toContain('|16|')
+  })
+
+  it('prepares an Int16 source by default: the same plan, the window quantised, about half the bytes', async () => {
+    const float = await runDecoderJob({ kind: 'prepare', priority: 'deck', ...base, record, play, targetBpm: 126, format: 'float32' }, { load })
+    const { message, transfer } = await runDecoderJob({ kind: 'prepare', priority: 'deck', ...base, record, play, targetBpm: 126 }, { load })
+    if (message.type !== 'prepared' || float.message.type !== 'prepared') throw new Error('not prepared')
+    expect(message.source.format).toBe('int16')
+    expect(Array.from(message.source.plan.positions)).toEqual(Array.from(float.message.source.plan.positions))
+    expect(deckSourceBytes(message.source)).toBeLessThan(0.55 * deckSourceBytes(float.message.source))
+    // Two channels, their shared scales and the plan.
+    expect(transfer).toHaveLength(4)
+    const snr = compareSnr(renderDeckSource(float.message.source), renderDeckSource(message.source), message.sampleRate)
+    expect(snr.overall).toBeGreaterThanOrEqual(88)
+  })
+
+  it('decodes as Int16 for the audition when asked: half the bytes, the peak measured before rounding', async () => {
+    const { message, transfer } = await runDecoderJob({ kind: 'decode', priority: 'audition', ...base, as: 'int16' }, { load })
+    const expected = await load()
+    if (message.type !== 'decodedInt16') throw new Error('not Int16')
+    expect(message.audio.pcm).toHaveLength(2)
+    expect(message.audio.pcm[0].length).toBe(expected.channels[0].length)
+    let peak = 0
+    for (const channel of expected.channels) for (const v of channel) peak = Math.max(peak, Math.abs(v))
+    expect(message.peak).toBe(peak)
+    expect(transfer).toHaveLength(3)
+    const back = message.audio.pcm.map((pcm) => Float32Array.from(pcm, (v, i) => v * message.audio.scales[i >> INT16_BLOCK_SHIFT]))
+    expect(compareSnr(expected.channels, back, message.sampleRate).overall).toBeGreaterThanOrEqual(88)
   })
 
   it("passes the decoder's and the cut's errors on, in their own words", async () => {
@@ -96,7 +131,7 @@ describe('runDecoderJob (what the decode helper does with a job)', () => {
       const decoded = await decodePcmWindow(memoryRangeReader(wav.slice(0)), (layout) => frameSpan(window.fromSec, window.toSec, layout.sampleRate, layout.frames), { maxChannels: 2 })
       return { channels: decoded.channels, sampleRate: decoded.sampleRate, durationSec: decoded.totalFrames / decoded.sampleRate, owned: true, startFrame: decoded.startFrame, totalFrames: decoded.totalFrames }
     }
-    const bytesOf = (channel: Float32Array): Uint8Array => new Uint8Array(channel.buffer, channel.byteOffset, channel.byteLength)
+    const bytesOf = (channel: ArrayBufferView): Uint8Array => new Uint8Array(channel.buffer, channel.byteOffset, channel.byteLength)
 
     it('reads the play\'s window, not the file, and prepares the deck the whole decode would', async () => {
       let wholeLoads = 0
@@ -113,7 +148,12 @@ describe('runDecoderJob (what the decode helper does with a job)', () => {
       expect(windowed.message.sampleRate).toBe(whole.message.sampleRate)
       // Only the window was decoded.
       expect(windowed.message.decodedFrames).toBeLessThan(whole.message.decodedFrames)
-      for (let c = 0; c < 2; c++) expect(bytesOf(windowed.message.channels[c])).toEqual(bytesOf(whole.message.channels[c]))
+      const a = windowed.message.source
+      const b = whole.message.source
+      if (a.format !== 'int16' || b.format !== 'int16') throw new Error('not Int16')
+      expect(Array.from(a.plan.positions)).toEqual(Array.from(b.plan.positions))
+      expect(Array.from(a.scales)).toEqual(Array.from(b.scales))
+      for (let c = 0; c < 2; c++) expect(bytesOf(a.pcm[c])).toEqual(bytesOf(b.pcm[c]))
     })
 
     it('falls back to the whole decode, and says so, when the window cannot be read', async () => {

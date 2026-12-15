@@ -5,6 +5,7 @@
  * gets a pyramid of halved peak arrays and a frame only touches about two
  * columns per pixel.
  */
+import { INT16_BLOCK_SHIFT } from '@dsp/pcm16'
 import type { Band, WaveformData } from '@shared/types'
 
 export interface BandPyramid {
@@ -81,6 +82,43 @@ export function sampleEnvelope(pyramid: BandPyramid, band: Band, startSec: numbe
 
 /** The raw samples are only worth drawing once a pixel covers fewer source samples than this. */
 export const RAW_MAX_SAMPLES_PER_PX = 400
+
+/**
+ * `sampleMinMax` over an Int16 mono record (Prepare's audition, #16 step 6b): sample i is
+ * `mono[i] * scales[i >> INT16_BLOCK_SHIFT]`.
+ */
+export function sampleMinMaxInt16(
+  mono: Int16Array,
+  scales: Float32Array,
+  sampleRate: number,
+  startSec: number,
+  secPerPx: number,
+  outMin: Float32Array,
+  outMax: Float32Array,
+): void {
+  const length = mono.length
+  const samplesPerPx = secPerPx * sampleRate
+  const start = startSec * sampleRate
+  for (let x = 0; x < outMin.length; x++) {
+    const from = Math.max(0, Math.floor(start + x * samplesPerPx))
+    // One sample of overlap with the next pixel keeps the outline connected when a pixel holds a single sample.
+    const to = Math.min(length - 1, Math.floor(start + (x + 1) * samplesPerPx))
+    if (to < from || length === 0) {
+      outMin[x] = 0
+      outMax[x] = 0
+      continue
+    }
+    let lo = Infinity
+    let hi = -Infinity
+    for (let i = from; i <= to; i++) {
+      const v = mono[i] * scales[i >> INT16_BLOCK_SHIFT]
+      if (v < lo) lo = v
+      if (v > hi) hi = v
+    }
+    outMin[x] = lo
+    outMax[x] = hi
+  }
+}
 
 /**
  * Min and max of the (channel-averaged) samples under each pixel, for the

@@ -132,6 +132,69 @@ How to read it:
   re-derived in this step: their P is the reference record's worst preparation, which is still a platform decode
   until step 5.
 
+## Step 6b: decks hold an Int16 source and a stretch plan (`2026-12-15-windows-step6b-*.md`)
+
+A deck no longer holds the stretched Float32 record. The decode helper returns the played window of the record as
+Int16 with a scale per 256 frames, plus the stretch plan; the deck's worklet synthesises the stretched audio through
+the plan as it plays (`src/dsp/deckSource.ts`, `StretchedReader`). Prepare's audition holds the record as Int16 on
+the same worklet. And the next record's deck is prepared 128 beats before its transition instead of as soon as it is
+chosen (the spare-deck experiment, below). Same machine, crate and 15-minute session (a Reroll every 15 s, Prepare
+opened half-way with a cue output), one after the other:
+
+- `-before`: main (ca376fe).
+- `-eager-after` and `-eager-low`: the Int16 decks, every deck still prepared as soon as it is planned (0d8fb42).
+- `-ahead64`: the same build preparing 64 beats ahead (`--prepare-ahead 64`): the experiment.
+- `-after` and `-low`: what this step ships, 128 beats ahead (f80770b); `-low` with `--tier low`.
+
+| app renderer | before (main) | Int16 decks, eager | 64 beats ahead | **after** (128 ahead) | after, low tier |
+|---|---|---|---|---|---|
+| median | 420 MB | 287 MB | 202 MB | **206 MB** | 210 MB |
+| 95th percentile | 447 MB | 314 MB | 283 MB | **287 MB** | 288 MB |
+| peak | 900 MB | 487 MB | 444 MB | **457 MB** | 297 MB |
+| time above 500 MB | 4.2% (37 s) | 0.0% | 0.0% | **0.0%** | 0.0% |
+| highest during a blend | 567 MB | 368 MB | 290 MB | **290 MB** | 293 MB |
+| steady state (decks) | 424 MB (275 MB, 2 decks) | 288 MB (144 MB, 2) | 202 MB (72 MB, 1) | **206 MB (72 MB, 1)** | 210 MB (72 MB, 1) |
+| everything else in the steady state | 145 MB | 145 MB | 133 MB | 134 MB | 137 MB |
+| whole app median / 95th / peak | 889 / 1,232 / 2,169 MB | 813 / 1,185 / 2,155 MB | 718 / 862 / 1,928 MB | **713 / 936 / 1,924 MB** | 734 / 914 / 1,948 MB |
+| decode helper median / peak | 26 / 1,187 MB | 25 / 1,187 MB | 23 / 1,189 MB | 24 / 1,189 MB | 25 / 1,188 MB |
+| ledger limit / most held / waits | 1,058 / 736 MB / 4 | 405 / 318 MB / 4 | 405 / 318 MB / 0 | 405 / 391 MB / 1 | 233 / 216 MB / 0 |
+| preparations in 15 min | 54 | 55 | 8 | 14 | 14 |
+| lock-ins with the deck ready | 3 of 3 | 2 of 3 | 3 of 3 | 3 of 3 | 3 of 3 |
+
+How to read it:
+
+- **Every renderer target of #16 is met**, on both tiers: median ≤ 400 MB, peak ≤ 700 MB, ≤ 1% above 500 MB.
+- **A deck is 64–73 MB** (the largest measured: 72.8 MB, a 44.1 kHz MP3 decoded at 48 kHz), where it was 129–147 MB
+  of Float32. Half for 16 bits, and the source is the unstretched window, so 1/ratio of the stretched length. That
+  makes D = 80 MB (rounded up) and P = the reference deck source, 72.5 MB; the limits are 2D + P = 233 MB (low) and
+  2D + max(D, A) + P = 405 MB (standard), from 827 / 1,058 MB (`src/renderer/src/engine/memoryBudget.ts`).
+- **Added per preparation** is now the deck source for every format: median 71–81 MB alone in the renderer (eager
+  run: AIFF 74, FLAC 81, M4A 78, MP3 80, Ogg 80 MB; WAV 71 MB in the run before it), against ~150 MB of stretched
+  Float32 before. AIFF and WAV read "2–3 MB" before only because their preparation replaced a deck released just
+  before it. The decode helper's peaks did not change (AIFF/WAV ~290 MB, FLAC/MP3/Ogg ~590–620 MB, M4A 1,185 MB): it
+  still decodes the whole file in Float32 (step 5's subject).
+- **The renderer peak is still Prepare's audition**, now 457–487 MB (was 900): two decks, the audition's 173 MB
+  (the record as stereo Int16 on its worklet, 115 MB, and a mono Int16 copy for the waveform, 58 MB; it was a
+  230 MB Float32 `AudioBuffer` beside the 230 MB decoded record), and the decode's transient memory. The audition
+  no longer holds two copies of the same samples, but it does hold the playable stereo and a mono derivative for
+  drawing; one mono-only copy would save 115 MB more at the cost of auditioning in mono (not done). On the low tier
+  the audition waits while a set plays, as its formula says (no A in it): in `-low` Prepare showed the record but did
+  not load its audio in the 20 s it was open.
+- **The spare-deck experiment.** Eager preparation kept a second deck (and the preparation of every reroll's pick)
+  in the renderer for most of each record. Preparing the next deck 64 beats before its transition cut the
+  preparations from 55 to 8 (a Reroll far from its lock-in costs none now) and took the median from 287 to 202 MB with every deck ready at its lock-in, none late, no
+  alert. The app ships 128 beats (a minute at 126 BPM; at least the lock lead + 32), for twice the margin on a
+  slower machine or behind a blend the ledger waits for: 206 MB, also 3 of 3 ready. Preparations took at most 3 s
+  here; on a slower machine that margin has not been measured.
+- **Lock-in 2 of 3 in the eager run** (8:01): a Reroll at 7:59.8, 0.4 s before the lock-in, so its deck could not be
+  ready; it was 2 s later, 15 s before its transition. The script's Reroll every 15 s causes that by chance; no deck
+  was late.
+- **The low tier's "ledger peak 336 MB (over the limit)"** is before the session, in the analysis of a ten-minute
+  record, which may go over the budget when no set is playing (step 2's design; the analysis moves under the ledger
+  properly in step 8). During the session: never over the limit.
+- **Golden check**: identical for all nine records in every run (the helper's prepared deck rendered through its
+  plan, compared with the app window's).
+
 ## Step 6a: the stretcher split into a plan and an overlap-add (`2026-12-15-windows-step6a-*.md`)
 
 Pure DSP: `timeStretch` is now `planStretch` followed by `synthesizeStretch` and gives the same samples bit for bit

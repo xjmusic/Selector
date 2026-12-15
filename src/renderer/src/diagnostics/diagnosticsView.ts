@@ -7,7 +7,7 @@ import { megabytesText, secondsText } from '../engine/memoryBudget'
 import type { ProcessMemorySample } from '@shared/types'
 
 export interface DiagnosticsView {
-  /** "Audio memory 212 of 1,058 MB · peak 431 MB this session" */
+  /** "Audio memory 112 of 405 MB · peak 231 MB this session" */
   headline: string
   /** "Standard tier: 64.0 GiB of memory installed" */
   tier: string

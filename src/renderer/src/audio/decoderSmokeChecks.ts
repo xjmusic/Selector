@@ -100,7 +100,7 @@ registerSmokeCheck(
         )
       smokeAssert(/^The decoder stopped while reading "Smoke Decoder"/.test(crashed), `a crashed helper gave: ${crashed}`)
       const after = await client.run({ kind: 'decode', recordId: record.id, title: record.title, contextRate: 48000, priority: 'analysis' })
-      smokeAssert(after.channels.length === 2 && after.channels[0].length === decoded.channels[0].length, 'the job after a crash did not decode the record')
+      smokeAssert(after.type === 'decoded' && after.channels.length === 2 && after.channels[0].length === decoded.channels[0].length, 'the job after a crash did not decode the record')
 
       // Cancelled while it runs: an AbortError, and the queue goes on.
       const abort = new AbortController()
@@ -112,7 +112,7 @@ registerSmokeCheck(
       )
       smokeAssert(cancelError instanceof DOMException && cancelError.name === 'AbortError', 'a cancelled job did not end in an AbortError')
       const last = await client.run({ kind: 'decode', recordId: record.id, title: record.title, contextRate: 48000, priority: 'analysis' })
-      smokeAssert(last.channels[0].length === decoded.channels[0].length, 'the job after a cancelled one did not decode the record')
+      smokeAssert(last.type === 'decoded' && last.channels[0].length === decoded.channels[0].length, 'the job after a cancelled one did not decode the record')
 
       // An MP3: streamed in the helper (WebCodecs is there), not handed to Chromium's decoder, and the same samples as
       // the app window's own streaming decode (the deck worker's).
@@ -122,6 +122,7 @@ registerSmokeCheck(
       const importedMp3 = await api.importBuffer(playlist.id, { fileName: 'Smoke Stream.mp3', data: mp3, title: 'Smoke Stream', artists: ['Selector'] })
       mp3Id = importedMp3.id
       const streamed = await client.run({ kind: 'decode', recordId: mp3Id, title: 'Smoke Stream', contextRate: 48000, priority: 'analysis', facts: { format: 'mp3' } })
+      smokeAssert(streamed.type === 'decoded', 'the helper answered the MP3 with Int16 audio')
       smokeAssert(streamed.decoder === 'stream', `the helper decoded the MP3 with ${streamed.decoder ?? 'an unknown decoder'}${streamed.fallback ? ` (${streamed.fallback})` : ''}`)
       smokeAssert(
         streamed.sampleRate === fixture.sampleRate && streamed.channels[0]?.length === fixture.ffmpegFrames,

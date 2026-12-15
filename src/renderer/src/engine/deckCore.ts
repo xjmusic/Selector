@@ -2,13 +2,20 @@
  * The DSP of one deck, free of Web Audio types so it can be unit-tested and
  * wrapped by the AudioWorklet (deck.worklet.ts).
  *
- * The deck plays a pre-stretched buffer. `start` pins one buffer frame to one
+ * The deck plays a record already at the session tempo. Since #16 step 6b it
+ * does not hold that stretched audio: it holds the source window (Int16) and
+ * the stretch plan (a `DeckSource`) and reads the stretched record through a
+ * `StretchedReader`, which synthesises it a block at a time. The *buffer*
+ * frames below are frames of that virtual stretched record, so nothing about
+ * timing changed. `start` pins one buffer frame to one
  * context frame; from then on the *nominal* read position of any context
  * frame is computed from that pin, never accumulated. Every live effect moves
  * the read head away from the nominal position, and releasing it cross-fades
  * back to wherever the nominal position is by then (slip). That is what keeps
  * the automatic mix aligned whatever the human does (README 10).
  */
+
+import { StretchedReader, type DeckSource } from '@dsp/deckSource'
 
 export type DeckEffect = 'none' | 'pitch' | 'brake' | 'scratch' | 'loop'
 
@@ -49,29 +56,13 @@ const SCRATCH_FOLLOW_HZ = 14
  */
 const STANDSTILL_RATE = 0.08
 
-/** 4-point, 3rd-order Hermite (Catmull-Rom) read; frames outside the buffer are silence. */
-function readHermite(channel: Float32Array, length: number, pos: number): number {
-  const i = Math.floor(pos)
-  const t = pos - i
-  if (t === 0) return i >= 0 && i < length ? channel[i] : 0
-  if (i < -2 || i >= length) return 0
-  const y0 = i >= 1 ? channel[i - 1] : 0
-  const y1 = i >= 0 ? channel[i] : 0
-  const y2 = i + 1 < length && i + 1 >= 0 ? channel[i + 1] : 0
-  const y3 = i + 2 < length && i + 2 >= 0 ? channel[i + 2] : 0
-  const c1 = 0.5 * (y2 - y0)
-  const c2 = y0 - 2.5 * y1 + 2 * y2 - 0.5 * y3
-  const c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2)
-  return ((c3 * t + c2) * t + c1) * t + y1
-}
-
 export class DeckCore {
   private readonly outputRate: number
   private readonly fadeInc: number
   private readonly fadeFrames: number
 
-  private left: Float32Array = new Float32Array(0)
-  private right: Float32Array = new Float32Array(0)
+  /** The stretched record, read through its plan (allocation-free once constructed). */
+  private readonly reader = new StretchedReader()
   private length = 0
   /** Buffer frames per output frame: the resampling ratio folded into the read rate. */
   private step = 1
@@ -122,15 +113,15 @@ export class DeckCore {
   }
 
   /**
-   * Loads a buffer. `beatFrames` is the length of one beat in buffer frames
-   * (the buffer is already at the session tempo), used by the loop roll.
+   * Loads a record (null unloads). `beatFrames` is the length of one beat in buffer frames
+   * (the record is read at the session tempo), used by the loop roll.
+   * Not for `process`: checking the source against its plan may allocate the stretcher's window once.
    */
-  load(channels: readonly Float32Array[], bufferRate: number, beatFrames: number): void {
-    if (channels.length === 0) throw new Error('DeckCore.load: no channels')
+  load(source: DeckSource | null, bufferRate: number, beatFrames: number): void {
+    if (source && source.pcm.length === 0) throw new Error('DeckCore.load: no channels')
     if (!(bufferRate > 0)) throw new Error(`DeckCore.load: invalid sample rate ${bufferRate}`)
-    this.left = channels[0]
-    this.right = channels.length > 1 ? channels[1] : channels[0]
-    this.length = Math.min(this.left.length, this.right.length)
+    this.reader.load(source)
+    this.length = this.reader.length
     this.step = bufferRate / this.outputRate
     this.beatFrames = beatFrames > 0 ? beatFrames : bufferRate / 2
     this.vel = this.step
@@ -142,6 +133,21 @@ export class DeckCore {
     this.startCtx = contextFrame
     this.startBuf = bufferFrame
     this.ended = false
+  }
+
+  /**
+   * `start` for a deck that may be audible (Prepare's audition seeking while it plays): the read head as it was fades
+   * out over one fade instead of jumping, and the new one fades in over the fade before `contextFrame` (a cross-fade
+   * when that is now, silence between the two when it is further ahead). The mix engine never re-pins an audible
+   * deck, so it keeps using `start`.
+   */
+  seek(contextFrame: number, bufferFrame: number): void {
+    if (this.gate > 0 && this.length > 0 && Number.isFinite(this.startCtx)) {
+      // `pos` is where the last frame read; with no effect engaged the head moves at the plain step.
+      if (this.effect === 'none') this.vel = this.step
+      this.jump()
+    }
+    this.start(contextFrame, bufferFrame)
   }
 
   /** The deck is silent from `contextFrame` on (the fade-out ends there); null cancels a scheduled stop. */
@@ -284,9 +290,7 @@ export class DeckCore {
     }
     if (this.effectDirty) this.switchEffect(contextFrame)
 
-    const { step, fadeInc, fadeFrames, length } = this
-    const bufL = this.left
-    const bufR = this.right
+    const { step, fadeInc, fadeFrames, reader } = this
     const opensAt = this.startCtx - fadeFrames
     const closesAt = this.stopCtx - fadeFrames
     const pitchK = 1 - Math.exp(-1 / (PITCH_SMOOTH_SEC * this.outputRate))
@@ -354,12 +358,18 @@ export class DeckCore {
       }
 
       const g = this.mainGain * speedGain
-      let l = g === 0 ? 0 : readHermite(bufL, length, this.pos) * g
-      let r = g === 0 ? 0 : readHermite(bufR, length, this.pos) * g
+      let l = 0
+      let r = 0
+      if (g !== 0) {
+        reader.readHermite(this.pos)
+        l = reader.l * g
+        r = reader.r * g
+      }
       if (this.tailGain > 0) {
         const tg = this.tailGain * this.tailSpeedGain
-        l += readHermite(bufL, length, this.tailPos) * tg
-        r += readHermite(bufR, length, this.tailPos) * tg
+        reader.readHermite(this.tailPos)
+        l += reader.l * tg
+        r += reader.r * tg
         this.tailPos += this.tailVel
         this.tailGain = this.tailGain > fadeInc ? this.tailGain - fadeInc : 0
       }

@@ -1,10 +1,16 @@
 /**
- * Pre-rendering of a record for the mix (README 9a): the part of it that can
- * be heard is time-stretched once, offline, to the session tempo. After that
- * one record beat is exactly one master beat and a deck only has to be started
- * on the right sample.
+ * Pre-rendering of a record for the mix (README 9a): for the part of it that
+ * can be heard, the stretcher decides once, offline, how it reaches the
+ * session tempo. After that one record beat is exactly one master beat and a
+ * deck only has to be started on the right sample.
+ *
+ * Since #16 step 6b a prepared deck is the source window (Int16) and the
+ * stretch plan, a `DeckSource`; the deck's worklet synthesises the stretched
+ * record from them as it plays. Its "buffer frames" are frames of that
+ * virtual stretched record, so everything here is as it was.
  */
 import { LATE_RUNWAY_BEATS, audioEndRecordBeat, playableEndRecordBeat } from '@core/timeline'
+import { deckSourceBytes, type DeckSource, type DeckSourceFormat } from '@dsp/deckSource'
 import { frameSpan } from '@dsp/span'
 import type { BeatGrid, Play, RecordId, SelectorRecord } from '@shared/types'
 
@@ -36,8 +42,13 @@ export interface PreparedDeck {
   /** Cache identity: record, analysis, tempo and span. */
   key: string
   recordId: RecordId
-  /** Stretched audio, one or two channels, at `sampleRate`. Exactly at the session tempo. */
-  channels: Float32Array[]
+  /**
+   * The audio: the source window (one or two channels at `sampleRate`) and the plan that stretches it to exactly the
+   * session tempo. Its virtual length (`plan.outLength`) is the length the stretched buffer used to have.
+   */
+  source: DeckSource
+  /** The record's frame (at `sampleRate`) the source window starts on. */
+  firstSourceFrame: number
   sampleRate: number
   targetBpm: number
   /** Length of one beat in buffer frames. */
@@ -132,8 +143,10 @@ export interface PrepareInput {
   play: PlaySpan
   targetBpm: number
   audio: { channels: readonly Float32Array[]; sampleRate: number }
-  /** The stretcher; it may take ownership of (detach) the arrays it is given. */
-  stretch: (channels: Float32Array[], sampleRate: number, ratio: number) => Promise<Float32Array[]>
+  /** Plans the stretch and makes the deck source (`buildDeckSource`); it may take ownership of (detach) the arrays it is given. */
+  build: (channels: Float32Array[], sampleRate: number, ratio: number, format: DeckSourceFormat) => Promise<DeckSource>
+  /** 'int16' (the default, what the app plays) or 'float32' (the reference). */
+  format?: DeckSourceFormat
 }
 
 /** Decoded audio of a record: the whole of it, or (with `startFrame`) a window of it. */
@@ -220,23 +233,29 @@ export function finishPreparedDeck(
   play: PlaySpan,
   targetBpm: number,
   cut: Pick<CutForStretch, 'span' | 'sampleRate'>,
-  channels: Float32Array[],
+  source: DeckSource,
 ): PreparedDeck {
+  const expected = Math.round((cut.span.endFrame - cut.span.startFrame) * cut.span.ratio)
+  if (Number.isFinite(cut.span.endFrame) && source.plan.outLength !== expected) {
+    // A plan made for another span would put every beat in the wrong place without any other sign.
+    throw new Error(`The prepared audio of "${record.title}" is ${source.plan.outLength} frames, its span ${expected}.`)
+  }
   return {
     key: prepareKey(record, play, targetBpm),
     recordId: record.id,
-    channels,
+    source,
+    firstSourceFrame: cut.span.startFrame,
     sampleRate: cut.sampleRate,
     targetBpm,
     beatFrames: cut.span.beatFrames,
     beatZeroFrame: cut.span.beatZeroFrame,
-    bytes: channels.reduce((total, channel) => total + channel.byteLength, 0),
+    bytes: deckSourceBytes(source),
   }
 }
 
 export async function prepareDeckBuffer(input: PrepareInput): Promise<PreparedDeck> {
   const { record, play, targetBpm } = input
   const cut = cutForStretch(record, play, targetBpm, input.audio)
-  const channels = await input.stretch(cut.channels, cut.sampleRate, cut.span.ratio)
-  return finishPreparedDeck(record, play, targetBpm, cut, channels)
+  const source = await input.build(cut.channels, cut.sampleRate, cut.span.ratio, input.format ?? 'int16')
+  return finishPreparedDeck(record, play, targetBpm, cut, source)
 }

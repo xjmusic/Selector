@@ -14,6 +14,7 @@
  *
  * Types only, shared by the three: no Electron, no DOM.
  */
+import type { DeckSource, DeckSourceFormat } from '../dsp/deckSource'
 import type { Play, SelectorRecord } from './types'
 
 /** Who asks; the deck goes first (as at the renderer's heavy-audio slot, engine/memoryBudget.ts). */
@@ -46,20 +47,36 @@ interface DecoderJobBase {
 /** Decode the whole record: Prepare's audition and the analysis. */
 export interface DecodeJob extends DecoderJobBase {
   kind: 'decode'
+  /**
+   * 'int16': answer with an Int16 copy (`decodedInt16`) instead of the Float32 record, at half the size: what
+   * Prepare's audition plays and draws (#16 step 6b). The analysis needs Float32 and leaves it out.
+   */
+  as?: 'float32' | 'int16'
 }
 
-/** Decode, cut the play's span (`cutForStretch`) and stretch it to the session tempo: a deck, ready to schedule. */
+/**
+ * Decode, cut the play's span (`cutForStretch`) and plan its stretch to the session tempo: a deck source (the window,
+ * Int16 by default, and the plan), ready to schedule (#16 step 6b).
+ */
 export interface PrepareJob extends DecoderJobBase {
   kind: 'prepare'
   record: SelectorRecord
   play: Pick<Play, 'startRecordBeat' | 'prime'>
   targetBpm: number
+  /** The source's samples: 'int16' (default) or 'float32' (the reference the null test compares against). */
+  format?: DeckSourceFormat
 }
 
 export type DecoderJob = DecodeJob | PrepareJob
 
 /** Where a job is: the helper says so as it goes (the engine's memory snapshot shows it). */
 export type DecoderStage = 'decoding' | 'stretching'
+
+/** Decoded audio as Int16 (`quantizeToInt16`): one scale per block of INT16_BLOCK frames, shared by the channels. */
+export interface DecodedInt16 {
+  pcm: Int16Array[]
+  scales: Float32Array
+}
 
 /** The span of a prepared deck, as `stretchSpan` gives it: all the renderer needs to finish the deck. */
 export interface PreparedSpan {
@@ -84,7 +101,8 @@ export interface DecoderOrigin {
 export type DecoderMessage =
   | { type: 'progress'; stage: DecoderStage; fraction: number }
   | ({ type: 'decoded'; channels: Float32Array[]; sampleRate: number; durationSec: number } & DecoderOrigin)
-  | ({ type: 'prepared'; channels: Float32Array[]; sampleRate: number; span: PreparedSpan; decodedFrames: number } & DecoderOrigin)
+  | ({ type: 'decodedInt16'; audio: DecodedInt16; sampleRate: number; durationSec: number; peak: number } & DecoderOrigin)
+  | ({ type: 'prepared'; source: DeckSource; sampleRate: number; span: PreparedSpan; decodedFrames: number } & DecoderOrigin)
   | { type: 'error'; message: string }
 
 /** App renderer → helper, over the job's port: the result arrived, the helper may go. */

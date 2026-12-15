@@ -13,11 +13,13 @@
  */
 import { decodeAiff, decodeWav, plainWavSampleRate, sniffAudioFormat } from '@dsp/decode'
 import { streamsFormat } from '@dsp/demux/registry'
+import { quantizeToInt16 } from '@dsp/pcm16'
 import { decodePcmWindow } from '@dsp/pcmWindow'
 import { frameSpan } from '@dsp/span'
 import type { DecoderJobFacts, DecoderPriority } from '@shared/decoder'
 import { audioUrl } from '@shared/ipc'
 import { getDecoderClient, isDecoderUnavailable } from './decoderClient'
+import { discardBuffers } from './discard'
 import { getDeckDspClient, isDspCancelled } from './dspClient'
 import type { DecodeStreamResult } from './dspProtocol'
 import { httpRangeReader } from './rangeReader'
@@ -288,6 +290,7 @@ export async function loadRecordAudio(recordId: RecordId, cacheBust?: string, ti
         },
         options.signal ? { signal: options.signal } : {},
       )
+      if (result.type !== 'decoded') throw new Error('the decode helper answered with Int16 audio')
       // The helper's streaming decoder refused the file: its next load is known to be Chromium's (`decodesOnPlatform`).
       if (result.fallback) noteStreamRefusal(recordDecodeKey(recordId, cacheBust))
       // Transferred from the helper: nothing else refers to these arrays.
@@ -305,6 +308,62 @@ export async function loadRecordAudio(recordId: RecordId, cacheBust?: string, ti
     }
   }
   return loadRecordAudioHere(recordId, cacheBust, title, decodePcmOffThread, options.window ? { window: options.window } : {})
+}
+
+/** A whole record as Int16 (`quantizeToInt16`): what Prepare's audition holds (#16 step 6b). */
+export interface LoadedInt16Audio {
+  /** One or two channels; nothing else refers to them. */
+  pcm: Int16Array[]
+  /** One scale per INT16_BLOCK frames, shared by the channels. */
+  scales: Float32Array
+  sampleRate: number
+  durationSec: number
+  /** Largest absolute sample of the decoded Float32 audio. */
+  peak: number
+}
+
+/**
+ * `loadRecordAudio` as Int16: the helper decodes and quantises, so this renderer receives half the bytes and never
+ * holds the Float32 record (the audition used to hold it next to its own AudioBuffer copy: 460 MB for ten minutes
+ * at 48 kHz, the renderer's peak after step 4b). Without a helper it is decoded and quantised here.
+ */
+export async function loadRecordAudioInt16(recordId: RecordId, cacheBust?: string, title?: string, options: LoadRecordOptions = {}): Promise<LoadedInt16Audio> {
+  const client = getDecoderClient()
+  if (client.available) {
+    try {
+      const result = await client.run(
+        {
+          kind: 'decode',
+          as: 'int16',
+          recordId,
+          ...(cacheBust ? { cacheBust } : {}),
+          ...(title ? { title } : {}),
+          contextRate: decodeSampleRate,
+          priority: options.priority ?? 'audition',
+          ...(options.facts ? { facts: options.facts } : {}),
+        },
+        options.signal ? { signal: options.signal } : {},
+      )
+      if (result.type !== 'decodedInt16') throw new Error('the decode helper answered with Float32 audio')
+      if (result.fallback) noteStreamRefusal(recordDecodeKey(recordId, cacheBust))
+      return { pcm: result.audio.pcm, scales: result.audio.scales, sampleRate: result.sampleRate, durationSec: result.durationSec, peak: result.peak }
+    } catch (error) {
+      if (!isDecoderUnavailable(error)) throw error
+      console.warn(`[decode] no decode helper (${error.message}); decoding ${nameForMessage(recordId, title)} in the app window`)
+    }
+  }
+  const audio = await loadRecordAudioHere(recordId, cacheBust, title)
+  const channels = audio.channels.slice(0, 2)
+  let peak = 0
+  for (const channel of channels) {
+    for (let i = 0; i < channel.length; i++) {
+      const v = channel[i] < 0 ? -channel[i] : channel[i]
+      if (v > peak) peak = v
+    }
+  }
+  const { pcm, scales } = quantizeToInt16(channels)
+  if (audio.owned) discardBuffers(audio.channels)
+  return { pcm, scales, sampleRate: audio.sampleRate, durationSec: audio.durationSec, peak }
 }
 
 /**
