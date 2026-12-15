@@ -94,12 +94,51 @@ How to read it:
   frees at once in Node but not in the built app: AIFF/WAV preparations added 465 / 461 MB (median) in that run,
   more than before. The worker now hands those buffers to the page's buffer bin (`discard.ts`) instead.
 
+## Step 4: windowed WAV/AIFF decode via range reads (`2026-12-15-windows-step4-*.md`)
+
+A WAV or AIFF deck no longer reads or decodes the whole file. The deck worker reads the header with one ranged
+request to the media protocol (`selector-media://`, HTTP `Range`), then only the bytes of the window step 3 defined
+(from a quarter beat before the play's start to a beat after its window end), and decodes them piece by piece into
+arrays the size of the window. The window is exactly the span the stretcher would have cut from the whole record, so
+the worker copies nothing more before the stretch. Same machine, same 15-minute session, back to back: `-before` is
+main (de4c961, steps 1–3), `-after` is the change.
+
+| | before (main) | after | |
+|---|---|---|---|
+| median | 428 MB | 425 MB | WAV/AIFF are 2 of the crate's 9 records, so the session moves little |
+| 95th percentile | 650 MB | 635 MB | |
+| peak | 1,649 MB | 1,598 MB | both: Prepare's audition decode (Chromium) during a preparation, not this step's |
+| time above 500 MB | 11.7% | 12.8% | run-to-run noise: which formats the rerolls pick is random |
+| steady state | 424 MB, decks 278 MB | 425 MB, decks 278 MB | unchanged, as expected (Int16 decks are step 6) |
+| highest point during a blend | 858 MB (an AIFF preparation) | 755 MB (an AIFF preparation) | |
+| WAV/AIFF decoded for the stretcher | 212 MB (the whole record) | 133–134 MB (the window) | |
+| WAV/AIFF preparation added, no blend and no other decode | 294–404 MB (median 322, n = 9) | 161–176 MB (n = 5) | about half |
+| WAV/AIFF preparation added, during a blend | 355 / 420 MB (n = 2) | 306–326 MB (n = 3) | |
+| FLAC / MP3 / Ogg / M4A median added | 525 / 540 / 530 / 1,128 MB | 558 / 541 / 520 / — | Chromium's decoder; step 5 |
+
+How to read it:
+
+- **What a WAV or AIFF preparation holds** is now the decoded window (Float32 at the file's rate, about 133 MB for
+  the crate's 6.25-minute window) plus the stretcher's mono mix and output, never the file (106 MB) or the whole
+  decoded record (212 MB). Its peak, 562–596 MB with two decks held when no blend plays and nothing else decodes, was 577–712 MB. (One AIFF preparation of the after run, at 7:30, overlapped Prepare's audition decode (Chromium) and peaked at 1,044 MB: the audition is step 8's.)
+- **The preparations during a blend add more** (306–326 MB) than those outside one (161–176 MB), in both runs. The
+  floor under them is the highest, with both blend decks held, so less of what the preparation allocates lands
+  in memory the renderer had already freed back to the system; not investigated further here.
+- **No fallback ran:** every WAV and AIFF preparation took the windowed path (the session log would say "reads the
+  whole file" otherwise). The worker's own ranged fetch of `selector-media://` is also checked sample for sample
+  against the whole decode in `pnpm smoke` (demo-records, `windowed-pcm`).
+- **The ledger now reserves the window, not the whole record**, for every format: `estimatePreparationBytes` takes
+  the span's end (step 3) and, for WAV/AIFF, counts the decoded window alone. Its limits (827 / 1,058 MB) are not
+  re-derived in this step: their P is the reference record's worst preparation, which is still a platform decode
+  until step 5.
+
 ## Step 6a: the stretcher split into a plan and an overlap-add (`2026-12-15-windows-step6a-*.md`)
 
 Pure DSP: `timeStretch` is now `planStretch` followed by `synthesizeStretch` and gives the same samples bit for bit
 (`src/dsp/stretchPlan.test.ts`, and 0 mismatching samples over the reference crate in `benchmarks/stretch/`). No
 caller changed, so the app holds exactly what it held; the runs only confirm nothing regressed. Same machine, crate
-and 15-minute session, back to back: `-before` is main (de4c961), `-after` the change.
+and 15-minute session, back to back: `-before` is main (de4c961, steps 1–3), `-after` the change on top of it
+(both measured before step 4 was merged).
 
 | | before (main) | after | |
 |---|---|---|---|

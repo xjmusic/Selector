@@ -5,12 +5,14 @@
  */
 import { analyzeRecord, refreshBeatFeatures, type AnalysisStage } from '@dsp/analyze'
 import { decodeAiff, decodeWav, encodeWav } from '@dsp/decode'
-import { takeSpan } from '@dsp/span'
+import { decodePcmWindow } from '@dsp/pcmWindow'
+import { frameSpan, takeSpan } from '@dsp/span'
 import { timeStretch } from '@dsp/stretch'
 import { synthesizeDemoTrack } from '@dsp/synth'
 import { detectGrid } from '@dsp/tempo'
 import { toMono } from '@dsp/util'
-import type { DspRequest, DspResponse } from './dspProtocol'
+import type { DecodeWindowResult, DspRequest, DspResponse } from './dspProtocol'
+import { httpRangeReader } from './rangeReader'
 
 interface WorkerScope {
   onmessage: ((event: MessageEvent<DspRequest>) => void) | null
@@ -28,6 +30,26 @@ function progressReporter(id: number): (fraction: number, stage?: AnalysisStage)
     if (percent === last) return
     last = percent
     scope.postMessage({ id, type: 'progress', fraction, ...(stage ? { stage } : {}) })
+  }
+}
+
+const fail = (id: number, error: unknown): void => scope.postMessage({ id, type: 'error', message: error instanceof Error ? error.message : String(error) })
+
+/**
+ * The window of a WAV or AIFF file a deck stretches, read by range: only its bytes are fetched, a piece at a time,
+ * and decoded into arrays the size of the window (issue #16, step 4). Asynchronous, unlike every other job here; the
+ * client still sends the next job only after this one answers, and a cancel replaces the worker, which ends the read.
+ */
+async function decodeWindow(id: number, job: { url: string; fromSec: number; toSec: number }): Promise<void> {
+  try {
+    const window = await decodePcmWindow(httpRangeReader(job.url), (layout) => frameSpan(job.fromSec, job.toSec, layout.sampleRate, layout.frames), {
+      // Only what a deck can use is decoded; the rest of a multichannel file is never even converted.
+      maxChannels: 2,
+    })
+    const result: DecodeWindowResult = window
+    scope.postMessage({ id, type: 'result', result }, buffersOf(window.channels))
+  } catch (error) {
+    fail(id, error)
   }
 }
 
@@ -74,6 +96,10 @@ scope.onmessage = (event) => {
         scope.postMessage({ id, type: 'result', result: { channels, sampleRate: decoded.sampleRate } }, buffersOf(channels))
         break
       }
+      case 'decodeWindow': {
+        void decodeWindow(id, job)
+        break
+      }
       case 'synth': {
         const track = synthesizeDemoTrack(job.options)
         const transfer: Transferable[] = buffersOf(track.channels)
@@ -87,6 +113,6 @@ scope.onmessage = (event) => {
       }
     }
   } catch (error) {
-    scope.postMessage({ id, type: 'error', message: error instanceof Error ? error.message : String(error) })
+    fail(id, error)
   }
 }

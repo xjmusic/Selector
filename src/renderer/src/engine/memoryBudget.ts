@@ -36,11 +36,12 @@ export type MemoryTier = 'standard' | 'low'
 export const LOW_TIER_MAX_SYSTEM_BYTES = 8 * 1024 ** 3
 
 /**
- * What one preparation holds at once, from the file's facts. Today's path (v0.1.1, unchanged by this step):
+ * What one preparation holds at once, from the file's facts:
  *
- * 1. **Decode.** The whole file is read into the page, then decoded whole: file bytes + decoded record.
- *    The platform decoder (MP3, M4A, FLAC, Ogg) decodes at the context rate and keeps every channel; the app's own
- *    decoders (WAV, AIFF) decode at the file's rate in the deck worker.
+ * 1. **Decode.** For the platform decoder (MP3, M4A, FLAC, Ogg) the whole file is read into the page, then decoded
+ *    whole at the context rate, every channel: file bytes + decoded record. WAV and AIFF (`windowed`, step 4) are
+ *    read by range in the deck worker and only the span is decoded, at the file's rate, at most two channels: the
+ *    decoded window alone (the file's bytes pass through a piece at a time).
  * 2. **Stretch.** The deck worker holds the decoded record (it is handed the whole of it and reads a view from the
  *    span's start), a mono mix of the span (dropped before the output is allocated, see `timeStretch`) and the
  *    output, two Float32 channels of `span × ratio` frames.
@@ -61,6 +62,17 @@ export interface PreparationEstimateInput {
   spanStartSec: number
   /** Output duration / input duration (record tempo / session tempo). */
   ratio: number
+  /**
+   * Where the span ends in the record, seconds: the window end of step 3 and the lead-out. Undefined (or Infinity):
+   * at the end of the audio.
+   */
+  spanEndSec?: number
+  /**
+   * Step 4: only the span is decoded (WAV and AIFF, read by range in the deck worker), at most two channels, and the
+   * file is never held (its bytes are decoded a piece at a time as they arrive). The decoded window is then the
+   * stretcher's input as it is.
+   */
+  windowed?: boolean
 }
 
 export interface PreparationEstimate {
@@ -83,12 +95,14 @@ export function estimatePreparationBytes(input: PreparationEstimateInput): Prepa
   const channels = Math.max(1, Math.round(input.channels) || 2)
   const durationSec = input.durationSec !== undefined && input.durationSec > 0 ? input.durationSec : UNKNOWN_DURATION_SEC
   const frames = Math.ceil(durationSec * rate)
-  const decodedBytes = frames * channels * F32
-  const spanFrames = Math.max(0, frames - Math.max(0, Math.floor(input.spanStartSec * rate)))
+  const spanStart = Math.min(frames, Math.max(0, Math.floor(input.spanStartSec * rate)))
+  const spanEnd = input.spanEndSec !== undefined && Number.isFinite(input.spanEndSec) ? Math.min(frames, Math.max(spanStart, Math.ceil(input.spanEndSec * rate))) : frames
+  const spanFrames = spanEnd - spanStart
+  const decodedBytes = input.windowed ? spanFrames * Math.min(2, channels) * F32 : frames * channels * F32
   const ratio = input.ratio > 0 && Number.isFinite(input.ratio) ? input.ratio : 1
   const outputBytes = Math.round(spanFrames * ratio) * Math.min(2, channels) * F32
   const monoBytes = spanFrames * F32
-  const decodeStageBytes = Math.max(0, input.fileBytes) + decodedBytes
+  const decodeStageBytes = (input.windowed ? 0 : Math.max(0, input.fileBytes)) + decodedBytes
   const stretchStageBytes = decodedBytes + Math.max(monoBytes, outputBytes)
   return { decodedBytes, decodeStageBytes, stretchStageBytes, outputBytes, peakBytes: Math.max(decodeStageBytes, stretchStageBytes) }
 }

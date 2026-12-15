@@ -17,6 +17,7 @@ import { BANDS, DEFAULT_SETTINGS } from '@shared/types'
 import type { Play, Playlist, RecordAnalysis, SelectorRecord, Transition } from '@shared/types'
 import { getAnalysisCached, loadWaveform, useAnalysis } from '../audio/analysisService'
 import { DEMO_ARTIST, createDemoRecords, type DemoProgress, type DemoSpec } from '../audio/demo'
+import { loadRecordAudio, loadRecordWindow } from '../audio/decode'
 import { getDspClient } from '../audio/dspClient'
 import type { SynthResult } from '../audio/dspProtocol'
 import { registerSmokeCheck, smokeAssert, smokeWaitFor } from '../smoke'
@@ -1083,6 +1084,31 @@ registerSmokeCheck(
         smokeAssert(useAnalysis.getState().jobs[id]?.phase === 'done', 'the analysis job is not marked done')
         const waveform = await loadWaveform(id)
         smokeAssert(waveform && waveform.low.length > 0 && waveform.low.length === waveform.high.length, 'the waveform is missing')
+      }
+
+      // Issue #16, step 4: a deck's window of a WAV record, read by range through the media protocol by the deck
+      // worker itself, is sample for sample that part of the whole decode. This is the only place the worker's own
+      // fetch of selector-media:// (and the protocol's 206 answers to it) is exercised in the built app.
+      {
+        const id = playlist.recordIds[0]
+        const record = useLibrary.getState().library.records.find((r) => r.id === id)
+        smokeAssert(record?.audio?.format === 'wav', `the demo record is ${record?.audio?.format}, not the WAV the windowed decode needs`)
+        const window = await loadRecordWindow(id, { fromSec: 1.25, toSec: 3.5 }, record.audio.importedAt)
+        const whole = await loadRecordAudio(id, record.audio.importedAt, record.title)
+        const start = Math.floor(1.25 * whole.sampleRate)
+        const end = Math.ceil(3.5 * whole.sampleRate)
+        smokeAssert(window.sampleRate === whole.sampleRate, `the window is at ${window.sampleRate} Hz, the whole record at ${whole.sampleRate} Hz`)
+        smokeAssert(window.startFrame === start && window.channels[0].length === end - start, `the window holds frames ${window.startFrame}+${window.channels[0].length}, expected ${start}–${end}`)
+        smokeAssert(window.totalFrames === whole.channels[0].length, `the window says the record has ${window.totalFrames} frames, the whole decode ${whole.channels[0].length}`)
+        smokeAssert(window.channels.length === whole.channels.length, `the window has ${window.channels.length} channels, the record ${whole.channels.length}`)
+        for (let c = 0; c < window.channels.length; c++) {
+          const a = window.channels[c]
+          const b = whole.channels[c]
+          for (let i = 0; i < a.length; i++) {
+            if (!Object.is(a[i], b[start + i])) smokeAssert(false, `the window differs from the whole decode at channel ${c}, frame ${start + i}: ${a[i]} vs ${b[start + i]}`)
+          }
+        }
+        note('windowed-pcm', { frames: end - start, sampleRate: window.sampleRate })
       }
 
       const before = useLibrary.getState().library.records.length

@@ -15,6 +15,13 @@ export type DspJob =
   | { op: 'stretch'; channels: Float32Array[]; sampleRate: number; ratio: number; skipFrames?: number; frames?: number }
   | { op: 'synth'; options: SynthOptions; wav: boolean }
   | { op: 'decode'; bytes: ArrayBuffer; format: 'wav' | 'aiff' }
+  /**
+   * Only a window of a WAV or AIFF file, read by range from `url` (a media-protocol URL) by the worker itself
+   * (issue #16, step 4). `fromSec`/`toSec` are turned into frames with the file's own rate by `frameSpan` (@dsp/span),
+   * the same arithmetic `stretchSpan` uses, so the window is exactly the span a preparation stretches. `toSec` may be
+   * Infinity: to the end of the audio.
+   */
+  | { op: 'decodeWindow'; url: string; fromSec: number; toSec: number }
 
 /** A synthesized track, optionally with its WAV encoding (16-bit PCM). */
 export type SynthResult = SynthTrack & { wav?: ArrayBuffer }
@@ -25,8 +32,19 @@ export interface DecodeResult {
   sampleRate: number
 }
 
+/** A window of a WAV or AIFF file (see the `decodeWindow` job), at the file's own rate, at most two channels. */
+export interface DecodeWindowResult extends DecodeResult {
+  /** The file's frame that `channels[c][0]` is. */
+  startFrame: number
+  /** Frames in the whole file. */
+  totalFrames: number
+  /** Bytes read from the file, header included. */
+  bytesRead: number
+}
+
 export interface DspResults {
   decode: DecodeResult
+  decodeWindow: DecodeWindowResult
   analyze: AnalyzeResult
   refresh: RecordAnalysis
   phase: GridSuggestion
