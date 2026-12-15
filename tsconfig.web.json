@@ -5,5 +5,7 @@
     "jsx": "react-jsx",
     "types": ["vite/client"]
   },
-  "include": ["src/renderer/**/*", "src/shared/**/*", "src/core/**/*", "src/dsp/**/*", "src/preload/api.d.ts"]
+  "include": ["src/renderer/**/*", "src/shared/**/*", "src/core/**/*", "src/dsp/**/*", "src/preload/api.d.ts"],
+  // Benchmarks run in Node only (they spawn ffmpeg); tsconfig.node.json checks them.
+  "exclude": ["src/**/*.bench.test.ts"]
 }
