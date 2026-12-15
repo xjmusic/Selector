@@ -222,7 +222,8 @@ let cueLabel = null
 let golden = null
 
 try {
-  for (let i = 0; i < 150 && !(await page(`!!document.querySelector('[data-testid="app-root"]') && typeof window.__selectorMemoryProbe === 'object'`)); i++) await sleep(200)
+  // Two minutes: the first start on a Windows CI runner (Defender scanning a fresh build) took more than 30 s.
+  for (let i = 0; i < 600 && !(await page(`!!document.querySelector('[data-testid="app-root"]') && typeof window.__selectorMemoryProbe === 'object'`)); i++) await sleep(200)
   if (!(await page(`typeof window.__selectorMemoryProbe === 'object'`))) throw new Error('the memory probe was not installed (is this build older than the probe?)')
 
   log(`importing ${truth.tracks.length} records…`)
