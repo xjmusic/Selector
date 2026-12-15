@@ -177,7 +177,7 @@ machine, by the reviewer:
 | | step 4b (above) | step 4b + step 4 in the helper | |
 |---|---|---|---|
 | renderer median / 95th percentile / peak | 424 / 448 / 909 MB | 426 / 567 / 884 MB | peak again Prepare's audition (an MP3 this time, at 7:34) |
-| renderer time above 500 MB | 4.2% | 7.1% | mostly 7:30–8:05 around Prepare, plus three WAV preparations during blends (~570 MB); one run each |
+| renderer time above 500 MB | 4.2% | 7.1% | 26 s while Prepare was open (7:39–8:06), and 38 s in three blends (4:21, 8:52, 13:22; 9–15 s each) where the next deck (WAV, prepared during the blend) was held beside both playing decks: three decks, ~570 MB. Which record lands in a blend is random; one run each |
 | renderer steady state | 427 MB | 429 MB (decks 284) | |
 | decode helper peak per preparation, median: AIFF / WAV | 414 / 415 MB | 350 / 344 MB | the window instead of the whole file |
 | decode helper, others (FLAC / MP3 / Ogg / M4A) | 619 / 590 / 610 / 1,184 MB | 610 / 587 / 567 / 1,184 MB | unchanged, as expected |
