@@ -401,6 +401,9 @@ if (memoryLines.length > 0) {
       .join('; ')}${memoryLines.length > 6 ? '; …' : ''}`,
   )
 }
+// A record loaded in the app window because no decode helper could start: its decode then counts in the renderer.
+const inWindow = sessionLog.filter((entry) => /in the app window/.test(entry))
+if (inWindow.length > 0) notes.push(`Loaded in the app window instead of a decode helper (${inWindow.length}): ${inWindow.slice(0, 4).map((entry) => `"${entry}"`).join('; ')}${inWindow.length > 4 ? '; …' : ''}`)
 const warnings = sessionLog.filter((entry) => entry.startsWith('warning:'))
 if (warnings.length > 0) notes.push(`Warnings in the session log: ${warnings.slice(0, 8).map((entry) => `"${entry}"`).join('; ')}${warnings.length > 8 ? '; …' : ''}`)
 // The decode helper (issue #16, step 4b): in processes of its own, and byte for byte the app window's output.
