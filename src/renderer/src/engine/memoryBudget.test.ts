@@ -52,6 +52,20 @@ const request = (id: string, bytes: number, extra: Partial<AdmissionRequest> = {
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('estimatePreparationBytes', () => {
+  it('ends the span at the window end, and decodes only the span when streaming (#16, steps 3 and 5)', () => {
+    // An MP3 of the reference crate: 24 MB, 44.1 kHz, the deck from 1:30 to the window end at about 7:47.
+    const mp3 = { ...REFERENCE_PREPARATION, fileBytes: 24 * MB, decodedRate: 44100, spanEndSec: 467 }
+    const whole = estimatePreparationBytes(mp3)
+    const streamed = estimatePreparationBytes({ ...mp3, windowed: true })
+    const spanFrames = Math.ceil(467 * 44100) - 90 * 44100
+    expect(whole.decodedBytes).toBe(600 * 44100 * 2 * 4)
+    expect(streamed.decodedBytes).toBe(spanFrames * 2 * 4)
+    expect(streamed.outputBytes).toBe(whole.outputBytes)
+    expect(streamed.outputBytes).toBe(Math.round(spanFrames * (128 / 126)) * 2 * 4)
+    expect(streamed.peakBytes).toBeLessThan(whole.peakBytes)
+    // A window end past the audio is the end of the audio.
+    expect(estimatePreparationBytes({ ...mp3, spanEndSec: 9e9 }).outputBytes).toBe(estimatePreparationBytes({ ...mp3, spanEndSec: undefined }).outputBytes)
+  })
   it('sizes the reference record from step 1: a 199 MB deck, the decoded record, the larger stage', () => {
     const estimate = estimatePreparationBytes(REFERENCE_PREPARATION)
     // Ten minutes, stereo Float32 at 48 kHz.

@@ -11,6 +11,7 @@ import {
   LEAD_OUT_BEATS,
   bufferFrameOfBeat,
   cutForStretch,
+  decodeWindowFor,
   finishPreparedDeck,
   prepareDeckBuffer,
   prepareKey,
@@ -174,6 +175,46 @@ describe('cutForStretch', () => {
     expect(viaView.channels[0]).toEqual(viaCopy.channels[0])
     expect(viaView.beatZeroFrame).toBe(viaCopy.beatZeroFrame)
     expect(viaView.bytes).toBe(viaCopy.bytes)
+  })
+})
+
+describe('a decoded window (#16, step 5: the streaming decoder decodes only what can play)', () => {
+  const grid = { bpm: 120, firstBeatSec: 0.25 }
+  const rate = 8000
+  const ramp = (from: number, frames: number): Float32Array => Float32Array.from({ length: frames }, (_, i) => from + i)
+  /** The whole record: `beats` beats of the grid and a little more, as a ramp of record frame numbers. */
+  const recordFrames = (beats: number): number => Math.ceil((grid.firstBeatSec + (beats * 60) / grid.bpm) * rate) + 100
+
+  for (const prime of [WHOLE, primeOf(600, 32)]) {
+    it(`cuts the same span, sample for sample, from the window as from the whole record (${prime === WHOLE ? 'to the end' : 'window end'})`, () => {
+      const play = { startRecordBeat: 32, prime }
+      const total = prime === WHOLE ? recordFrames(400) : recordFrames(600)
+      const whole = { channels: [ramp(0, total), ramp(0, total)], sampleRate: rate }
+      const window = decodeWindowFor(record(grid), play)
+      expect(window).not.toBeNull()
+      // What the worker decodes for that window: floor and ceil at the file's rate, as dsp.worker.ts does.
+      const from = Math.floor((window?.fromSec ?? 0) * rate)
+      const to = window?.toSec === undefined ? total : Math.min(total, Math.ceil(window.toSec * rate))
+      const part = { channels: [ramp(from, to - from), ramp(from, to - from)], sampleRate: rate, startFrame: from }
+      const a = cutForStretch(record(grid), play, 126, whole)
+      const b = cutForStretch(record(grid), play, 126, part)
+      expect(b.span).toEqual(a.span)
+      expect(b.channels[0]).toEqual(a.channels[0])
+      const taken = cutForStretch(record(grid), play, 126, part, { take: true })
+      expect(taken.channels[0].subarray(taken.skipFrames, taken.skipFrames + taken.frames)).toEqual(a.channels[0])
+      // Little more than the span is decoded.
+      expect(to - from - a.channels[0].length).toBeLessThanOrEqual(Math.ceil(0.1 * rate) + 2)
+    })
+  }
+
+  it('refuses a window that starts after the span', () => {
+    const play = { startRecordBeat: 32, prime: WHOLE }
+    const late = { channels: [ramp(130_000, 1000)], sampleRate: rate, startFrame: 130_000 }
+    expect(() => cutForStretch(record(grid), play, 126, late)).toThrow(/starts after the part of it that plays/)
+  })
+
+  it('has no window without a grid', () => {
+    expect(decodeWindowFor({ prep: { ...record(grid).prep, grid: undefined } }, { startRecordBeat: 0, prime: WHOLE })).toBeNull()
   })
 })
 

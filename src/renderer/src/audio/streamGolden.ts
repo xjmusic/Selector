@@ -1,0 +1,152 @@
+/**
+ * The golden test of the streaming decoder (issue #16, step 5, owner's Q3): a file decoded through the demuxer and
+ * WebCodecs must come out exactly as Chromium's `decodeAudioData` gives it, which is what every grid was detected
+ * on. Run inside the app, because only there are both decoders the real ones: by the `mp3-stream` smoke check on
+ * the small fixtures, and by scripts/verify-decode.mjs (through the memory probe) on full-length files.
+ *
+ * Both decoders run at the file's own rate (an OfflineAudioContext at that rate does not resample), so the
+ * comparison is sample against sample, with nothing in between that could hide or cause an offset.
+ */
+import { seededRandom } from '@dsp/util'
+import type { AudioFormat } from '@shared/types'
+import { getDeckDspClient } from './dspClient'
+
+export interface GoldenWindow {
+  from: number
+  to: number
+  /** Largest difference to the same frames of the whole streaming decode: 0 when the pre-roll is enough. */
+  maxAbsDiff: number
+}
+
+export interface GoldenResult {
+  sampleRate: number
+  channels: number
+  streamFrames: number
+  platformFrames: number
+  /** Offset of the streaming decode against Chromium's by cross-correlation, in samples: must be 0. */
+  lagSamples: number
+  /** RMS level of the streaming decode less Chromium's, dB: within ±0.01. */
+  levelDiffDb: number
+  /** Largest sample difference at 0 offset, over every channel. */
+  maxAbsDiff: number
+  /** How the demuxer placed the file (its notes). */
+  notes: string[]
+  windows: GoldenWindow[]
+  /** Time of each decode, ms. */
+  streamMs: number
+  platformMs: number
+}
+
+const rms = (signal: Float32Array): number => {
+  let sum = 0
+  for (let i = 0; i < signal.length; i++) sum += signal[i] * signal[i]
+  return Math.sqrt(sum / Math.max(1, signal.length))
+}
+
+/**
+ * Lag L (|L| ≤ maxLag) at which `b[i + L]` best matches `a[i]`, by cross-correlation over one second from the
+ * loudest part of `a` (a quiet stretch correlates with anything).
+ */
+export function bestLag(a: Float32Array, b: Float32Array, rate: number, maxLag = 2048): number {
+  const span = Math.min(rate, Math.max(0, Math.min(a.length, b.length) - 2 * maxLag))
+  if (span <= 0) return 0
+  let start = maxLag
+  let loudest = -1
+  for (let s = maxLag; s + span + maxLag <= a.length && s + span + maxLag <= b.length; s += span) {
+    const level = rms(a.subarray(s, s + span))
+    if (level > loudest) {
+      loudest = level
+      start = s
+    }
+  }
+  let best = Number.NEGATIVE_INFINITY
+  let lag = 0
+  for (let L = -maxLag; L <= maxLag; L++) {
+    let sum = 0
+    for (let i = start; i < start + span; i++) sum += a[i] * b[i + L]
+    if (sum > best) {
+      best = sum
+      lag = L
+    }
+  }
+  return lag
+}
+
+/** Decodes `bytes` both ways (and `windows` random windows by streaming) and compares. Throws if streaming refuses it. */
+export async function compareWithPlatform(bytes: ArrayBuffer, format: AudioFormat, options: { windows?: number; seed?: number } = {}): Promise<GoldenResult> {
+  const dsp = getDeckDspClient()
+  let started = performance.now()
+  const whole = await dsp.decodeWindow({ bytes: bytes.slice(0), format })
+  const streamMs = performance.now() - started
+  if (whole.kind !== 'decoded') throw new Error(`the streaming decoder refused the file: ${whole.reason}`)
+  const rate = whole.sampleRate
+  started = performance.now()
+  const platform = await new OfflineAudioContext(whole.channels.length, 1, rate).decodeAudioData(bytes.slice(0))
+  const platformMs = performance.now() - started
+  if (platform.sampleRate !== rate) throw new Error(`Chromium decoded at ${platform.sampleRate} Hz, the stream is ${rate} Hz`)
+  const reference = Array.from({ length: Math.min(platform.numberOfChannels, whole.channels.length) }, (_, c) => platform.getChannelData(c))
+
+  const lagSamples = bestLag(reference[0], whole.channels[0], rate)
+  let maxAbsDiff = 0
+  let streamEnergy = 0
+  let platformEnergy = 0
+  const n = Math.min(whole.channels[0].length, platform.length)
+  for (let c = 0; c < reference.length; c++) {
+    const a = reference[c]
+    const b = whole.channels[c]
+    for (let i = 0; i < n; i++) {
+      const d = Math.abs(a[i] - b[i])
+      if (d > maxAbsDiff) maxAbsDiff = d
+      streamEnergy += b[i] * b[i]
+      platformEnergy += a[i] * a[i]
+    }
+  }
+  const levelDiffDb = platformEnergy > 0 && streamEnergy > 0 ? 10 * Math.log10(streamEnergy / platformEnergy) : streamEnergy === platformEnergy ? 0 : Number.POSITIVE_INFINITY
+
+  // Windows, as a deck asks for them: each must be the very samples of the whole decode, pre-roll and trims included.
+  const random = seededRandom(options.seed ?? 5)
+  const windows: GoldenWindow[] = []
+  const total = whole.totalFrames
+  for (let k = 0; k < (options.windows ?? 6); k++) {
+    // The first window starts at the very beginning and the last runs to the very end: the trims at both ends.
+    const from = k === 0 ? 0 : Math.floor(random() * total * 0.9)
+    const to = k === (options.windows ?? 6) - 1 ? total : Math.min(total, from + 1 + Math.floor(random() * total * 0.5))
+    const part = await dsp.decodeWindow({ bytes: bytes.slice(0), format, fromSec: from / rate, toSec: to / rate })
+    if (part.kind !== 'decoded') throw new Error(`the streaming decoder refused a window: ${part.reason}`)
+    let diff = 0
+    for (let c = 0; c < part.channels.length; c++) {
+      const piece = part.channels[c]
+      const full = whole.channels[c]
+      for (let i = 0; i < piece.length; i++) {
+        const d = Math.abs(piece[i] - full[part.startFrame + i])
+        if (d > diff) diff = d
+      }
+    }
+    // A window asked for in seconds covers at least the frames asked for.
+    if (part.startFrame > from || part.startFrame + part.channels[0].length < to) diff = Number.POSITIVE_INFINITY
+    windows.push({ from: part.startFrame, to: part.startFrame + part.channels[0].length, maxAbsDiff: diff })
+  }
+  return {
+    sampleRate: rate,
+    channels: whole.channels.length,
+    streamFrames: whole.channels[0].length,
+    platformFrames: platform.length,
+    lagSamples,
+    levelDiffDb,
+    maxAbsDiff,
+    notes: whole.notes,
+    windows,
+    streamMs: Math.round(streamMs),
+    platformMs: Math.round(platformMs),
+  }
+}
+
+/** What the golden test demands; the reasons it fails, none when it passes. */
+export function goldenFailures(result: GoldenResult): string[] {
+  const failures: string[] = []
+  if (result.streamFrames !== result.platformFrames) failures.push(`${result.streamFrames} frames streamed, Chromium decodes ${result.platformFrames}`)
+  if (result.lagSamples !== 0) failures.push(`offset by ${result.lagSamples} samples`)
+  if (!(Math.abs(result.levelDiffDb) <= 0.01)) failures.push(`level differs by ${result.levelDiffDb.toFixed(4)} dB`)
+  for (const window of result.windows) if (window.maxAbsDiff !== 0) failures.push(`window ${window.from}–${window.to} differs from the whole decode by ${window.maxAbsDiff}`)
+  return failures
+}

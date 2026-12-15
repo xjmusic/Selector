@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { encodeWav } from '@dsp/decode'
-import { decodeAudioBytes, loadRecordAudio, nameForMessage, type PcmDecoder } from './decode'
+import { decodeAudioBytes, decodesOnPlatform, loadRecordAudio, nameForMessage, resetStreamRefusals, setDecodeSampleRate, type PcmDecoder, type StreamDecoder } from './decode'
+import type { DecodeWindowResult } from './dspProtocol'
 
 const ID = '3f2b8c1e-7a44-4f0e-9a55-0c1d2e3f4a5b'
 
@@ -133,5 +134,88 @@ describe('decodeAudioBytes: which decoder gets the file', () => {
     const mp3 = new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0, 0xff, 0xfb, 0x90, 0x00]).buffer
     await expect(decodeAudioBytes(mp3, 'audio', decoder)).rejects.toThrow(/^Could not decode the audio/)
     expect(calls).toHaveLength(0)
+  })
+})
+
+describe('decodeAudioBytes: the streaming decoder (#16, step 5)', () => {
+  const mp3 = (): ArrayBuffer => new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0, 0xff, 0xfb, 0x90, 0x00, 1, 2, 3]).buffer
+  const never: PcmDecoder = async () => {
+    throw new Error('not for MP3')
+  }
+  const streaming = (answer: (bytes: ArrayBuffer) => DecodeWindowResult | Error): { stream: StreamDecoder; calls: Parameters<StreamDecoder>[0][] } => {
+    const calls: Parameters<StreamDecoder>[0][] = []
+    return {
+      calls,
+      stream: async (input) => {
+        calls.push(input)
+        const result = answer(input.bytes)
+        if (result instanceof Error) throw result
+        return result
+      },
+    }
+  }
+  /** Chromium's decoder as vitest has none: records what it was given. */
+  const platformGets = (): ArrayBuffer[] => {
+    const given: ArrayBuffer[] = []
+    // The decode context is made once and kept: changing the rate drops it, so the stand-in below is the one used.
+    setDecodeSampleRate(44100)
+    setDecodeSampleRate(48000)
+    vi.stubGlobal(
+      'OfflineAudioContext',
+      class {
+        async decodeAudioData(bytes: ArrayBuffer) {
+          given.push(bytes)
+          const data = new Float32Array(441)
+          return { numberOfChannels: 1, length: 441, sampleRate: 44100, getChannelData: () => data }
+        }
+      },
+    )
+    return given
+  }
+  afterEach(() => resetStreamRefusals())
+
+  it('streams an MP3 window and says where in the record it starts', async () => {
+    const given = platformGets()
+    const { stream, calls } = streaming(() => ({ kind: 'decoded', channels: [new Float32Array(100), new Float32Array(100)], sampleRate: 44100, startFrame: 4410, totalFrames: 441000, notes: [] }))
+    const bytes = mp3()
+    const audio = await decodeAudioBytes(bytes, 'audio', never, { stream, window: { fromSec: 0.1, toSec: 0.2 } })
+    expect(calls).toEqual([{ bytes, format: 'mp3', fromSec: 0.1, toSec: 0.2 }])
+    expect(audio).toMatchObject({ sampleRate: 44100, startFrame: 4410, durationSec: 10, decoder: 'stream' })
+    expect(given).toHaveLength(0)
+  })
+
+  it('takes a refused file the slow way, with the very bytes that came back, and remembers the record', async () => {
+    const given = platformGets()
+    const returned = mp3()
+    const { stream } = streaming(() => ({ kind: 'refused', reason: 'a free-format MP3 stream', bytes: returned }))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    expect(decodesOnPlatform('mp3', 'rec|1')).toBe(true) // no Worker under vitest: no streaming decoder by default
+    const audio = await decodeAudioBytes(mp3(), 'audio', never, { stream, recordKey: 'rec|1' })
+    expect(given).toEqual([returned])
+    expect(audio).toMatchObject({ decoder: 'platform', fallback: 'a free-format MP3 stream', sampleRate: 44100 })
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('the slow way'))
+    warn.mockRestore()
+  })
+
+  it('reads the file again when the worker went down with it, and fails plainly when it cannot', async () => {
+    const given = platformGets()
+    const again = mp3()
+    const { stream } = streaming(() => new Error('The DSP worker crashed'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const audio = await decodeAudioBytes(mp3(), 'audio', never, { stream, refetch: async () => again })
+    expect(given).toEqual([again])
+    expect(audio.fallback).toMatch(/worker failed/)
+    await expect(decodeAudioBytes(mp3(), 'audio of "Low Tide"', never, { stream })).rejects.toThrow('Could not decode the audio of "Low Tide" (mp3): The DSP worker crashed')
+    warn.mockRestore()
+  })
+
+  it('never streams WAV, AIFF or formats without a demuxer', async () => {
+    const { stream, calls } = streaming(() => new Error('not expected'))
+    platformGets()
+    const flac = new Uint8Array([0x66, 0x4c, 0x61, 0x43, 0, 0, 0, 0, 0, 0, 0, 0]).buffer
+    await decodeAudioBytes(flac, 'audio', never, { stream })
+    expect(calls).toHaveLength(0)
+    expect(decodesOnPlatform('wav')).toBe(false)
+    expect(decodesOnPlatform('flac')).toBe(true)
   })
 })
