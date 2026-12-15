@@ -52,7 +52,9 @@ const encode = (name, rate, seconds, codecArgs) => {
 }
 
 const files = []
-const add = (name, about, file) => files.push({ name, about, file })
+// `refuse`: a file the demuxer must refuse (for Chromium's decoder), because Chromium was measured to put it on a
+// timeline the demuxer does not model; the test then checks that it is refused, and says why.
+const add = (name, about, file, refuse = false) => files.push({ name, about, file, refuse })
 log('encoding the test files…')
 add('cbr320', 'CBR 320, 44.1 kHz, Info + LAME tag', encode('cbr320', 44100, 60, ['-b:a', '320k']))
 add('v0', 'VBR V0, 44.1 kHz, Xing + LAME tag, ID3v2.4', encode('v0', 44100, 60, ['-q:a', '0', '-id3v2_version', '4', '-metadata', 'title=V0']))
@@ -85,6 +87,61 @@ add('id3v1', 'VBR V4, ID3v2.3 + ID3v1 tags', encode('id3v1', 44100, 60, ['-q:a',
   const file = join(work, 'truncated.mp3')
   writeFileSync(file, bytes.subarray(0, Math.floor(bytes.length * 0.73) + 7))
   add('truncated', 'CBR 256 cut off mid-frame at 73%', file)
+}
+{
+  // Damage between frames, as in a badly cut or badly downloaded file: the demuxer must resync where FFmpeg does.
+  const bytes = readFileSync(encode('junk-src', 44100, 60, ['-b:a', '192k']))
+  const middle = bytes.indexOf(Buffer.from([0xff, 0xfb]), Math.floor(bytes.length / 2))
+  const junk = Buffer.from(Array.from({ length: 333 }, (_, i) => (i * 37 + 11) & 0x7f))
+  const file = join(work, 'junk.mp3')
+  writeFileSync(file, Buffer.concat([bytes.subarray(0, middle), junk, bytes.subarray(middle)]))
+  add('junk', 'CBR 192 with 333 bytes of junk between two frames', file, true)
+}
+{
+  // Two files of the same stream joined end to end, the second's ID3v2 tag and Info frame in the middle.
+  const a = readFileSync(encode('join-a', 44100, 20, ['-b:a', '256k']))
+  const b = readFileSync(encode('join-b', 44100, 20, ['-b:a', '256k', '-metadata', 'title=Second']))
+  const file = join(work, 'joined.mp3')
+  writeFileSync(file, Buffer.concat([a, b]))
+  add('joined', 'two CBR 256 files joined, a tag and an Info frame in the middle', file, true)
+}
+{
+  // Joined with nothing in between: the second file has no tag and no Info frame, so the stream simply runs on.
+  const a = readFileSync(encode('plain-a', 44100, 20, ['-b:a', '256k']))
+  const b = readFileSync(encode('plain-b', 44100, 20, ['-b:a', '256k', '-write_xing', '0', '-id3v2_version', '0']))
+  const at = b.indexOf(Buffer.from([0xff, 0xfb]))
+  const file = join(work, 'joined-plain.mp3')
+  writeFileSync(file, Buffer.concat([a, b.subarray(at)]))
+  add('joined-plain', 'two CBR 256 streams joined with nothing in between', file, true)
+}
+{
+  // Junk before the first frame (after the ID3v2 tag) and after the last one.
+  const bytes = readFileSync(encode('edges-src', 44100, 30, ['-b:a', '192k']))
+  const first = bytes.indexOf(Buffer.from([0xff, 0xfb]))
+  const junk = (n, seed) => Buffer.from(Array.from({ length: n }, (_, i) => (i * seed + 3) & 0x7f))
+  for (const [name, about, before, after, refuse] of [
+    ['lead-junk', 'CBR 192 with junk between the ID3v2 tag and the first frame', junk(517, 29), Buffer.alloc(0), true],
+    ['lead-zeros', 'CBR 192 with zeros between the ID3v2 tag and the first frame', Buffer.alloc(517), Buffer.alloc(0), true],
+    ['tail-junk', 'CBR 192 with junk after the last frame', Buffer.alloc(0), junk(1031, 13), false],
+  ]) {
+    const file = join(work, `${name}.mp3`)
+    writeFileSync(file, Buffer.concat([bytes.subarray(0, first), before, bytes.subarray(first), after]))
+    add(name, about, file, refuse)
+  }
+}
+{
+  // An APEv2 tag after the audio (some taggers write one).
+  const bytes = readFileSync(encode('ape-src', 44100, 30, ['-q:a', '5']))
+  const ape = Buffer.alloc(64)
+  ape.write('APETAGEX', 0)
+  ape.writeUInt32LE(2000, 8)
+  ape.writeUInt32LE(32, 12)
+  ape.write('APETAGEX', 32)
+  ape.writeUInt32LE(2000, 40)
+  ape.writeUInt32LE(32, 44)
+  const file = join(work, 'ape.mp3')
+  writeFileSync(file, Buffer.concat([bytes, ape]))
+  add('ape', 'VBR V5 with an APEv2 tag after the audio', file)
 }
 if (!flag('--quick')) {
   log('encoding the ten-minute files…')
@@ -188,10 +245,16 @@ try {
     try {
       result = await page(`window.__selectorMemoryProbe.decodeGolden(${JSON.stringify(base64)}, 'mp3', 8)`)
     } catch (error) {
-      result = { failures: [error.message.split('\n')[0]] }
+      const message = error.message.split('\n')[0]
+      result = entry.refuse && /the streaming decoder refused the file/.test(message) ? { failures: [], refused: message } : { failures: [message] }
     }
+    if (entry.refuse && !result.refused) result.failures.push('streamed, but Chromium puts this file on a timeline the demuxer does not model: it must be refused')
     if (result.failures.length > 0) failed++
     rows.push({ ...entry, ...result })
+    if (result.refused) {
+      log(`ok   ${entry.name}: refused, as it must be (${result.refused.replace(/^.*refused the file: /, '')})`)
+      continue
+    }
     log(
       `${result.failures.length === 0 ? 'ok  ' : 'FAIL'} ${entry.name}: ${result.streamFrames ?? '?'}/${result.platformFrames ?? '?'} frames, lag ${result.lagSamples ?? '?'}, level ${result.levelDiffDb?.toFixed(5) ?? '?'} dB, max diff ${result.maxAbsDiff ?? '?'}, ${result.windows?.length ?? 0} windows${result.failures.length ? ` — ${result.failures.join('; ')}` : ''}`,
     )
@@ -206,6 +269,10 @@ if (flag('--markdown')) {
   console.log('\n| file | streamed / Chromium frames | offset | level | largest sample difference | windows identical | stream / Chromium ms |')
   console.log('|---|---|---|---|---|---|---|')
   for (const row of rows) {
+    if (row.refused) {
+      console.log(`| ${row.name} (${row.about}) | refused (Chromium's decoder plays it) | — | — | — | — | — |`)
+      continue
+    }
     const windows = row.windows ? `${row.windows.filter((w) => w.maxAbsDiff === 0).length} of ${row.windows.length}` : '—'
     console.log(
       `| ${row.name} (${row.about}) | ${row.streamFrames ?? '—'} / ${row.platformFrames ?? '—'} | ${row.lagSamples ?? '—'} | ${row.levelDiffDb !== undefined ? `${row.levelDiffDb.toFixed(5)} dB` : '—'} | ${row.maxAbsDiff ?? '—'} | ${windows} | ${row.streamMs ?? '—'} / ${row.platformMs ?? '—'} |`,

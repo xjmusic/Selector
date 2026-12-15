@@ -133,6 +133,40 @@ describe('demuxMp3 refuses what it cannot vouch for', () => {
     flipped[stream.offsets[20] + 3] |= 0xc0
     expect(refusal(flipped)).toMatch(/mono and stereo/)
   })
+  // Each of these was measured to come out of Chromium on another timeline (scripts/verify-decode.mjs).
+  const splice = (bytes: Uint8Array, at: number, insert: Uint8Array): Uint8Array => new Uint8Array([...bytes.subarray(0, at), ...insert, ...bytes.subarray(at)])
+  const junk = Uint8Array.from({ length: 333 }, (_, i) => (i * 37 + 11) & 0x7f)
+  it('anything between the ID3v2 tag and the first frame, even zeros', () => {
+    const bytes = fixture('cbrLame')
+    const start = id3v2Size(bytes, 0)
+    expect(refusal(splice(bytes, start, junk))).toMatch(/before the first frame/)
+    expect(refusal(splice(bytes, start, new Uint8Array(517)))).toMatch(/before the first frame/)
+  })
+  it('junk, a tag or a second Info frame between frames (damaged or joined files)', () => {
+    const bytes = fixture('cbrLame')
+    const stream = demuxMp3(bytes)
+    const middle = stream.offsets[Math.floor(stream.packetCount / 2)]
+    expect(refusal(splice(bytes, middle, junk))).toMatch(/333 bytes that are not audio between two frames/)
+    const tag = Uint8Array.from([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 5, 1, 2, 3, 4, 5])
+    expect(refusal(splice(bytes, middle, tag))).toMatch(/ID3v2 tag between two frames/)
+    // The same file twice, the second's tag cut off: its Info frame comes part-way.
+    expect(refusal(new Uint8Array([...bytes, ...bytes.subarray(id3v2Size(bytes, 0))]))).toMatch(/second Xing\/Info header/)
+  })
+  it('more frames than the Info header counts', () => {
+    const bytes = fixture('cbrLame')
+    const stream = demuxMp3(bytes)
+    // The frames again, no Info frame in front of them: the stream simply runs on past the count.
+    const audio = bytes.subarray(stream.offsets[0], stream.offsets[stream.packetCount])
+    expect(refusal(new Uint8Array([...bytes.subarray(0, stream.offsets[stream.packetCount]), ...audio]))).toMatch(/frames where the Info header counts/)
+  })
+  it('but not junk or tags after the last frame', () => {
+    const bytes = fixture('cbrLame')
+    const stream = demuxMp3(bytes)
+    const tail = new Uint8Array([...bytes, ...junk, 0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 5, 1, 2, 3, 4, 5, ...junk])
+    const withTail = demuxMp3(tail)
+    expect(withTail.packetCount).toBe(stream.packetCount)
+    expect(withTail.removed).toEqual(stream.removed)
+  })
   it('nothing that is audio', () => {
     expect(refusal(new Uint8Array(0))).toMatch(/no MPEG audio/)
     expect(refusal(Uint8Array.from([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 5, 1, 2, 3, 4, 5]))).toMatch(/tags but no audio/)

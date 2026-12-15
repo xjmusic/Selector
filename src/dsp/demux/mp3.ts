@@ -15,11 +15,16 @@
  * - **Without a LAME tag**, or without a Xing/Info frame at all, nothing is removed: every decoded sample is kept,
  *   the decoder's 529-sample delay included. That is what `decodeAudioData` returns, so it is what grids were
  *   detected on.
- * - **A truncated last frame** is not decoded (Chromium's decoder produces nothing for it either).
+ * - **A truncated last frame** is not decoded (Chromium's decoder produces nothing for it either), and anything after
+ *   the last frame (tags, junk) is ignored.
  *
  * Refused, so that they take the slow path rather than risk a shifted timeline: free-format streams (bitrate index
- * 0), Layer I and II, a Fraunhofer VBRI header (not verified against Chromium), and streams whose sample rate,
- * MPEG version or channel count changes part-way (concatenated files).
+ * 0), Layer I and II, a Fraunhofer VBRI header (not verified against Chromium), streams whose sample rate, MPEG
+ * version or channel count changes part-way, and anything but frames between the tags and the last frame. That last
+ * rule was measured: with bytes (even zeros) between the ID3v2 tag and the first frame Chromium ignores the LAME tag
+ * and the timeline moves by about 1,100 samples; with junk, a tag or a second Info frame between frames (damaged or
+ * joined files), or more frames than the Info header counts, Chromium drops or keeps frames by rules not modelled
+ * here (scripts/verify-decode.mjs: junk, joined, joined-plain, lead-junk, lead-zeros).
  *
  * The whole file is in memory, so seeking needs no index: every frame header is read once (header reads only, no
  * decode: about 23,000 frames for ten minutes) and the Xing TOC, which is only approximate, is not used.
@@ -183,6 +188,7 @@ export function demuxMp3(bytes: Uint8Array): Mp3Stream {
   let p = 0
   for (let size = id3v2Size(bytes, p); size > 0; size = id3v2Size(bytes, p)) p += size
   if (p >= bytes.length) throw new DemuxRefusal(p > 0 ? 'the file holds tags but no audio' : 'no MPEG audio frames were found')
+  const audioStart = p
   // The first frame: a header that another frame of the same stream follows.
   const searchEnd = Math.min(bytes.length, p + SYNC_SEARCH_BYTES)
   let first: Mp3FrameHeader | null = null
@@ -196,6 +202,7 @@ export function demuxMp3(bytes: Uint8Array): Mp3Stream {
     if (first) break
   }
   if (!first) throw new DemuxRefusal('no MPEG audio frames were found')
+  if (p !== audioStart) throw new DemuxRefusal(`${p - audioStart} bytes that are not audio before the first frame (Chromium then ignores the gapless info)`)
   const header = first
   if (hasVbriHeader(bytes, p)) throw new DemuxRefusal('a Fraunhofer VBRI header (its gapless handling is not verified against Chromium)')
   const xing = readXingHeader(bytes, p, header)
@@ -204,11 +211,15 @@ export function demuxMp3(bytes: Uint8Array): Mp3Stream {
   // Every audio frame, by header alone.
   const offsets: number[] = []
   const mainBytes: number[] = []
+  /** What came between the last frame and here, when it was not a frame: fine after the audio, refused inside it. */
+  let gap: string | null = null
   while (p + 4 <= bytes.length) {
     const frame = readMp3FrameHeader(bytes, p)
     if (frame && frame.layer === 3 && frame.bitrateKbps > 0 && sameStream(header, frame)) {
       if (frame.channels !== header.channels) throw new DemuxRefusal('the stream changes between mono and stereo')
       if (p + frame.frameBytes > bytes.length) break // a truncated last frame: Chromium decodes nothing for it
+      if (gap) throw new DemuxRefusal(`${gap} between two frames (a damaged or joined file)`)
+      if (readXingHeader(bytes, p, frame)) throw new DemuxRefusal('a second Xing/Info header part-way (joined files)')
       offsets.push(p)
       mainBytes.push(frame.frameBytes - 4 - (frame.crc ? 2 : 0) - frame.sideInfoBytes)
       p += frame.frameBytes
@@ -219,17 +230,23 @@ export function demuxMp3(bytes: Uint8Array): Mp3Stream {
     }
     const tag = id3v2Size(bytes, p)
     if (tag > 0) {
+      // A tag after the audio is fine; one with more audio after it is refused when that audio is reached.
+      gap ??= 'an ID3v2 tag'
       p += tag
       continue
     }
     if (isTrailingTag(bytes, p)) break
-    // Junk between frames: on to the next frame that another one confirms, as FFmpeg's parser resyncs.
+    // Junk: fine after the last frame. If another confirmed frame follows, the frame loop above refuses the file.
     let next = p + 1
     while (next + 4 <= bytes.length && !(bytes[next] === 0xff && confirmedFrameAt(bytes, next))) next++
     if (next + 4 > bytes.length) break
+    gap ??= `${next - p} bytes that are not audio`
     p = next
   }
   if (offsets.length === 0) throw new DemuxRefusal('no MPEG audio frames were found')
+  if (xing?.lame && xing.frames !== null && offsets.length > xing.frames) {
+    throw new DemuxRefusal(`${offsets.length} frames where the Info header counts ${xing.frames} (joined files)`)
+  }
 
   const spf = header.samplesPerFrame
   const count = offsets.length
