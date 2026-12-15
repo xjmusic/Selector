@@ -801,7 +801,7 @@ export interface ProcessMemorySample {
   atMs: number
   /** Chromium's process type: 'Browser' (the main process), 'Tab' (a window), 'GPU', 'Utility' (the audio service among others), … */
   type: string
-  /** For a 'Utility' process, the service it runs (e.g. 'Audio Service'); absent otherwise. */
+  /** For a 'Utility' process, the service it runs (Electron's `serviceName`, e.g. 'audio.mojom.AudioService', else its `name`); absent otherwise. */
   name?: string
   pid: number
   /** True for the renderer of the app's own window, the process the audio engine lives in. */
