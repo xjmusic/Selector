@@ -41,6 +41,7 @@ const actions = (): Parameters<typeof installAppMenu>[0] => ({
   showWelcome: () => void chosen.push('welcome'),
   setTipsVisible: (visible) => void chosen.push(`tips:${visible}`),
   restartTutorial: () => void chosen.push('restart'),
+  showDiagnostics: () => void chosen.push('diagnostics'),
 })
 
 beforeEach(() => {
@@ -118,6 +119,16 @@ describe('installAppMenu', () => {
     expect(chosen).toEqual(['welcome', 'tips:true', 'restart'])
     // The tutorial items come before the link to the project.
     expect(items.findIndex((item) => item.label === 'Resume Tutorial')).toBeLessThan(items.findIndex((item) => String(item.label).endsWith('on GitHub')))
+  })
+
+  it('offers Diagnostics… under Help', () => {
+    installAppMenu(actions())
+    const help = state.template.find((item) => item.role === 'help')
+    const items = Array.isArray(help?.submenu) ? help.submenu : []
+    const diagnostics = items.find((item) => item.label === 'Diagnostics…')
+    expect(diagnostics).toBeDefined()
+    ;(diagnostics?.click as unknown as () => void)()
+    expect(chosen).toEqual(['diagnostics'])
   })
 
   it('ticks Show Tutorial Tips by default', () => {

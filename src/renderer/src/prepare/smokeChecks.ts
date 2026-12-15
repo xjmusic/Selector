@@ -140,7 +140,7 @@ registerSmokeCheck(
       smokeAssert(envelope.some((v) => v > 0.2), 'the low band of the overview is empty')
 
       // --- the audible check: the original audio decodes, plays, and its clicks follow the grid ---
-      const audio = await audition.load(recordId, confirmed.audio?.importedAt)
+      const audio = await audition.load(recordId, confirmed.audio?.importedAt, confirmed.title, confirmed.audio ? { facts: confirmed.audio } : {})
       smokeAssert(audio && Math.abs(audio.durationSec - waveform.durationSec) < 0.05 && audio.peak > 0.05, 'the audition did not decode the audio')
       const meter = confirmed.prep.meter
       smokeAssert(meter, 'the confirmed preparation has no meter')

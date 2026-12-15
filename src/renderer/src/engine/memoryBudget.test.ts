@@ -1,0 +1,433 @@
+import { describe, expect, it } from 'vitest'
+import {
+  AudioMemoryLedger,
+  LOW_TIER_MAX_SYSTEM_BYTES,
+  MB,
+  REFERENCE_DECK_BYTES,
+  REFERENCE_PREPARATION,
+  budgetFor,
+  estimatePreparationBytes,
+  limitFor,
+  waitedForText,
+  type AdmissionRequest,
+  type AudioMemoryBudget,
+  type WaitReason,
+} from './memoryBudget'
+
+const GIB = 1024 ** 3
+
+/** A ledger with a hand-driven clock and poll, so waiting is deterministic. */
+function harness(limitBytes = 1000 * MB) {
+  let now = 0
+  let tick: (() => void) | null = null
+  const budget: AudioMemoryBudget = { tier: 'standard', limitBytes, systemMemoryBytes: null, forced: false }
+  const ledger = new AudioMemoryLedger(budget, {
+    now: () => now,
+    schedulePoll: (poll) => {
+      tick = poll
+      return () => {
+        tick = null
+      }
+    },
+  })
+  return {
+    ledger,
+    /** Moves the clock and runs one poll, as the interval would. */
+    advance(ms: number) {
+      now += ms
+      tick?.()
+    },
+    polling: () => tick !== null,
+  }
+}
+
+const request = (id: string, bytes: number, extra: Partial<AdmissionRequest> = {}): AdmissionRequest => ({
+  entry: { id, kind: 'preparing', bytes, title: id },
+  priority: 'deck',
+  platformDecode: false,
+  ...extra,
+})
+
+/** Lets every settled promise's callbacks run. */
+const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+
+describe('estimatePreparationBytes', () => {
+  it('sizes the reference record from step 1: a 199 MB deck, the decoded record, the larger stage', () => {
+    const estimate = estimatePreparationBytes(REFERENCE_PREPARATION)
+    // Ten minutes, stereo Float32 at 48 kHz.
+    expect(estimate.decodedBytes).toBe(600 * 48000 * 2 * 4)
+    // Step 1 measured the decks of the reference crate at 193–199 MB (Preprime Break at 1:30 to the end).
+    expect(estimate.outputBytes / MB).toBeCloseTo(199, 0)
+    expect(estimate.outputBytes).toBeLessThanOrEqual(REFERENCE_DECK_BYTES)
+    expect(estimate.decodeStageBytes).toBe(106 * MB + estimate.decodedBytes)
+    expect(estimate.stretchStageBytes).toBe(estimate.decodedBytes + estimate.outputBytes)
+    expect(estimate.peakBytes).toBe(Math.max(estimate.decodeStageBytes, estimate.stretchStageBytes))
+  })
+
+  it('is at or above what step 1 measured for the formats the ledger can see, and not wildly so', () => {
+    // WAV and AIFF (the app's own decoders; no Chromium working memory): 372 MB median, 410 MB largest, added by one
+    // preparation of the reference crate's 10-minute 44.1 kHz files (benchmarks/memory/2026-12-15-windows.md). The
+    // engine estimates at the larger of the file and context rates, as it does for real.
+    const wav = estimatePreparationBytes({ ...REFERENCE_PREPARATION, fileBytes: 105.8 * MB, ratio: 124 / 126 })
+    expect(wav.peakBytes).toBeGreaterThanOrEqual(410 * MB)
+    expect(wav.peakBytes).toBeLessThan(1.25 * 372 * MB)
+  })
+
+  it('keeps every channel for the decode and at most two for the stretch', () => {
+    const stereo = estimatePreparationBytes({ ...REFERENCE_PREPARATION, channels: 2 })
+    const six = estimatePreparationBytes({ ...REFERENCE_PREPARATION, channels: 6 })
+    expect(six.decodedBytes).toBe(3 * stereo.decodedBytes)
+    expect(six.outputBytes).toBe(stereo.outputBytes)
+  })
+
+  it('assumes ten minutes when the length is not known yet, and copes with nonsense', () => {
+    const unknown = estimatePreparationBytes({ ...REFERENCE_PREPARATION, durationSec: undefined })
+    expect(unknown.decodedBytes).toBe(estimatePreparationBytes(REFERENCE_PREPARATION).decodedBytes)
+    const odd = estimatePreparationBytes({ fileBytes: -5, durationSec: -1, decodedRate: 0, channels: Number.NaN, spanStartSec: 9e9, ratio: Number.NaN })
+    expect(Number.isFinite(odd.peakBytes)).toBe(true)
+    expect(odd.outputBytes).toBe(0)
+    expect(odd.decodeStageBytes).toBe(odd.decodedBytes)
+  })
+})
+
+describe('budget tiers', () => {
+  it('derives the limits from the measured deck and the reference preparation', () => {
+    const preparation = estimatePreparationBytes(REFERENCE_PREPARATION).peakBytes
+    expect(limitFor('low')).toBe(2 * REFERENCE_DECK_BYTES + preparation)
+    expect(limitFor('standard')).toBeGreaterThan(3 * REFERENCE_DECK_BYTES + preparation)
+    expect(Math.round(limitFor('low') / MB)).toBe(827)
+    expect(Math.round(limitFor('standard') / MB)).toBe(1058)
+  })
+
+  it('puts an "8 GB" machine on the low tier and anything larger on the standard one', () => {
+    expect(budgetFor(7.8 * GIB).tier).toBe('low')
+    expect(budgetFor(LOW_TIER_MAX_SYSTEM_BYTES).tier).toBe('low')
+    expect(budgetFor(16 * GIB).tier).toBe('standard')
+    expect(budgetFor(64 * GIB)).toEqual({ tier: 'standard', limitBytes: limitFor('standard'), systemMemoryBytes: 64 * GIB, forced: false })
+  })
+
+  it('gives unknown memory the standard tier, and honours a forced tier', () => {
+    expect(budgetFor(null)).toMatchObject({ tier: 'standard', systemMemoryBytes: null, forced: false })
+    expect(budgetFor(0).tier).toBe('standard')
+    expect(budgetFor(64 * GIB, 'low')).toMatchObject({ tier: 'low', limitBytes: limitFor('low'), forced: true })
+    expect(budgetFor(4 * GIB, 'standard')).toMatchObject({ tier: 'standard', forced: true })
+  })
+})
+
+describe('AudioMemoryLedger: accounting', () => {
+  it('adds, resizes, re-kinds and releases, and remembers the peak', () => {
+    const { ledger } = harness()
+    ledger.add({ id: 'a', kind: 'deck', bytes: 200 * MB })
+    ledger.add({ id: 'b', kind: 'ready', bytes: 100 * MB })
+    expect(ledger.usedBytes).toBe(300 * MB)
+    ledger.resize('b', 150 * MB)
+    ledger.setKind('b', 'spare')
+    expect(ledger.snapshot().byKind).toMatchObject({ deck: 200 * MB, spare: 150 * MB, ready: 0 })
+    ledger.release('a')
+    ledger.release('a')
+    ledger.resize('missing', 5)
+    expect(ledger.usedBytes).toBe(150 * MB)
+    expect(ledger.peakBytes).toBe(350 * MB)
+    expect(ledger.fits(850 * MB)).toBe(true)
+    expect(ledger.fits(851 * MB)).toBe(false)
+  })
+
+  it('counts each excursion over the limit once', () => {
+    const { ledger } = harness(100 * MB)
+    ledger.add({ id: 'a', kind: 'deck', bytes: 90 * MB })
+    ledger.add({ id: 'b', kind: 'deck', bytes: 20 * MB })
+    ledger.add({ id: 'c', kind: 'deck', bytes: 20 * MB })
+    expect(ledger.snapshot().stats.overBudget).toBe(1)
+    ledger.release('c')
+    ledger.release('b')
+    ledger.add({ id: 'd', kind: 'deck', bytes: 50 * MB })
+    expect(ledger.snapshot().stats.overBudget).toBe(2)
+    expect(ledger.peakBytes).toBe(140 * MB)
+  })
+
+  it('releases every entry of one owner', () => {
+    const { ledger } = harness()
+    ledger.add({ id: 'engine1:deck:1', kind: 'deck', bytes: 1 })
+    ledger.add({ id: 'engine1:prepared:x', kind: 'ready', bytes: 2 })
+    ledger.add({ id: 'audition:1', kind: 'audition', bytes: 4 })
+    ledger.releaseAll('engine1:')
+    expect(ledger.usedBytes).toBe(4)
+  })
+
+  it('starts "this session" again on resetPeak', () => {
+    const { ledger } = harness()
+    ledger.add({ id: 'a', kind: 'deck', bytes: 300 * MB })
+    ledger.release('a')
+    ledger.add({ id: 'b', kind: 'deck', bytes: 10 * MB })
+    ledger.resetPeak()
+    expect(ledger.peakBytes).toBe(10 * MB)
+  })
+})
+
+describe('AudioMemoryLedger: admission', () => {
+  it('admits at once what fits, and reserves it', async () => {
+    const { ledger } = harness()
+    const admission = await ledger.admit(request('p', 400 * MB))
+    expect(admission).toMatchObject({ waitedMs: 0, reasons: [], overBudget: false })
+    expect(ledger.bytesOf('p')).toBe(400 * MB)
+    expect(ledger.snapshot().slot).toEqual({ priority: 'deck', title: 'p' })
+    admission.done()
+    admission.done()
+    expect(ledger.snapshot().slot).toBeNull()
+    // done() gives the slot back; the reservation stays until it is released.
+    expect(ledger.usedBytes).toBe(400 * MB)
+  })
+
+  it('runs one heavy job at a time: the second waits for the first to be done', async () => {
+    const { ledger, advance } = harness()
+    const first = await ledger.admit(request('a', 10 * MB))
+    let second: Awaited<ReturnType<typeof ledger.admit>> | null = null
+    void ledger.admit(request('b', 10 * MB)).then((admission) => (second = admission))
+    await flush()
+    expect(second).toBeNull()
+    advance(1500)
+    await flush()
+    expect(second).toBeNull()
+    first.done()
+    await flush()
+    expect(second).toMatchObject({ waitedMs: 1500, reasons: ['slot'] })
+    expect(ledger.snapshot().stats).toMatchObject({ admissions: 2, waits: 1, longestWaitMs: 1500 })
+  })
+
+  it('lets a deck go before Prepare and the analysis, whoever asked first', async () => {
+    const { ledger } = harness()
+    const holder = await ledger.admit(request('holder', 0))
+    const order: string[] = []
+    const take = (id: string, priority: AdmissionRequest['priority']) =>
+      ledger.admit(request(id, 0, { priority })).then((admission) => {
+        order.push(id)
+        admission.done()
+      })
+    const all = Promise.all([take('analysis', 'analysis'), take('audition', 'audition'), take('deck-1', 'deck'), take('deck-2', 'deck')])
+    holder.done()
+    await all
+    expect(order).toEqual(['deck-1', 'deck-2', 'audition', 'analysis'])
+  })
+
+  it("holds Prepare's audition decode back while the engine prepares a deck (step 1's 1.7 GB peak)", async () => {
+    const { ledger } = harness()
+    const deck = await ledger.admit(request('deck', 430 * MB))
+    const waits: (WaitReason | null)[] = []
+    let audition = false
+    void ledger
+      .admit({ entry: { id: 'audition', kind: 'audition', bytes: 300 * MB }, priority: 'audition', platformDecode: true, onWait: (reason) => waits.push(reason) })
+      .then(() => (audition = true))
+    await flush()
+    expect(audition).toBe(false)
+    expect(waits).toEqual(['slot'])
+    deck.done()
+    await flush()
+    expect(audition).toBe(true)
+    expect(waits).toEqual(['slot', null])
+  })
+
+  it('holds a platform decode back while a blend plays, unless its record is needed soon', async () => {
+    const { ledger, advance } = harness()
+    let blending = true
+    ledger.addBlendSource(() => blending)
+    let urgent = false
+    let platform = false
+    let own = false
+    void ledger.admit(request('own', 0)).then((admission) => {
+      own = true
+      admission.done()
+    })
+    await flush()
+    // The app's own decoders (WAV, AIFF) do not wait for the blend.
+    expect(own).toBe(true)
+    void ledger.admit(request('mp3', 0, { platformDecode: true, urgent: () => urgent })).then((admission) => {
+      platform = true
+      expect(admission.reasons).toEqual(['blend'])
+    })
+    advance(100)
+    await flush()
+    expect(platform).toBe(false)
+    urgent = true
+    advance(100)
+    await flush()
+    expect(platform).toBe(true)
+    expect(ledger.snapshot().stats.platformDecodes).toBe(1)
+    blending = false
+  })
+
+  it('goes ahead when the blend ends, found by the poll', async () => {
+    const { ledger, advance, polling } = harness()
+    let blending = true
+    ledger.addBlendSource(() => blending)
+    let admitted = false
+    void ledger.admit(request('ogg', 0, { platformDecode: true })).then(() => (admitted = true))
+    await flush()
+    expect(polling()).toBe(true)
+    blending = false
+    advance(100)
+    await flush()
+    expect(admitted).toBe(true)
+    expect(polling()).toBe(false)
+  })
+
+  it('lets spares go before waiting for memory, and waits for audio that goes by itself', async () => {
+    const { ledger } = harness(1000 * MB)
+    ledger.add({ id: 'outgoing', kind: 'deck', bytes: 300 * MB })
+    ledger.add({ id: 'current', kind: 'deck', bytes: 300 * MB })
+    ledger.add({ id: 'spare', kind: 'spare', bytes: 200 * MB })
+    const asked: number[] = []
+    ledger.addRoomMaker((shortfall) => {
+      asked.push(shortfall)
+      if (!ledger.has('spare')) return 0
+      ledger.release('spare')
+      return 200 * MB
+    })
+    let admission: Awaited<ReturnType<typeof ledger.admit>> | null = null
+    void ledger.admit(request('next', 430 * MB, { canFreeBytes: () => true })).then((granted) => (admission = granted))
+    await flush()
+    expect(asked[0]).toBe(230 * MB)
+    expect(ledger.has('spare')).toBe(false)
+    expect(admission).toBeNull()
+    // The blend ends; its outgoing deck is handed back.
+    ledger.release('outgoing')
+    await flush()
+    expect(admission).toMatchObject({ reasons: ['memory'], overBudget: false })
+    expect(ledger.usedBytes).toBe(730 * MB)
+    expect(ledger.peakBytes).toBeLessThanOrEqual(ledger.limitBytes)
+  })
+
+  it('never holds a deck back for memory that waiting cannot free: it goes over, counted', async () => {
+    const { ledger } = harness(500 * MB)
+    ledger.add({ id: 'audition', kind: 'audition', bytes: 300 * MB })
+    const admission = await ledger.admit(request('next', 430 * MB, { canFreeBytes: () => false }))
+    expect(admission.overBudget).toBe(true)
+    expect(ledger.peakBytes).toBe(730 * MB)
+    expect(ledger.snapshot().stats.overBudget).toBe(1)
+  })
+
+  it('goes over for a deck that is needed now, even when waiting could free the room', async () => {
+    const { ledger } = harness(500 * MB)
+    ledger.add({ id: 'outgoing', kind: 'deck', bytes: 300 * MB })
+    const admission = await ledger.admit(request('next', 430 * MB, { canFreeBytes: () => true, urgent: () => true }))
+    expect(admission.overBudget).toBe(true)
+  })
+
+  it('keeps Prepare waiting for memory, and admits it once the set lets go of a record', async () => {
+    const { ledger } = harness(500 * MB)
+    ledger.add({ id: 'deck', kind: 'deck', bytes: 400 * MB })
+    const waits: (WaitReason | null)[] = []
+    let admitted = false
+    void ledger
+      .admit({ entry: { id: 'audition', kind: 'audition', bytes: 300 * MB }, priority: 'audition', platformDecode: false, canFreeBytes: () => false, onWait: (r) => waits.push(r) })
+      .then(() => (admitted = true))
+    await flush()
+    expect(admitted).toBe(false)
+    expect(waits).toEqual(['memory'])
+    ledger.resize('deck', 150 * MB)
+    await flush()
+    expect(admitted).toBe(true)
+    expect(ledger.peakBytes).toBeLessThanOrEqual(500 * MB)
+  })
+
+  it('lets Prepare go over the budget when no set is playing and waiting cannot help', async () => {
+    const { ledger, advance } = harness(500 * MB)
+    ledger.add({ id: 'primed', kind: 'ready', bytes: 400 * MB })
+    let setPlaying = true
+    let admitted: Awaited<ReturnType<typeof ledger.admit>> | null = null
+    void ledger
+      .admit({ entry: { id: 'audition', kind: 'audition', bytes: 300 * MB }, priority: 'audition', platformDecode: false, canFreeBytes: () => false, mayExceed: () => !setPlaying })
+      .then((admission) => (admitted = admission))
+    await flush()
+    expect(admitted).toBeNull()
+    setPlaying = false
+    advance(100)
+    await flush()
+    expect(admitted).toMatchObject({ overBudget: true, reasons: ['memory'] })
+  })
+
+  // As Prepare's audition and the analysis ask: without a canFreeBytes of their own (a review found that the
+  // mayExceed above was never consulted for them, and a record too large for the budget waited forever).
+  it('without canFreeBytes, lets a request that may exceed go when no deck holds memory that could go', async () => {
+    const { ledger } = harness(500 * MB)
+    ledger.add({ id: 'kept-audition', kind: 'audition', bytes: 300 * MB })
+    const admission = await ledger.admit({ entry: { id: 'long-mix', kind: 'analysis', bytes: 1400 * MB }, priority: 'analysis', platformDecode: false, mayExceed: () => true })
+    expect(admission.overBudget).toBe(true)
+  })
+
+  it('without canFreeBytes, waits while decks that will go could free the room, then goes when the set has stopped', async () => {
+    const { ledger, advance } = harness(500 * MB)
+    ledger.add({ id: 'deck-a', kind: 'deck', bytes: 200 * MB })
+    ledger.add({ id: 'deck-b', kind: 'deck', bytes: 200 * MB })
+    let admitted: Awaited<ReturnType<typeof ledger.admit>> | null = null
+    void ledger
+      .admit({ entry: { id: 'a', kind: 'analysis', bytes: 300 * MB }, priority: 'analysis', platformDecode: false, mayExceed: () => ledger.bytesOfKind('deck') === 0 })
+      .then((admission) => (admitted = admission))
+    await flush()
+    expect(admitted).toBeNull()
+    // One deck goes: the room is there, within the budget.
+    ledger.release('deck-a')
+    await flush()
+    expect(admitted).toMatchObject({ overBudget: false, reasons: ['memory'] })
+    // Too large for the room the decks could ever free: waits during the set, goes once no deck is held.
+    let large: Awaited<ReturnType<typeof ledger.admit>> | null = null
+    ;(admitted as unknown as Awaited<ReturnType<typeof ledger.admit>>).done()
+    ledger.release('a')
+    void ledger
+      .admit({ entry: { id: 'b', kind: 'analysis', bytes: 900 * MB }, priority: 'analysis', platformDecode: false, mayExceed: () => ledger.bytesOfKind('deck') === 0 })
+      .then((admission) => (large = admission))
+    await flush()
+    expect(large).toBeNull()
+    ledger.release('deck-b')
+    advance(100)
+    await flush()
+    expect(large).toMatchObject({ overBudget: true })
+  })
+
+  it('checks waiting requests against a new budget at once', async () => {
+    const { ledger } = harness(100 * MB)
+    let admitted = false
+    void ledger.admit(request('big', 200 * MB, { priority: 'analysis' })).then(() => (admitted = true))
+    await flush()
+    expect(admitted).toBe(false)
+    ledger.setBudget({ tier: 'standard', limitBytes: 300 * MB, systemMemoryBytes: null, forced: false })
+    await flush()
+    expect(admitted).toBe(true)
+  })
+
+  it('drops a cancelled request from the queue and lets the next one through', async () => {
+    const { ledger, polling } = harness()
+    const holder = await ledger.admit(request('holder', 0))
+    const abort = new AbortController()
+    const cancelled = ledger.admit(request('cancelled', 0, { signal: abort.signal }))
+    let next = false
+    void ledger.admit(request('next', 0)).then(() => (next = true))
+    abort.abort()
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' })
+    holder.done()
+    await flush()
+    expect(next).toBe(true)
+    expect(polling()).toBe(false)
+    await expect(ledger.admit(request('late', 0, { signal: abort.signal }))).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('logs to every listener, and a failing listener stops nobody', () => {
+    const { ledger } = harness()
+    const lines: string[] = []
+    ledger.onLog(() => {
+      throw new Error('boom')
+    })
+    const off = ledger.onLog((line) => lines.push(line))
+    ledger.log('one')
+    off()
+    ledger.log('two')
+    expect(lines).toEqual(['one'])
+  })
+})
+
+describe('waitedForText', () => {
+  it('says what a wait was for in the session log’s words', () => {
+    expect(waitedForText(['blend'])).toBe('the transition to finish')
+    expect(waitedForText(['slot', 'memory'])).toBe('another record to finish loading, then memory')
+    expect(waitedForText([])).toBe('nothing')
+  })
+})

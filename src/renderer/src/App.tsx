@@ -1,8 +1,9 @@
-import { useEffect, type ReactElement } from 'react'
+import { useEffect, useState, type ReactElement } from 'react'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { Icon, type IconName } from './components/Icon'
 import { controlKeepsKey, modalIsOpen } from './components/keyTarget'
 import { Toasts } from './components/Toasts'
+import { DiagnosticsDialog } from './diagnostics/DiagnosticsDialog'
 import { CoachLayer } from './onboarding/CoachLayer'
 import { GuideBar } from './onboarding/GuideBar'
 import { WelcomeFlow } from './onboarding/WelcomeFlow'
@@ -118,6 +119,16 @@ export function App() {
     [],
   )
 
+  // Help → Diagnostics… (read-only, over whatever screen is up).
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
+  useEffect(
+    () =>
+      window.selector.onEvent((event) => {
+        if (event.type === 'menu-command' && event.command === 'show-diagnostics' && !modalIsOpen()) setDiagnosticsOpen(true)
+      }),
+    [],
+  )
+
   // Ctrl/Cmd+1…5 switch screens; ignored while typing so text fields keep their own shortcuts.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -157,6 +168,7 @@ export function App() {
         <CoachLayer />
         <WelcomeFlow />
         <Toasts />
+        {diagnosticsOpen && <DiagnosticsDialog onClose={() => setDiagnosticsOpen(false)} />}
       </ErrorBoundary>
     </div>
   )

@@ -18,6 +18,7 @@ import { DEFAULT_SETTINGS } from '@shared/types'
 import type { Band, BandMove, Play, PlayId, PlaylistId, RecordAnalysis, RecordId, RecordStructure, SelectorRecord, TransitionId, WaveformData } from '@shared/types'
 import { getAnalysisCached, getWaveformCached, loadAnalyses, loadWaveform, pauseBackgroundAnalysis, releaseDecodedAudio, useAnalysis } from '../audio/analysisService'
 import { currentSinkId, registerOutputSink, type OutputFacts } from '../audio/outputDevices'
+import { sharedAudioMemory } from '../engine/audioMemory'
 import { clockFallbackOf } from '../engine/clock'
 import { MixEngine, type DeckState, type EngineMemorySnapshot } from '../engine/MixEngine'
 import { useLibrary } from '../state/library'
@@ -51,6 +52,10 @@ export function getSessionController(): SessionController {
     clockFallback: () => clockFallbackOf(library().appInfo),
     // The output chosen in Settings → Audio; read when the device is opened.
     outputSinkId: currentSinkId,
+    // One ledger and one heavy-audio slot for the decks, Prepare's audition and the analysis (memoryBudget.ts).
+    memory: sharedAudioMemory(),
+    // The smoke run fails if the ledger ever goes over its limit (see the 'memory-budget' smoke check).
+    assertBudget: () => library().appInfo?.smoke === true,
   })
   const mixEngine = engine
   const created = new SessionController({
@@ -192,6 +197,11 @@ export function preparedBytes(): number {
 /** Every buffer of audio the engine holds, by owner (debug only: the memory probe asks); null before the engine exists. */
 export function engineMemorySnapshot(): EngineMemorySnapshot | null {
   return engine?.memorySnapshot() ?? null
+}
+
+/** Smoke runs: why the app's engine saw its audio-memory ledger go over the limit, or null (see `MixEngine.budgetViolation`). */
+export function engineBudgetViolation(): string | null {
+  return engine?.budgetViolation ?? null
 }
 
 // --- lookups ------------------------------------------------------------------

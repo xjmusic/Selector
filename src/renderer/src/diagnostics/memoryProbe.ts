@@ -14,6 +14,8 @@
  */
 import { decodedAudioBytes, isDecodingForAnalysis, refreshForGrid, releaseDecodedAudio } from '../audio/analysisService'
 import { chooseCueDevice, cueCandidates, refreshOutputDevices, useOutputDevices } from '../audio/outputDevices'
+import { sharedAudioMemory } from '../engine/audioMemory'
+import type { AudioMemorySnapshot } from '../engine/memoryBudget'
 import type { EngineMemorySnapshot } from '../engine/MixEngine'
 import { auditionBytes, isAuditionDecoding } from '../prepare/audition'
 import { engineMemorySnapshot, getSessionController, sessionActions, useSession } from '../session/store'
@@ -36,7 +38,18 @@ export interface ProbeSample {
   auditionBytes: number
   /** Decodes outside the engine in flight: Chromium's working memory for them is in the renderer but nowhere to be seen. */
   decodingElsewhere: { analysis: boolean; audition: boolean }
-  session: { status: string; currentPlayId: string | null; upcomingPlayId: string | null; outgoingPlayId: string | null; alert: string | null }
+  session: {
+    status: string
+    currentPlayId: string | null
+    upcomingPlayId: string | null
+    outgoingPlayId: string | null
+    alert: string | null
+    /** The upcoming record is locked in (README 10), and the state of its deck: whether it was ready in time. */
+    locked: boolean
+    upcomingDeck: string | null
+  }
+  /** The audio-memory ledger (engine/memoryBudget.ts), without its entries. */
+  ledger: Omit<AudioMemorySnapshot, 'entries'>
   screen: Screen
 }
 
@@ -50,7 +63,7 @@ export interface ProbeStructure {
 
 export interface MemoryProbe {
   /** The breakdown right now, without the process figures. */
-  snapshot(): Pick<ProbeSample, 'engine' | 'analysisDecodedBytes' | 'auditionBytes' | 'decodingElsewhere'>
+  snapshot(): Pick<ProbeSample, 'engine' | 'analysisDecodedBytes' | 'auditionBytes' | 'decodingElsewhere' | 'ledger'>
   startSampling(intervalMs: number): void
   stopSampling(): void
   /** Samples taken since the last drain (oldest first), and forgets them. */
@@ -89,20 +102,29 @@ const sumOf = (samples: readonly ProcessMemorySample[]): { privateBytes?: number
 
 function sessionBrief(): ProbeSample['session'] {
   const view = useSession.getState()
+  const upcoming = view.upcomingPlayId
   return {
     status: view.status,
     currentPlayId: view.currentPlayId,
-    upcomingPlayId: view.upcomingPlayId,
+    upcomingPlayId: upcoming,
     outgoingPlayId: view.outgoingPlayId,
     alert: view.alert ? `${view.alert.code}: ${view.alert.message}` : null,
+    locked: !!upcoming && view.lock?.playId === upcoming && view.lock.locked,
+    upcomingDeck: upcoming ? (view.decks[upcoming]?.status ?? null) : null,
   }
 }
 
-const breakdown = (): Pick<ProbeSample, 'engine' | 'analysisDecodedBytes' | 'auditionBytes' | 'decodingElsewhere'> => ({
+const ledgerBrief = (): ProbeSample['ledger'] => {
+  const { entries: _entries, ...rest } = sharedAudioMemory().snapshot()
+  return rest
+}
+
+const breakdown = (): Pick<ProbeSample, 'engine' | 'analysisDecodedBytes' | 'auditionBytes' | 'decodingElsewhere' | 'ledger'> => ({
   engine: engineMemorySnapshot(),
   analysisDecodedBytes: decodedAudioBytes(),
   auditionBytes: auditionBytes(),
   decodingElsewhere: { analysis: isDecodingForAnalysis(), audition: isAuditionDecoding() },
+  ledger: ledgerBrief(),
 })
 
 export function installMemoryProbe(): void {

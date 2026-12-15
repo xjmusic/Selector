@@ -12,7 +12,7 @@
  *   → setPlayEnd → (ends by itself) or releaseDeck
  */
 import { discardBuffers } from '../audio/discard'
-import { entriesToEvict, sparesToDrop } from './preparedCache'
+import { sparesToDrop, sparesToEvict } from './preparedCache'
 import { masterBeatOf, recordBeatOf } from '@core/timeline'
 import { BANDS } from '@shared/types'
 import type { Band, Play, PlayId, RecordAnalysis, SelectorRecord, Transition } from '@shared/types'
@@ -35,7 +35,17 @@ import {
   type MasterBus,
 } from './graph'
 import { engineMemoryTotals, type EngineMemorySnapshot, type PreparationMemory } from './memorySnapshot'
-import { cutForStretch, finishPreparedDeck, prepareKey, type CutForStretch, type PreparedDeck } from './prepare'
+import {
+  AudioMemoryLedger,
+  estimatePreparationBytes,
+  megabytesText,
+  secondsText,
+  waitedForText,
+  type Admission,
+  type LedgerKind,
+  type PreparationEstimate,
+} from './memoryBudget'
+import { cutForStretch, finishPreparedDeck, LEAD_IN_BEATS, prepareKey, type CutForStretch, type PreparedDeck } from './prepare'
 
 export type { EngineMemorySnapshot, PreparationMemory } from './memorySnapshot'
 
@@ -45,15 +55,22 @@ export const MIN_START_LEAD_SEC = 0.15
 const AUTOMATION_LEAD_SEC = 0.012
 const STOP_FADE_SEC = 0.06
 /**
- * Stretched records kept ready but not yet on a deck: the upcoming play, and
- * at most one that was rerolled away from (so rerolling back to it is
- * instant). A seven-minute record is about 125 MB once stretched, so this
- * cache is what decides the renderer's memory: v0.1.0 kept three entries or
- * 700 MB and peaked at 929 MB with rerolls over long files. Entries a slot is
- * waiting for are never evicted, whatever the limits say.
+ * A preparation whose play starts within this many beats of now does not wait for a blend to end or for memory
+ * (it still waits its turn for the one heavy-audio slot). 64 beats is 30 s at 126 BPM: twice the lock-in lead
+ * (`Settings.lockLeadBeats`, 32), and some ten times the longest preparation step 1 measured (3.9 s).
  */
-export const MAX_PREPARED_ENTRIES = 2
-export const MAX_PREPARED_BYTES = 280 * 1024 * 1024
+export const URGENT_LEAD_BEATS = 64
+/**
+ * A platform decode does not start this close before a transition either: 8 beats is 3.8 s at 126 BPM, the longest
+ * preparation step 1 measured (3.9 s) give or take, so a decode begun just before a blend does not run into it.
+ */
+export const BLEND_LEAD_BEATS = 8
+/**
+ * A released deck's audio stays in the ledger until the worklet hands it back. A context that is suspended (no
+ * output, SELECTOR_SMOKE_NO_AUDIO=1) or closed never answers; after this long the entry is let go so the ledger
+ * does not wait for audio that will never be returned to it.
+ */
+const RETURN_TIMEOUT_MS = 3000
 /** How often the running clock is checked for an output that has stopped pulling audio. */
 const WATCHDOG_INTERVAL_MS = 250
 /** A clock that has stood still this long while a session plays has lost its output device. */
@@ -144,6 +161,18 @@ export interface MixEngineOptions {
    * runs on a simulated clock.
    */
   clockFallback?: () => ClockFallback
+  /**
+   * The audio-memory ledger this engine reserves in and is admitted by. The app's engine shares the renderer's one
+   * (`sharedAudioMemory`) with Prepare's audition and the analysis; by default an engine has a ledger of its own.
+   */
+  memory?: AudioMemoryLedger
+  /**
+   * Smoke runs only: the ledger must never go over its limit. The first time it does, `budgetViolation` says what
+   * it held, and the smoke run fails on it (src/renderer/src/engine/smokeChecks.ts, 'memory-budget').
+   */
+  assertBudget?: () => boolean
+  /** Tests only: how close to its start a play must be to skip waiting for a blend or memory (`URGENT_LEAD_BEATS`). */
+  urgentLeadBeats?: number
 }
 
 /** A context without a device may never answer `resume()`; the smoke test does not wait for it longer than this. */
@@ -163,6 +192,8 @@ interface PrepareJob {
   /** What the job holds, for `memorySnapshot`; a few assignments per preparation, read only when asked. */
   memory: PreparationMemory
 }
+
+let ledgerPrefixes = 0
 
 interface DeckSlot {
   play: Play
@@ -255,6 +286,18 @@ export class MixEngine {
   private sinkChange: Promise<void> = Promise.resolve()
   /** Released decks whose worklet has not handed their audio back yet (it holds it until then); see `memorySnapshot`. */
   private readonly draining = new Set<DeckChannel>()
+  /** The audio-memory ledger: every deck, prepared record and preparation of this engine is an entry in it. */
+  readonly memory: AudioMemoryLedger
+  /** Prefix of this engine's ledger entries (the shared ledger also holds Prepare's and the analysis'). */
+  private readonly ledgerPrefix = `engine${++ledgerPrefixes}:`
+  private ledgerSeq = 0
+  /** Ledger id of each deck's audio, from `scheduleDeck` until the worklet hands it back. */
+  private readonly deckEntries = new Map<DeckChannel, string>()
+  /** Titles of the prepared records, for the log line that says one was let go. */
+  private readonly preparedTitles = new Map<string, string>()
+  /** See `budgetViolation`. */
+  private violation: string | null = null
+  private readonly urgentLeadBeats: number
 
   constructor(options: MixEngineOptions = {}) {
     this.clockFallback = options.clockFallback ?? (() => 'none')
@@ -264,6 +307,28 @@ export class MixEngine {
     this.outputSinkId = options.outputSinkId ?? (() => '')
     this.masterGain = clamp(options.masterGain ?? 0.9, 0, 1)
     this.contextOptions = options.contextOptions ?? { latencyHint: 'interactive' }
+    this.memory = options.memory ?? new AudioMemoryLedger()
+    this.urgentLeadBeats = options.urgentLeadBeats ?? URGENT_LEAD_BEATS
+    // Spares are only kept while there is room: they are the first thing let go for a preparation.
+    this.memory.addRoomMaker((shortfall) => this.evictSpares(shortfall))
+    // A platform decode waits for the blend to end (see memoryBudget.ts); the engine is who knows there is one.
+    this.memory.addBlendSource(() => this.blending())
+    // Every wait, eviction and over-budget admission goes to the session log, in the engine's voice.
+    this.memory.onLog((message) => this.emit({ type: 'notice', message }))
+    const assertBudget = options.assertBudget
+    if (assertBudget) {
+      this.memory.onOverBudget((snapshot) => {
+        if (!assertBudget() || this.violation !== null) return
+        const held = snapshot.entries.map((entry) => `${entry.kind} ${entry.title ? `"${entry.title}" ` : ''}${megabytesText(entry.bytes)}`).join(', ')
+        this.violation = `the audio-memory ledger went over its limit: ${megabytesText(snapshot.usedBytes)} of ${megabytesText(snapshot.limitBytes)} (${snapshot.tier} tier), holding ${held}`
+        console.error(`[engine] BUDGET ASSERTION: ${this.violation}`)
+      })
+    }
+  }
+
+  /** Smoke runs only (`assertBudget`): why the ledger went over its limit, the first time it did; null while it has not. */
+  get budgetViolation(): string | null {
+    return this.violation
   }
 
   // --- lifecycle ----------------------------------------------------------------
@@ -463,6 +528,7 @@ export class MixEngine {
     this.unwatchOutput()
     this.clock = null
     this.releaseAll()
+    for (const key of [...this.prepared.keys()]) this.memory.release(this.preparedEntryId(key))
     this.prepared.clear()
     this.incomingByPlay.clear()
     this.outgoingByPlay.clear()
@@ -474,6 +540,8 @@ export class MixEngine {
     await context?.close().catch(() => undefined)
     // A closed context's worklet answers nothing more; whatever it held went with it.
     this.draining.clear()
+    this.deckEntries.clear()
+    this.memory.releaseAll(this.ledgerPrefix)
   }
 
   // --- clock --------------------------------------------------------------------
@@ -721,9 +789,9 @@ export class MixEngine {
         fileBytes: 0,
         decodedBytes: 0,
       }
-      // Room is made before the new audio is built rather than after: the build itself peaks at about three times
-      // the size of the result (decoded record, cut, stretched), on top of whatever is being kept.
-      this.trimSpares(MAX_PREPARED_ENTRIES - 1)
+      // What this preparation holds, in the ledger from its admission to its end: first the estimate, then the
+      // actual sizes as they become known. The stretched record that comes out of it is an entry of its own.
+      const entryId = `${this.ledgerPrefix}preparing:${++this.ledgerSeq}`
       const build = async (): Promise<PreparedDeck> => {
         // The decoded record (about 160 MB for seven minutes) is only needed as the stretcher's input. It is handed
         // to the worker itself, never copied here, and goes when that worker is replaced after the job.
@@ -747,6 +815,11 @@ export class MixEngine {
           discardBuffers(cut.channels)
           throw new DOMException('Preparation was cancelled.', 'AbortError')
         }
+        // From the estimate to what the stretch will really hold: the decoded record, plus its output.
+        const spanFrames = Math.max(0, cut.channels[0].length - cut.skipFrames)
+        // (Audio that is not owned stays with whoever loaded it; this preparation holds only its own copy.)
+        const kept = cut.channels.reduce((total, channel) => total + channel.byteLength, 0)
+        this.memory.resize(entryId, kept + Math.max(spanFrames * 4, Math.round(spanFrames * cut.span.ratio) * cut.channels.length * 4))
         for (const listener of progress) listener(LOAD_SHARE)
         memory.stage = 'stretching'
         const channels = await this.dsp.stretch(
@@ -764,7 +837,9 @@ export class MixEngine {
           discardBuffers(prepared.channels)
           throw new DOMException('Preparation was cancelled.', 'AbortError')
         }
-        this.remember(prepared)
+        // The reservation becomes the stretched record: one entry goes as the other comes, never both at once.
+        this.memory.release(entryId)
+        this.remember(prepared, record.title)
         return prepared
       }
       const promise = (async (): Promise<PreparedDeck> => {
@@ -778,10 +853,16 @@ export class MixEngine {
           finished = resolve
         })
         await before
+        let admission: Admission | null = null
         try {
           if (abort.signal.aborted) throw new DOMException('Preparation was cancelled.', 'AbortError')
+          // Then the renderer's one heavy-audio slot (Prepare's audition and the analysis queue for it too), and
+          // room in the budget: see memoryBudget.ts.
+          admission = await this.admitPreparation(entryId, record, play, targetBpm, abort.signal)
           return await build()
         } finally {
+          admission?.done()
+          this.memory.release(entryId)
           finished()
         }
       })()
@@ -815,6 +896,88 @@ export class MixEngine {
   }
 
   /**
+   * Waits for the preparation's turn at the heavy-audio slot and for room in the budget, then reserves what it is
+   * estimated to hold. Says in the session log what it waited for, and when it went over the budget.
+   */
+  private async admitPreparation(entryId: string, record: SelectorRecord, play: Play, targetBpm: number, signal: AbortSignal): Promise<Admission> {
+    const estimate = this.estimatePreparation(record, play, targetBpm)
+    const format = record.audio?.format
+    // WAV and AIFF are read by the app's own decoders (decode.ts); everything else by Chromium's, whose working
+    // memory the ledger cannot see.
+    const platformDecode = format !== 'wav' && format !== 'aiff'
+    const startBeat = masterBeatOf(play, play.startRecordBeat)
+    const admission = await this.memory.admit({
+      entry: { id: entryId, kind: 'preparing', bytes: estimate.peakBytes, recordId: record.id, title: record.title },
+      priority: 'deck',
+      platformDecode,
+      signal,
+      // Before the session starts nothing plays that could end, and the first records are needed at once.
+      urgent: () => !this.clock || startBeat - this.nowMasterBeat() < this.urgentLeadBeats,
+      canFreeBytes: (shortfall) => this.releasableDeckBytes(startBeat) >= shortfall,
+    })
+    const name = `"${record.title}"`
+    if (admission.reasons.length > 0) this.memory.log(`Loading ${name} waited ${secondsText(admission.waitedMs)} for ${waitedForText(admission.reasons)}.`)
+    if (admission.overBudget) {
+      this.memory.log(
+        `Loading ${name} went over the audio-memory budget (${megabytesText(this.memory.usedBytes)} of ${megabytesText(this.memory.limitBytes)}): what is held is still needed by the set.`,
+      )
+    }
+    return admission
+  }
+
+  /** What preparing this play will hold at once, the bytes its preparation reserves (see `estimatePreparationBytes`). */
+  estimatePreparation(record: SelectorRecord, play: Play, targetBpm: number): PreparationEstimate {
+    const audio = record.audio
+    const grid = record.prep.grid
+    const contextRate = this.context?.sampleRate ?? 48000
+    const fileRate = audio?.sampleRate ?? contextRate
+    // The platform decoder works at the context rate, the app's own at the file's: the larger is the safe guess.
+    const decodedRate = Math.max(contextRate, fileRate)
+    return estimatePreparationBytes({
+      fileBytes: audio?.sizeBytes ?? 0,
+      ...(audio?.durationSec ? { durationSec: audio.durationSec } : {}),
+      decodedRate,
+      channels: audio?.channels ?? 2,
+      spanStartSec: grid ? grid.firstBeatSec + ((play.startRecordBeat - LEAD_IN_BEATS) * 60) / grid.bpm : 0,
+      ratio: grid && targetBpm > 0 ? grid.bpm / targetBpm : 1,
+    })
+  }
+
+  /**
+   * Deck audio that will go by itself before a play starting on master beat `startBeat` is needed: decks being
+   * handed back, decks that have ended, and decks whose play ends by then (the outgoing deck of a blend).
+   */
+  private releasableDeckBytes(startBeat: number): number {
+    let bytes = 0
+    for (const channel of this.draining) bytes += this.memory.bytesOf(this.deckEntries.get(channel) ?? '')
+    for (const slot of this.slots.values()) {
+      const channel = slot.channel
+      if (!channel) continue
+      if (slot.status === 'ended' || masterBeatOf(slot.play, slot.play.endRecordBeat) <= startBeat) bytes += this.memory.bytesOf(this.deckEntries.get(channel) ?? '')
+    }
+    return bytes
+  }
+
+  /**
+   * A blend is playing, or is about to: two decks sound, or a transition between two decks on the worklet runs
+   * from now or starts within BLEND_LEAD_BEATS. The second half matters: the record after next is added to the plan
+   * as the blend begins, a moment before the incoming deck reports that it plays, and its preparation would
+   * otherwise start its decode on top of the blend (seen in the first measurement of this step).
+   */
+  private blending(): boolean {
+    const clock = this.clock
+    if (!clock) return false
+    const now = this.nowMasterBeat()
+    for (const transition of this.incomingByPlay.values()) {
+      if (!this.slots.get(transition.fromPlayId)?.channel || !this.slots.get(transition.toPlayId)?.channel) continue
+      if (transition.startMasterBeat - BLEND_LEAD_BEATS <= now && now < transition.endMasterBeat) return true
+    }
+    let audible = 0
+    for (const [playId, slot] of this.slots) if (slot.channel && this.getDeckState(playId)?.audible) audible++
+    return audible >= 2
+  }
+
+  /**
    * Drops every prepared record no play is waiting for: the ones kept for a
    * reroll back. Called when they can no longer be played at once (the next
    * record is locked in) or when nobody is about to start a session.
@@ -830,6 +993,10 @@ export class MixEngine {
     return inUse
   }
 
+  private preparedEntryId(key: string): string {
+    return `${this.ledgerPrefix}prepared:${key}`
+  }
+
   /**
    * Drops a prepared record no play is waiting for and frees its audio at
    * once. (A deck that is playing took the arrays with it when it was
@@ -839,8 +1006,12 @@ export class MixEngine {
     const entry = this.prepared.get(key)
     if (!entry) return
     this.prepared.delete(key)
+    this.preparedTitles.delete(key)
     const held = [...this.slots.values()].some((slot) => slot.prepared === entry && slot.status !== 'scheduled')
-    if (!held) discardBuffers(entry.channels)
+    if (!held) {
+      discardBuffers(entry.channels)
+      this.memory.release(this.preparedEntryId(key))
+    }
   }
 
   /** Keeps at most `keep` prepared records that no play is waiting for, the most recently used ones. */
@@ -855,11 +1026,41 @@ export class MixEngine {
     return bytes
   }
 
-  private remember(prepared: PreparedDeck): void {
+  private remember(prepared: PreparedDeck, title: string): void {
     this.prepared.delete(prepared.key)
     this.prepared.set(prepared.key, prepared)
+    this.preparedTitles.set(prepared.key, title)
+    this.memory.add({ id: this.preparedEntryId(prepared.key), kind: 'ready', bytes: prepared.bytes, recordId: prepared.recordId, title })
+    this.settleSpares()
+  }
+
+  /**
+   * Brings the ledger's view of the prepared records up to date (a record no play waits for any more is a spare)
+   * and keeps spares only while there is room for them: never on the low tier, and on the standard tier only
+   * within the limit. Called whenever a play stops waiting for a record or a new one is prepared.
+   */
+  private settleSpares(): void {
+    const inUse = this.preparedInUse()
+    for (const key of this.prepared.keys()) this.memory.setKind(this.preparedEntryId(key), inUse.has(key) ? 'ready' : ('spare' satisfies LedgerKind))
+    if (this.memory.budget.tier === 'low') this.evictSpares(Number.POSITIVE_INFINITY)
+    else this.evictSpares(this.memory.usedBytes - this.memory.limitBytes)
+  }
+
+  /** Lets go of spares, least recently used first, until `bytes` are freed. Each one is logged. Returns what was freed. */
+  private evictSpares(bytes: number): number {
+    if (!(bytes > 0)) return 0
     const entries = [...this.prepared.values()].map((entry) => ({ key: entry.key, bytes: entry.bytes }))
-    for (const key of entriesToEvict(entries, this.preparedInUse(), { maxEntries: MAX_PREPARED_ENTRIES, maxBytes: MAX_PREPARED_BYTES })) this.forget(key)
+    let freed = 0
+    for (const key of sparesToEvict(entries, this.preparedInUse(), bytes)) {
+      const entry = this.prepared.get(key)
+      if (!entry) continue
+      const title = this.preparedTitles.get(key)
+      this.forget(key)
+      freed += entry.bytes
+      this.memory.noteEviction()
+      this.memory.log(`Not keeping ${title ? `"${title}"` : 'a record'} for a reroll back: memory is tight on this computer.`)
+    }
+    return freed
   }
 
   // --- scheduling ---------------------------------------------------------------
@@ -914,7 +1115,15 @@ export class MixEngine {
     slot.channel = channel
     slot.status = 'scheduled'
     // The audio now belongs to the worklet; the main thread keeps no second copy, unless another play still needs it.
-    if (!shared) this.prepared.delete(prepared.key)
+    if (!shared) {
+      this.prepared.delete(prepared.key)
+      this.preparedTitles.delete(prepared.key)
+      this.memory.release(this.preparedEntryId(prepared.key))
+    }
+    // The deck's audio is in the ledger until the worklet hands it back (or a copy, for a second play of one record).
+    const deckEntry = `${this.ledgerPrefix}deck:${++this.ledgerSeq}`
+    this.deckEntries.set(channel, deckEntry)
+    this.memory.add({ id: deckEntry, kind: 'deck', bytes: channel.audioBytes, recordId: slot.record.id, title: slot.record.title })
     delete slot.prepared
     channel.graph.output.connect(master.input)
     channel.incoming = this.incomingByPlay.get(play.id)
@@ -955,11 +1164,29 @@ export class MixEngine {
       channel.stopNow()
       const tail = slot.usedEcho && this.clock ? echoTailSec(60 / this.clock.targetBpm) : 0
       this.draining.add(channel)
-      setTimeout(() => channel.dispose(() => this.draining.delete(channel)), (DECK_FADE_SEC * 4 + tail) * 1000)
+      setTimeout(() => {
+        const returned = (): void => {
+          clearTimeout(giveUp)
+          this.draining.delete(channel)
+          this.releaseDeckEntry(channel)
+        }
+        // A worklet that never answers (its context suspended or closed) must not hold the ledger forever.
+        const giveUp = setTimeout(() => this.releaseDeckEntry(channel), RETURN_TIMEOUT_MS)
+        channel.dispose(returned)
+      }, (DECK_FADE_SEC * 4 + tail) * 1000)
     }
     this.incomingByPlay.delete(playId)
     this.outgoingByPlay.delete(playId)
+    // A record prepared for this play and not on a deck yet is now a spare, kept only if there is room for it.
+    if (this.prepared.size > 0) this.settleSpares()
     this.emit({ type: 'deck-released', playId })
+  }
+
+  private releaseDeckEntry(channel: DeckChannel): void {
+    const id = this.deckEntries.get(channel)
+    if (id === undefined) return
+    this.deckEntries.delete(channel)
+    this.memory.release(id)
   }
 
   private releaseAll(): void {

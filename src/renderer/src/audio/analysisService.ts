@@ -17,7 +17,9 @@ import type { BeatGrid, GridSuggestion, RecordAnalysis, RecordId, SelectorRecord
 import type { AnalysisStage } from '@dsp/analyze'
 import { useLibrary } from '../state/library'
 import { TaggedLru, analysisAttemptKey, analysisNeedOf } from './analysisCache'
-import { loadRecordAudio, type LoadedAudio } from './decode'
+import { getDecodeSampleRate, loadRecordAudio, type LoadedAudio } from './decode'
+import { sharedAudioMemory } from '../engine/audioMemory'
+import { estimatePreparationBytes } from '../engine/memoryBudget'
 import { getDspClient } from './dspClient'
 
 export type AnalysisPhase = 'queued' | 'decoding' | 'analysing' | 'saving' | 'done' | 'error'
@@ -193,15 +195,36 @@ const DECODED_KEEP_MS = 45_000
 let decoded: { key: string; audio: LoadedAudio } | null = null
 let decodedTimer: ReturnType<typeof setTimeout> | undefined
 
+/** The kept record's entry in the audio-memory ledger (engine/memoryBudget.ts). */
+const KEPT_ENTRY = 'analysis:kept'
+
 /**
  * Lets go of the decoded record kept for grid nudges (about 160 MB for seven
  * minutes of audio). Called when a session starts: its memory is needed for
- * the decks, and nobody nudges a grid in that moment.
+ * the decks, and nobody nudges a grid in that moment. Also what the ledger asks
+ * for first when a deck needs room.
  */
 export function releaseDecodedAudio(): void {
   decoded = null
   if (decodedTimer !== undefined) clearTimeout(decodedTimer)
   decodedTimer = undefined
+  sharedAudioMemory().release(KEPT_ENTRY)
+}
+
+let roomMakerInstalled = false
+/** The kept record is a cache: it is let go before a deck waits for memory (it is nobody's audio but a nudge's). */
+function installRoomMaker(): void {
+  if (roomMakerInstalled) return
+  roomMakerInstalled = true
+  const ledger = sharedAudioMemory()
+  ledger.addRoomMaker(() => {
+    const freed = ledger.bytesOf(KEPT_ENTRY)
+    if (freed === 0) return 0
+    releaseDecodedAudio()
+    ledger.noteEviction()
+    ledger.log('Let go of the record kept for grid nudges in Prepare: the set needed the memory.')
+    return freed
+  })
 }
 
 /** Decodes for analysis in flight (debug only: the memory probe reports them, since the decoder's memory is invisible). */
@@ -217,21 +240,60 @@ export function isDecodingForAnalysis(): boolean {
   return decodesInFlight > 0
 }
 
+let analysisDecodes = 0
+
+/**
+ * Decodes a record for the analysis, in its turn at the renderer's one heavy-audio slot: after any deck being
+ * prepared for a set and after Prepare's audition, never at the same time as either (step 1 of issue #16 measured
+ * two whole-file decodes at once as the renderer's worst moment). Only the decode holds the slot; what the analysis
+ * worker does with the result afterwards does not (step 8 of the issue moves that under the ledger).
+ */
+async function decodeForAnalysis(record: SelectorRecord): Promise<LoadedAudio> {
+  installRoomMaker()
+  const ledger = sharedAudioMemory()
+  const facts = record.audio
+  const estimate = estimatePreparationBytes({
+    fileBytes: facts?.sizeBytes ?? 0,
+    ...(facts?.durationSec ? { durationSec: facts.durationSec } : {}),
+    decodedRate: Math.max(getDecodeSampleRate(), facts?.sampleRate ?? 0),
+    channels: facts?.channels ?? 2,
+    spanStartSec: 0,
+    ratio: 1,
+  })
+  const id = `analysis:decode:${++analysisDecodes}`
+  const admission = await ledger.admit({
+    entry: { id, kind: 'analysis', bytes: estimate.decodeStageBytes, recordId: record.id, title: record.title },
+    priority: 'analysis',
+    platformDecode: facts?.format !== 'wav' && facts?.format !== 'aiff',
+    // With no deck on a worklet no set is playing, and nothing that is held will go by itself: a record too long
+    // for the budget (an hour-long mix on the low tier) is decoded over it rather than never. During a set it waits.
+    mayExceed: () => ledger.bytesOfKind('deck') === 0,
+  })
+  try {
+    return await loadRecordAudio(record.id, record.audio?.importedAt, record.title)
+  } finally {
+    admission.done()
+    ledger.release(id)
+  }
+}
+
 async function decodedAudioOf(record: SelectorRecord): Promise<LoadedAudio> {
   const key = `${record.id}|${record.audio?.importedAt ?? ''}`
   if (decoded?.key !== key) {
-    decoded = null
+    releaseDecodedAudio()
     decodesInFlight++
     try {
-      decoded = { key, audio: await loadRecordAudio(record.id, record.audio?.importedAt, record.title) }
+      decoded = { key, audio: await decodeForAnalysis(record) }
     } finally {
       decodesInFlight--
     }
+    sharedAudioMemory().add({ id: KEPT_ENTRY, kind: 'analysis', bytes: decodedAudioBytes(), recordId: record.id, title: record.title })
   }
   if (decodedTimer !== undefined) clearTimeout(decodedTimer)
   decodedTimer = setTimeout(() => {
     decoded = null
     decodedTimer = undefined
+    sharedAudioMemory().release(KEPT_ENTRY)
   }, DECODED_KEEP_MS)
   return decoded.audio
 }

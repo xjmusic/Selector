@@ -733,3 +733,20 @@
 .output-picker-warn {
   color: var(--warn);
 }
+
+/* Help → Diagnostics…: a plain two-column breakdown, figures right-aligned. */
+.diagnostics-table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.diagnostics-table td {
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border);
+}
+.diagnostics-table td.num {
+  text-align: right;
+}
+.diagnostics-counters {
+  margin: 0;
+  padding-left: var(--space-4);
+}

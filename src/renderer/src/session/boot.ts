@@ -5,6 +5,7 @@
  * settings from the first screen on. Opens no audio device.
  */
 import { startOutputDevices } from '../audio/outputDevices'
+import { configureAudioMemory } from '../engine/audioMemory'
 import { useLibrary } from '../state/library'
 import './outputSmokeChecks'
 import './smokeChecks'
@@ -14,6 +15,8 @@ void useLibrary
   .getState()
   .init()
   .then(() => {
+    // The audio-memory budget follows this machine's memory (or the tier a test forced) before anything is loaded.
+    configureAudioMemory(useLibrary.getState().appInfo)
     getSessionController()
     // Only for the memory measurements (scripts/verify-memory.mjs); a chunk of its own, never loaded otherwise.
     if (useLibrary.getState().appInfo?.memoryProbe) {

@@ -26,6 +26,8 @@ interface SmokeCheck {
   name: string
   run: () => Promise<void>
   timeoutMs: number
+  /** Runs after every other check: for assertions about the whole run (the audio-memory ledger's peak). */
+  last?: boolean
 }
 
 declare global {
@@ -38,8 +40,8 @@ const DEFAULT_TIMEOUT_MS = 15000
 const checks: SmokeCheck[] = []
 
 /** Registers a check. A name registered twice (e.g. by hot reload) replaces the earlier one in place. */
-export function registerSmokeCheck(name: string, run: () => Promise<void>, timeoutMs: number = DEFAULT_TIMEOUT_MS): void {
-  const check: SmokeCheck = { name, run, timeoutMs }
+export function registerSmokeCheck(name: string, run: () => Promise<void>, timeoutMs: number = DEFAULT_TIMEOUT_MS, options: { last?: boolean } = {}): void {
+  const check: SmokeCheck = { name, run, timeoutMs, ...(options.last ? { last: true } : {}) }
   const existing = checks.findIndex((c) => c.name === name)
   if (existing >= 0) checks[existing] = check
   else checks.push(check)
@@ -60,7 +62,8 @@ function withTimeout(check: SmokeCheck): Promise<void> {
 export async function runSmokeChecks(): Promise<SmokeResult> {
   const passed: string[] = []
   const errors: string[] = []
-  for (const check of [...checks]) {
+  // Registration order, except that the checks about the whole run come after all the others.
+  for (const check of [...checks.filter((c) => !c.last), ...checks.filter((c) => c.last)]) {
     try {
       await withTimeout(check)
       passed.push(check.name)

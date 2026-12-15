@@ -6,6 +6,7 @@ import { analysisNeedOf } from '../audio/analysisCache'
 import { analyzeRecordNow, ensureAnalyzed, getAnalysisCached, getWaveformCached, loadAnalysis, loadWaveform, useAnalysis } from '../audio/analysisService'
 import type { DemoProgress } from '../audio/demo'
 import { StatusPill } from '../components/badges'
+import type { WaitReason } from '../engine/memoryBudget'
 import { ConfirmDialog } from '../components/Modal'
 import { statusOf, tagBpmHintOf, useLibrary } from '../state/library'
 import { useNav } from '../state/nav'
@@ -108,7 +109,15 @@ const GRID_HEARD_BEATS = 4
 /** A toast shown this recently before another record opens is about that change ("… is ready to play"), and stays. */
 const RECORD_TOAST_GRACE_MS = 600
 
-type AudioState = { status: 'loading' } | { status: 'ready'; audio: AuditionAudio } | { status: 'error'; message: string }
+/** `waiting`: what the decode waits for during a set (the deck goes first; see engine/memoryBudget.ts). */
+type AudioState = { status: 'loading'; waiting?: WaitReason } | { status: 'ready'; audio: AuditionAudio } | { status: 'error'; message: string }
+
+/** What Prepare says while its audio waits for the set, by what it waits for. */
+const WAITING_FOR_SET: Record<WaitReason, string> = {
+  slot: 'Waiting for the set: the next record is loading (a few seconds)…',
+  blend: 'Waiting for the set: a transition is playing. The audio loads as soon as it ends…',
+  memory: 'Waiting for the set: memory is tight on this computer. The audio loads when the set lets go of a record…',
+}
 
 interface WorkbenchProps {
   record: SelectorRecord
@@ -159,14 +168,26 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
     let current = true
     setBench(created)
     setAudio({ status: 'loading' })
-    created.audition.load(record.id, importedAt, record.title).then(
-      (loaded) => {
-        if (current && loaded) setAudio({ status: 'ready', audio: loaded })
-      },
-      (error: unknown) => {
-        if (current) setAudio({ status: 'error', message: errorMessage(error) })
-      },
-    )
+    created.audition
+      .load(record.id, importedAt, record.title, {
+        ...(record.audio ? { facts: record.audio } : {}),
+        onWait: (reason) => {
+          if (current) setAudio(reason ? { status: 'loading', waiting: reason } : { status: 'loading' })
+        },
+        // Only a set that plays (or is starting) has a claim on the memory before the record being prepared.
+        mayExceed: () => {
+          const status = useSession.getState().status
+          return status !== 'playing' && status !== 'preparing'
+        },
+      })
+      .then(
+        (loaded) => {
+          if (current && loaded) setAudio({ status: 'ready', audio: loaded })
+        },
+        (error: unknown) => {
+          if (current) setAudio({ status: 'error', message: errorMessage(error) })
+        },
+      )
     return () => {
       current = false
       created.dispose()
@@ -540,7 +561,7 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
           {audio.status === 'loading' && (
             <div className="prep-notice" role="status">
               <span className="spinner prep-spinner-sm" />
-              <span>Decoding the audio for playback…</span>
+              <span data-testid="prepare-audio-loading">{audio.waiting ? WAITING_FOR_SET[audio.waiting] : 'Decoding the audio for playback…'}</span>
             </div>
           )}
           {audio.status === 'error' && (

@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { entriesToEvict, sparesToDrop } from './preparedCache'
+import { sparesToDrop, sparesToEvict } from './preparedCache'
 
-const MB = 1024 * 1024
-const limits = { maxEntries: 2, maxBytes: 280 * MB }
+const MB = 1_000_000
 const entry = (key: string, megabytes: number): { key: string; bytes: number } => ({ key, bytes: megabytes * MB })
 
 describe('sparesToDrop', () => {
@@ -15,25 +14,24 @@ describe('sparesToDrop', () => {
   })
 })
 
-describe('entriesToEvict', () => {
-  it('leaves a cache within its limits alone', () => {
-    expect(entriesToEvict([entry('a', 100), entry('b', 100)], new Set(), limits)).toEqual([])
+describe('sparesToEvict', () => {
+  it('drops nothing when no room is wanted', () => {
+    expect(sparesToEvict([entry('a', 100), entry('b', 100)], new Set(), 0)).toEqual([])
+    expect(sparesToEvict([entry('a', 100)], new Set(), -5)).toEqual([])
+    expect(sparesToEvict([entry('a', 100)], new Set(), Number.NaN)).toEqual([])
   })
 
-  it('drops the least recently used entries beyond the count', () => {
-    expect(entriesToEvict([entry('a', 10), entry('b', 10), entry('c', 10), entry('d', 10)], new Set(), limits)).toEqual(['a', 'b'])
+  it('drops the least recently used spares until enough is freed', () => {
+    expect(sparesToEvict([entry('a', 100), entry('b', 100), entry('c', 100)], new Set(), 150 * MB)).toEqual(['a', 'b'])
+    expect(sparesToEvict([entry('a', 200), entry('b', 50)], new Set(), 1)).toEqual(['a'])
   })
 
-  it('drops by size as well: two seven-minute records do not fit, one does', () => {
-    expect(entriesToEvict([entry('a', 160), entry('b', 160)], new Set(), limits)).toEqual(['a'])
+  it('never drops an entry a play is waiting for, even when that leaves the room short', () => {
+    expect(sparesToEvict([entry('a', 160), entry('b', 160), entry('c', 160)], new Set(['a', 'b']), 1000 * MB)).toEqual(['c'])
+    expect(sparesToEvict([entry('a', 160)], new Set(['a']), 1000 * MB)).toEqual([])
   })
 
-  it('never drops an entry a play is waiting for, even over the limits', () => {
-    expect(entriesToEvict([entry('a', 160), entry('b', 160), entry('c', 160)], new Set(['a', 'b']), limits)).toEqual(['c'])
-    expect(entriesToEvict([entry('a', 160), entry('b', 160), entry('c', 160)], new Set(['a', 'b', 'c']), limits)).toEqual([])
-  })
-
-  it('stops as soon as the cache fits', () => {
-    expect(entriesToEvict([entry('a', 200), entry('b', 50), entry('c', 50)], new Set(), limits)).toEqual(['a'])
+  it('drops every spare for an unbounded request (the low tier keeps none)', () => {
+    expect(sparesToEvict([entry('a', 1), entry('b', 2), entry('c', 3)], new Set(['b']), Number.POSITIVE_INFINITY)).toEqual(['a', 'c'])
   })
 })

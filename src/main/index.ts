@@ -25,6 +25,10 @@ const isHidden = process.env.SELECTOR_HIDDEN === '1' && !!userDataOverride
 // The renderer installs its memory probe (scripts/verify-memory.mjs drives a session through it). Under the same
 // condition as the hidden window, so it can never be switched on for someone's own library.
 const isMemoryProbe = process.env.SELECTOR_MEMORY_PROBE === '1' && !!userDataOverride
+// The renderer's audio-memory tier, forced (to measure or test the low tier on a large machine). Test-only, under the
+// same condition as the probe, or in a smoke run; anything else than 'low' or 'standard' is ignored.
+const forcedTier = process.env.SELECTOR_MEMORY_TIER
+const memoryTier = (isSmoke || !!userDataOverride) && (forcedTier === 'low' || forcedTier === 'standard') ? forcedTier : null
 
 // The product name decides the userData folder (%APPDATA%/XJ Selector, ~/Library/Application
 // Support/XJ Selector, ~/.config/XJ Selector). Electron already takes it from productName in
@@ -159,7 +163,7 @@ async function start(): Promise<void> {
   }
 
   installMediaProtocol(library)
-  registerHandlers(ctx, { smoke: isSmoke, smokeNoAudio: isSmokeNoAudio, memoryProbe: isMemoryProbe })
+  registerHandlers(ctx, { smoke: isSmoke, smokeNoAudio: isSmokeNoAudio, memoryProbe: isMemoryProbe, memoryTier })
   const providers = await import('./providers')
   providerWindows = providers.registerProviders(ctx)
 
@@ -203,6 +207,7 @@ async function start(): Promise<void> {
       importFolder: () => menuCommand('import-folder'),
       openSettings: () => menuCommand('open-settings'),
       showWelcome: () => menuCommand('show-welcome'),
+      showDiagnostics: () => menuCommand('show-diagnostics'),
       // From the menu no confirmation is asked: the menu itself is the way back.
       setTipsVisible: (visible) => {
         showMainWindow()

@@ -26,6 +26,7 @@ import { loadDeckWorklet } from './deckChannel'
 import { DECK_PROCESSOR_NAME, type DeckCommand, type DeckReport } from './deckProtocol'
 import { GainAutomation, moveAutomationPoints } from './automation'
 import { ECHO_BEATS, buildDeckGraph, filterFrequencies } from './graph'
+import { AudioMemoryLedger, budgetFor, megabytesText } from './memoryBudget'
 import { MixEngine, type MixEngineEvent } from './MixEngine'
 import { renderMixOffline } from './offline'
 
@@ -918,6 +919,120 @@ registerSmokeCheck(
     }
   },
   45000,
+)
+
+/**
+ * Issue #16, step 2: the audio-memory ledger and its admission control, on the real engine and the real worklet
+ * (or the stand-in clock with SELECTOR_SMOKE_NO_AUDIO=1). A ledger of its own on the low tier, its limit sized by
+ * the budget's formula (two decks and one preparation) for these short records, so that:
+ *
+ * - a deck's preparation waits for the heavy-audio slot while something else (Prepare, here) holds it;
+ * - a preparation that does not fit waits for the deck being handed back, and its wait is logged;
+ * - a record no play waits for any more is not kept as a spare on the low tier, and that is logged;
+ * - the ledger never goes over its limit (the engine's own smoke-only assertion), and is empty within 2 s of Stop
+ *   (4 s on the stand-in clock, where a suspended worklet may never answer and the engine stops waiting after 3 s).
+ */
+registerSmokeCheck(
+  'memory-budget',
+  async () => {
+    const targetBpm = 126
+    const made = await smokeRecords()
+    const byId = new Map(made.map((m) => [m.record.id, m]))
+    const records = made.map((m) => m.record)
+    const playlist: Playlist = { id: 'smoke-playlist', provider: 'local', name: 'Smoke', recordIds: records.map((r) => r.id), syncEnabled: false }
+    const planner = new SessionPlanner({
+      settings: { ...DEFAULT_SETTINGS, targetBpm },
+      rng: seededRandom(3),
+      getLibrary: () => ({ records, playlists: [playlist] }),
+      getAnalysis: (recordId) => byId.get(recordId)?.analysis,
+    })
+    smokeAssert(planner.start(playlist.id).ok, 'the planner refused to start')
+    const [first, second] = planner.getState().plays as [Play, Play]
+    const recordOf = (play: Play): SelectorRecord => (byId.get(play.recordId) as DemoRecord).record
+    const analysisOf = (play: Play): RecordAnalysis => (byId.get(play.recordId) as DemoRecord).analysis
+
+    const fallback = clockFallbackOf(await window.selector.app.getInfo())
+    const ledger = new AudioMemoryLedger(budgetFor(null, 'low'))
+    const engine = new MixEngine({
+      masterGain: 0,
+      loadAudio: async (record) => {
+        const track = (byId.get(record.id) as DemoRecord).track
+        return { channels: track.channels, sampleRate: track.sampleRate, durationSec: track.channels[0].length / track.sampleRate }
+      },
+      clockFallback: () => fallback,
+      memory: ledger,
+      assertBudget: () => true,
+      // These records start within seconds of each other; here the waits themselves are what is checked.
+      urgentLeadBeats: Number.NEGATIVE_INFINITY,
+    })
+    const events: MixEngineEvent[] = []
+    engine.subscribe((event) => events.push(event))
+    const notices = (): string[] => events.flatMap((event) => (event.type === 'notice' ? [event.message] : []))
+    try {
+      await engine.prepareDeck(first, recordOf(first), analysisOf(first), { targetBpm })
+      const deckBytes = ledger.usedBytes
+      smokeAssert(deckBytes > 0 && ledger.snapshot().byKind.ready === deckBytes, `the prepared first deck is not in the ledger (${deckBytes} bytes)`)
+      // The formula of the low tier, for these records: two decks and the largest preparation, as the engine reserves it.
+      const preparation = Math.max(...[first, second].map((play) => engine.estimatePreparation(recordOf(play), play, targetBpm).peakBytes))
+      const limitBytes = 2 * Math.ceil(deckBytes * 1.1) + preparation
+      ledger.setBudget({ tier: 'low', limitBytes, systemMemoryBytes: null, forced: true })
+
+      await engine.start(targetBpm)
+      await engine.scheduleDeck(first)
+      smokeAssert(ledger.snapshot().byKind.deck === deckBytes && ledger.snapshot().byKind.ready === 0, 'the deck on the worklet is not counted as a deck')
+
+      // 1. Prepare holds the slot: the deck's preparation waits for it, then goes first and says so.
+      const prepare = await ledger.admit({ entry: { id: 'smoke-audition', kind: 'audition', bytes: 0 }, priority: 'audition', platformDecode: false })
+      const waiting = engine.prepareDeck(second, recordOf(second), analysisOf(second))
+      await wait(300)
+      smokeAssert(engine.getDeckState(second.id)?.status === 'preparing', `the deck did not wait for the slot (it is ${engine.getDeckState(second.id)?.status})`)
+      smokeAssert(ledger.snapshot().waiting === 1, 'the deck is not queued for the slot')
+      prepare.done()
+      await waiting
+      smokeAssert(notices().some((line) => line.includes('waited') && line.includes('another record to finish loading')), `the wait for the slot was not logged: ${notices().join(' | ')}`)
+
+      // 2. Released before it went on a deck: on the low tier it is not kept for a reroll back, and that is logged.
+      engine.releaseDeck(second.id)
+      smokeAssert(engine.preparedBytes === 0, 'a spare was kept on the low tier')
+      smokeAssert(notices().some((line) => line.startsWith('Not keeping') && line.includes('reroll back')), 'letting the spare go was not logged')
+      smokeAssert(ledger.usedBytes === deckBytes, `the ledger holds ${ledger.usedBytes} bytes after the spare went, expected the one deck (${deckBytes})`)
+
+      // 3. A preparation that does not fit waits for the deck being handed back. The limit is narrowed so that the
+      //    released deck's audio must come back first; nothing but that deck can free the room.
+      await engine.prepareDeck(second, recordOf(second), analysisOf(second))
+      await engine.scheduleDeck(second)
+      const twoDecks = ledger.usedBytes
+      ledger.setBudget({ tier: 'low', limitBytes: twoDecks + preparation - 1, systemMemoryBytes: null, forced: true })
+      engine.releaseDeck(second.id)
+      const waitsBefore = ledger.snapshot().stats.waits
+      await engine.prepareDeck(second, recordOf(second), analysisOf(second))
+      smokeAssert(ledger.snapshot().stats.waits === waitsBefore + 1, 'the preparation did not wait for the released deck')
+      smokeAssert(notices().some((line) => line.includes('waited') && line.endsWith('for memory.')), `the wait for memory was not logged: ${notices().join(' | ')}`)
+      smokeAssert(ledger.snapshot().stats.overBudget === 0, 'a preparation went over the budget although waiting could free the room')
+      await engine.scheduleDeck(second)
+
+      const peak = ledger.peakBytes
+      smokeAssert(engine.budgetViolation === null, engine.budgetViolation ?? '')
+      smokeAssert(peak <= ledger.limitBytes, `the ledger peaked at ${megabytesText(peak)} over its limit of ${megabytesText(ledger.limitBytes)}`)
+
+      // 4. Stop: the decks' audio comes back from the worklet and the ledger is empty again.
+      const clock = engine.clockMode
+      engine.stop()
+      const stoppedAt = performance.now()
+      const allowMs = clock === 'simulated' ? 4000 : 2000
+      await smokeWaitFor('the ledger to be empty after Stop', () => ledger.usedBytes === 0, allowMs)
+      note('memory-budget', {
+        clock,
+        limitMB: +(ledger.limitBytes / 1e6).toFixed(2),
+        peakMB: +(peak / 1e6).toFixed(2),
+        emptyAfterStopMs: Math.round(performance.now() - stoppedAt),
+        stats: ledger.snapshot().stats,
+      })
+    } finally {
+      await engine.dispose()
+    }
+  },
+  30000,
 )
 
 /**
