@@ -40,7 +40,7 @@ concurrency:
 
 env:
   NODE_VERSION: "22"
-  MINUTES: ${{ inputs.minutes || (github.event_name == 'pull_request' && '5') || '15' }}
+  MINUTES: ${{ inputs.minutes || '15' }}
 
 jobs:
   memory:
