@@ -340,6 +340,24 @@ describe('AudioMemoryLedger: admission', () => {
     expect(ledger.snapshot().stats.overBudget).toBe(1)
   })
 
+  it('tells its listeners whether going over was allowed by the caller (mayExceed) or not (a deck)', async () => {
+    const { ledger } = harness(500 * MB)
+    const causes: boolean[] = []
+    ledger.onOverBudget((_snapshot, cause) => causes.push(cause.allowed))
+    ledger.add({ id: 'held', kind: 'audition', bytes: 300 * MB })
+    const analysis = await ledger.admit({ entry: { id: 'analysis', kind: 'analysis', bytes: 430 * MB }, priority: 'analysis', platformDecode: false, canFreeBytes: () => false, mayExceed: () => true })
+    expect(analysis.overBudget).toBe(true)
+    analysis.done()
+    ledger.release('analysis')
+    const deck = await ledger.admit(request('next', 430 * MB, { canFreeBytes: () => false }))
+    expect(deck.overBudget).toBe(true)
+    deck.done()
+    ledger.release('next')
+    // Added outside an admission: never allowed.
+    ledger.add({ id: 'kept', kind: 'analysis', bytes: 400 * MB })
+    expect(causes).toEqual([true, false, false])
+  })
+
   it('goes over for a deck that is needed now, even when waiting could free the room', async () => {
     const { ledger } = harness(500 * MB)
     ledger.add({ id: 'outgoing', kind: 'deck', bytes: 300 * MB })

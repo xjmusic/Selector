@@ -187,15 +187,15 @@ XJ Selector is an XJ music product. XJ music is the property of Outright Mental 
 
 The app window's renderer now meets every #16 target. A decode no longer happens in it, and its decks hold 16-bit samples plus a stretch plan instead of stretched Float32 audio.
 
-**Measured** with `pnpm verify:memory`: 15 minutes at 126 BPM on the 10-minute reference crate, a Reroll every 15 s, Prepare opened once mid-set with a cue output. Windows 11, private bytes, MB = 10^6 bytes. The v0.1.1 row is the step-1 baseline (`benchmarks/memory/2026-12-15-windows.md`); the other is main at step 9 (RUN_NOTE).
+**Measured** with `pnpm verify:memory`: 15 minutes at 126 BPM on the 10-minute reference crate, a Reroll every 15 s, Prepare opened once mid-set with a cue output. Windows 11, private bytes, MB = 10^6 bytes. The v0.1.1 row is the step-1 baseline (`benchmarks/memory/2026-12-15-windows.md`); the other is main at step 9 (this branch at commit 84b6227, `benchmarks/memory/2026-12-15-windows-step9.md`).
 
 | | renderer median | p95 | peak | time above 500 MB | decode helper peak | whole app median | whole app peak |
 |---|---|---|---|---|---|---|---|
 | v0.1.1 | 533 MB | 770 MB | 1,698 MB | 75.4% | (decoded in the renderer) | 1,073 MB | 2,308 MB |
-| now | R_MEDIAN | R_P95 | R_PEAK | R_ABOVE | H_PEAK | W_MEDIAN | W_PEAK |
+| now | 210 MB | 291 MB | 459 MB | 0.0% | 1,190 MB | 723 MB | 2,141 MB |
 | #16 target | ≤ 400 MB | | ≤ 700 MB | ≤ 1% | not a target | not a target | not a target |
 
-In the steady state, with nothing being decoded or prepared, the renderer holds STEADY: one or two decks of about 72 MB each, plus everything else. A decode now happens in a short-lived helper process. Its spike (about 1.2 GB for an M4A record, about 0.6 GB for MP3, FLAC and Ogg, for a second or two) is the reason the whole app's peak is still about 2 GB. The GPU process holds several hundred MB more. Bringing those down is the follow-up issue #28.
+In the steady state, with nothing being decoded or prepared, the renderer holds 210 MB (median): one or two decks of about 72 MB each, plus everything else. A decode now happens in a short-lived helper process. Its spike (about 1.2 GB for an M4A record, about 0.6 GB for MP3, FLAC and Ogg, for a second or two) is the reason the whole app's peak is still about 2 GB. The GPU process holds several hundred MB more. Bringing those down is the follow-up issue #28.
 
 **Gated:**
 

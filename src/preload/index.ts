@@ -27,6 +27,28 @@ const sendImportBuffer = (api.library as Record<string, (...args: unknown[]) => 
   }
 }
 
+// macOS: Electron's process metrics give only the working set, which there counts shared framework pages and is no
+// measure of what this window holds. This window can ask for its own private footprint (phys_footprint, what Activity
+// Monitor shows as Memory), so its entry gets it as its private bytes (issue #16 step 9: the memory gate compares
+// like with like). Other processes keep the working set only.
+if (process.platform === 'darwin') {
+  const diagnostics = api.diagnostics as Record<string, (...args: unknown[]) => Promise<unknown>>
+  const getMemory = diagnostics.getMemory
+  diagnostics.getMemory = async (): Promise<unknown> => {
+    const samples = (await getMemory()) as Array<{ pid: number; privateBytes?: number }>
+    const own = samples.find((sample) => sample.pid === process.pid)
+    if (own && own.privateBytes === undefined) {
+      try {
+        const info = await process.getProcessMemoryInfo()
+        if (Number.isFinite(info.private)) own.privateBytes = info.private * 1024
+      } catch {
+        /* the working set stays the figure */
+      }
+    }
+    return samples
+  }
+}
+
 api.onEvent = (listener: (event: AppEvent) => void): (() => void) => {
   const handler = (_e: IpcRendererEvent, event: AppEvent): void => listener(event)
   ipcRenderer.on(EVENT_CHANNEL, handler)

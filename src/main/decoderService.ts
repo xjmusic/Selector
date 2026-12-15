@@ -2,11 +2,11 @@
  * Wires the decode helper (issue #16, step 4b) into the app: the `decoder` IPC namespace, the helper session, and one
  * `DeckBuilder` for the whole app. See src/shared/decoder.ts for the protocol and deckBuilder.ts for the rules.
  */
-import { freemem } from 'node:os'
+import { freemem, totalmem } from 'node:os'
 import { ipcMain, type WebContents } from 'electron'
 import { DECODER_JOB_ID } from '@shared/decoder'
 import { channelOf } from '@shared/ipc'
-import { availableMemoryBytes } from './availableMemory'
+import { availableMemory } from './availableMemory'
 import { DeckBuilder } from './deckBuilder'
 import { createDecoderHelper, installDecoderSession } from './decoderWindow'
 import { isTrustedSender } from './ipc'
@@ -19,7 +19,7 @@ export function installDecoder(library: AudioLocator, options: { smoke: boolean 
   installDecoderSession(library)
   const builder = new DeckBuilder<WebContents>({
     spawn: createDecoderHelper,
-    freemem: () => availableMemoryBytes(process.platform, freemem(), () => process.getSystemMemoryInfo()),
+    freemem: availableMemory({ platform: process.platform, freemem, totalmem }),
     log: (message) => console.log(message),
   })
   const watched = new WeakSet<WebContents>()

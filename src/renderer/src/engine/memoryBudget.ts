@@ -226,6 +226,15 @@ const PRIORITY_RANK: Record<AdmissionPriority, number> = { deck: 0, audition: 1,
 /** What a request was held back by. */
 export type WaitReason = 'slot' | 'blend' | 'memory'
 
+/**
+ * Why the ledger went over its limit. `allowed`: the load that took it over was let go over by its caller's
+ * `mayExceed` (an analysis of a record larger than the whole budget, with no set playing: on the low tier a ten-minute
+ * record is), which is the policy working. Otherwise something went over that should have waited or did not fit.
+ */
+export interface OverBudgetCause {
+  allowed: boolean
+}
+
 export interface AdmissionRequest {
   /** Reserved when admitted; the caller resizes and releases it afterwards. Bytes 0 reserves nothing. */
   entry: LedgerEntry
@@ -327,7 +336,9 @@ export class AudioMemoryLedger {
   private readonly roomMakers = new Set<RoomMaker>()
   private readonly blendSources = new Set<() => boolean>()
   private readonly logListeners = new Set<(line: string) => void>()
-  private readonly overListeners = new Set<(snapshot: AudioMemorySnapshot) => void>()
+  private readonly overListeners = new Set<(snapshot: AudioMemorySnapshot, cause: OverBudgetCause) => void>()
+  /** Set while a grant that `mayExceed` allowed over the limit is being added (see `OverBudgetCause`). */
+  private allowing = false
   private stopPoll: (() => void) | null = null
   private pumping = false
   private readonly now: () => number
@@ -449,8 +460,8 @@ export class AudioMemoryLedger {
     return () => this.logListeners.delete(listener)
   }
 
-  /** Told each time the ledger goes over its limit (once per excursion), with what it held at that moment. */
-  onOverBudget(listener: (snapshot: AudioMemorySnapshot) => void): () => void {
+  /** Told each time the ledger goes over its limit (once per excursion), with what it held at that moment and why. */
+  onOverBudget(listener: (snapshot: AudioMemorySnapshot, cause: OverBudgetCause) => void): () => void {
     this.overListeners.add(listener)
     return () => this.overListeners.delete(listener)
   }
@@ -540,9 +551,10 @@ export class AudioMemoryLedger {
     this.stats.overBudget += 1
     if (this.overListeners.size === 0) return
     const snapshot = this.snapshot()
+    const cause: OverBudgetCause = { allowed: this.allowing }
     for (const listener of [...this.overListeners]) {
       try {
-        listener(snapshot)
+        listener(snapshot, cause)
       } catch (error) {
         console.error('[memory] over-budget listener failed', error)
       }
@@ -607,7 +619,14 @@ export class AudioMemoryLedger {
     if (waiter.onAbort) request.signal?.removeEventListener('abort', waiter.onAbort)
     const token = {}
     this.slotHolder = { priority: request.priority, ...(request.entry.title ? { title: request.entry.title } : {}), token }
-    if (request.entry.bytes > 0) this.add(request.entry)
+    // A load its caller allowed over the limit (`mayExceed`: an analysis with no set playing) is policy, not a fault;
+    // a deck that goes over is still reported as one.
+    this.allowing = overBudget && request.priority !== 'deck'
+    try {
+      if (request.entry.bytes > 0) this.add(request.entry)
+    } finally {
+      this.allowing = false
+    }
     const waitedMs = waiter.reasons.length > 0 ? Math.max(0, this.now() - waiter.since) : 0
     this.stats.admissions += 1
     if (request.platformDecode) this.stats.platformDecodes += 1

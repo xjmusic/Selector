@@ -112,6 +112,15 @@ jobs:
       - name: Build the app
         run: pnpm build
 
+      - name: The runner's memory
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) free -m ;;
+            macOS) sysctl hw.memsize kern.memorystatus_level; vm_stat ;;
+            Windows) powershell -NoProfile -Command "Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize,FreePhysicalMemory | Format-List" ;;
+          esac
+
       - name: Self-checks without an audio device (memory gate, helper isolation, null and SNR gates)
         shell: bash
         env:

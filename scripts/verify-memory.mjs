@@ -459,3 +459,6 @@ if (golden && (!isolation.ok || goldenFailures.length > 0)) {
   log(`the decode helper check failed: ${!isolation.ok ? 'isolation not shown; ' : ''}${goldenFailures.length} golden mismatches`)
   process.exitCode = 1
 }
+// Done. Leave even if something still holds the event loop: on a macOS runner a process of the app outlived the kill
+// with this script's stderr pipe open, and the job sat there for half an hour after the report was written.
+setTimeout(() => process.exit(process.exitCode ?? 0), 3000)

@@ -12,7 +12,8 @@ export const TARGETS = { peakBytes: 700 * MB, medianBytes: 400 * MB, above500Sha
 
 /**
  * The figure the targets are about: the renderer's private bytes where they are known (Windows; on Linux the main
- * process reads RssAnon from /proc since #16 step 9), else its working set (macOS, and Linux reports from before). Undefined for a sample without the app window's renderer.
+ * process reads RssAnon from /proc since #16 step 9; on macOS the app window reads its own private footprint), else
+ * its working set (reports from before step 9 off Windows). Undefined for a sample without the app window's renderer.
  */
 export function metricOf(sample) {
   const renderer = sample.renderer
@@ -77,7 +78,13 @@ export function helperIsolation(samples) {
 }
 
 export const metricName = (samples, osName) =>
-  samples.some((sample) => sample.renderer?.privateBytes !== undefined) ? (osName === 'linux' ? 'private memory (RssAnon)' : 'private bytes') : 'working set'
+  samples.some((sample) => sample.renderer?.privateBytes !== undefined)
+    ? osName === 'linux'
+      ? 'private memory (RssAnon)'
+      : osName === 'macos'
+        ? 'private footprint'
+        : 'private bytes'
+    : 'working set'
 
 /** The value below which `share` of the sorted values lie (nearest rank). */
 export function quantile(sorted, share) {
