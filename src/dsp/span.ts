@@ -4,6 +4,13 @@
  * record), and letting go of the rest before the stretch starts (issue #16).
  */
 
+/**
+ * Up to this share of the arrays outside the span is kept as part of a view rather than copied away: a decoded
+ * window is the span plus 0.05 s either side (`decodeWindowFor`), well under 1% of any span a deck plays; a whole
+ * record has minutes outside it.
+ */
+const VIEW_SLACK_SHARE = 0.01
+
 /** Gives the buffers behind a cut-out span back; they are detached afterwards. */
 export type ReleaseBuffers = (buffers: ArrayBuffer[]) => void
 
@@ -37,6 +44,9 @@ export function takeSpan(channels: readonly Float32Array[], skipFrames: number, 
   const start = Number.isNaN(skipFrames) ? 0 : Math.min(Math.max(0, Math.floor(skipFrames)), length)
   const end = frames === undefined || Number.isNaN(frames) ? length : Math.min(length, start + Math.max(0, Math.floor(frames)))
   if (start === 0 && end === length && channels.every((channel) => channel.length === length)) return [...channels]
+  // Audio decoded for the window alone (the streaming decoder, #16 step 5) is the span and a few frames more: a copy
+  // would hold the span twice for nothing, while a view holds only those few frames too long.
+  if (end > start && length - (end - start) <= length * VIEW_SLACK_SHARE) return channels.map((channel) => channel.subarray(start, end))
   const span = channels.map((channel) => channel.slice(start, end))
   // Every channel is copied before any buffer goes: two channels may share one.
   const buffers = [...new Set(channels.map((channel) => channel.buffer))].filter(

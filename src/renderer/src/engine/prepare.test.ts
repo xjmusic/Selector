@@ -359,8 +359,18 @@ describe('takeSpan', () => {
     expect(channels[0].length).toBe(1000)
   })
 
+  it('takes a view, not a copy, of a window that is the span and a little more (#16, step 5)', () => {
+    const channels = [ramp(200_000), ramp(200_000, 5)]
+    const released: ArrayBuffer[][] = []
+    const span = takeSpan(channels, 400, 200_000 - 800, (buffers) => released.push(buffers))
+    expect(span[0].buffer).toBe(channels[0].buffer)
+    expect(span[0].length).toBe(200_000 - 800)
+    expect(span[1][0]).toBe(405)
+    expect(released).toEqual([])
+  })
+
   it('copies the span out and frees what it came from at once', () => {
-    const channels = [ramp(1000), ramp(1000, 5000)]
+    const channels = [ramp(100_000), ramp(100_000, 5000)]
     const span = takeSpan(channels, 100, 300)
     expect(span.map((channel) => channel.length)).toEqual([300, 300])
     expect(span[0][0]).toBe(100)
