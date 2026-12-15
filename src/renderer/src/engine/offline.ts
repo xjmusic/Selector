@@ -29,6 +29,13 @@ export interface OfflineRenderInput {
   sampleRate?: number
   /** Also return every deck's own signal and its three bands. At most 6 decks may overlap the range then. */
   stems?: boolean
+  /**
+   * Also return what each deck's worklet outputs, left and right, untouched by any node (a channel splitter only
+   * routes): the null test of #16 step 6b compares these bit for bit. Chromium's own nodes (gains, filters, the
+   * limiter) are not bit-reproducible from one render to the next (measured: up to 2.4e-7 apart, from the first
+   * frames on, in a different number of samples each time), so the master cannot be. Not with `stems`.
+   */
+  deckOutputs?: boolean
   /** Default 0.9, the app's default master gain. */
   masterGain?: number
   /** Where decoded audio comes from; defaults to the library. */
@@ -61,6 +68,8 @@ export interface OfflineRenderResult {
   /** Left and right of the master output, after the limiter. */
   master: [Float32Array, Float32Array]
   stems?: Record<PlayId, DeckStems>
+  /** Each deck's worklet output, when asked for (`deckOutputs`). */
+  deckOutputs?: Record<PlayId, [Float32Array, Float32Array]>
   /** Index into the rendered arrays of a master beat (may lie outside them). */
   frameOf(masterBeat: number): number
 }
@@ -80,9 +89,11 @@ export async function renderMixOffline(input: OfflineRenderInput): Promise<Offli
   const dsp = input.dsp ?? getDspClient()
 
   const heard = input.plays.filter((play) => playStartMasterBeat(play) < toMasterBeat && playEndMasterBeat(play) > fromMasterBeat)
-  const channelCount = 2 + (input.stems ? heard.length * STEM_CHANNELS : 0)
+  if (input.stems && input.deckOutputs) throw new Error('renderMixOffline: ask for stems or deck outputs, not both.')
+  const perDeck = input.stems ? STEM_CHANNELS : input.deckOutputs ? 2 : 0
+  const channelCount = 2 + heard.length * perDeck
   if (channelCount > MAX_OFFLINE_CHANNELS) {
-    throw new Error(`renderMixOffline: ${heard.length} decks overlap the range; stems are limited to ${(MAX_OFFLINE_CHANNELS - 2) / STEM_CHANNELS}.`)
+    throw new Error(`renderMixOffline: ${heard.length} decks overlap the range; stems are limited to ${Math.floor((MAX_OFFLINE_CHANNELS - 2) / perDeck)}.`)
   }
 
   const context = new OfflineAudioContext(channelCount, frames, sampleRate)
@@ -138,6 +149,12 @@ export async function renderMixOffline(input: OfflineRenderInput): Promise<Offli
       channel.graph.user.mid.connect(merger, 0, base + 3)
       channel.graph.user.high.connect(merger, 0, base + 4)
     }
+    if (input.deckOutputs) {
+      const split = context.createChannelSplitter(2)
+      channel.node.connect(split)
+      split.connect(merger, 0, 2 + i * 2)
+      split.connect(merger, 1, 3 + i * 2)
+    }
     channels.push(channel)
     input.onProgress?.((i + 1) / heard.length)
   }
@@ -166,6 +183,13 @@ export async function renderMixOffline(input: OfflineRenderInput): Promise<Offli
       }
     })
     result.stems = stems
+  }
+  if (input.deckOutputs) {
+    const outputs: Record<PlayId, [Float32Array, Float32Array]> = {}
+    heard.forEach((play, i) => {
+      outputs[play.id] = [rendered.getChannelData(2 + i * 2), rendered.getChannelData(3 + i * 2)]
+    })
+    result.deckOutputs = outputs
   }
   return result
 }

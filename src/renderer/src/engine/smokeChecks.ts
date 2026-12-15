@@ -31,7 +31,7 @@ import { GainAutomation, moveAutomationPoints } from './automation'
 import { ECHO_BEATS, buildDeckGraph, filterFrequencies } from './graph'
 import { AudioMemoryLedger, budgetFor, megabytesText } from './memoryBudget'
 import { MixEngine, type MixEngineEvent } from './MixEngine'
-import { renderMixOffline } from './offline'
+import { renderMixOffline, type OfflineRenderResult } from './offline'
 
 const rmsOf = (signal: Float32Array, from = 0, to = signal.length): number => {
   const a = Math.max(0, from)
@@ -806,7 +806,7 @@ registerSmokeCheck(
     const records = made.map((m) => m.record)
     const byId = new Map(made.map((m) => [m.record.id, m]))
     const plan = smokePlan(made, targetBpm)
-    const renderAs = (deckSource: 'stretched' | 'float32' | 'int16'): Promise<[Float32Array, Float32Array]> =>
+    const renderAs = (deckSource: 'stretched' | 'float32' | 'int16'): Promise<OfflineRenderResult> =>
       renderMixOffline({
         plays: plan.plays,
         transitions: plan.transitions,
@@ -816,15 +816,31 @@ registerSmokeCheck(
         fromMasterBeat: plan.from,
         toMasterBeat: plan.to,
         deckSource,
+        deckOutputs: true,
         loadAudio: async (record) => {
           const track = (byId.get(record.id) as DemoRecord).track
           return { channels: track.channels, sampleRate: track.sampleRate }
         },
-      }).then((mix) => mix.master)
+      })
     const mixStretched = await renderAs('stretched')
     const mixFloat = await renderAs('float32')
     const mixInt16 = await renderAs('int16')
-    const mixGates = gatesOf('the offline mix', mixStretched, mixFloat, mixInt16, 48000)
+    // Every deck of the mix as its worklet played it: the null test is exact there.
+    const deckGates: Record<string, unknown> = {}
+    for (const play of plan.plays) {
+      const outputs = [mixStretched, mixFloat, mixInt16].map((mix) => mix.deckOutputs?.[play.id])
+      smokeAssert(outputs.every((output) => output), `deck ${play.id} is missing from the deck outputs`)
+      const [a, b, c] = outputs as [Float32Array, Float32Array][]
+      deckGates[play.recordId] = gatesOf(`the offline mix, deck of ${play.recordId}`, a, b, c, 48000)
+    }
+    // The master goes through Chromium's nodes, which are not bit-reproducible between renders: the same render
+    // twice is the yardstick for "the same", and the Int16 gates apply to it as to the decks.
+    const again = await renderAs('stretched')
+    const noise = maxDifference(mixStretched.master, again.master)
+    const floatVsStretched = maxDifference(mixStretched.master, mixFloat.master)
+    smokeAssert(floatVsStretched <= Math.max(noise, 1e-6), `the offline mix: the Float32 source + plan master is ${floatVsStretched} from the old one; the same render twice is ${noise} apart`)
+    const masterGates = gatesOf('the offline mix, master', null, mixFloat.master, mixInt16.master, 48000)
+    const mixGates = { decks: deckGates, master: { ...masterGates, maxDiffFloatVsStretched: floatVsStretched, maxDiffSameRenderTwice: noise } }
 
     // One deck, every slip effect.
     const track = made[0].track
@@ -848,13 +864,30 @@ registerSmokeCheck(
   120000,
 )
 
-/** Asserts the gates of 'deck-source' on one render three ways, and returns the figures. */
-function gatesOf(label: string, stretched: Float32Array[], float: Float32Array[], int16: Float32Array[], sampleRate: number): Record<string, number | string> {
+function maxDifference(a: readonly Float32Array[], b: readonly Float32Array[]): number {
+  let worst = 0
+  for (let c = 0; c < a.length; c++) for (let i = 0; i < a[c].length; i++) worst = Math.max(worst, Math.abs(a[c][i] - b[c][i]))
+  return worst
+}
+
+/** Asserts the gates of 'deck-source' on one render three ways (no null test without `stretched`), and returns the figures. */
+function gatesOf(label: string, stretched: Float32Array[] | null, float: Float32Array[], int16: Float32Array[], sampleRate: number): Record<string, number | string> {
   let energy = 0
   for (const v of float[0]) energy += v * v
   smokeAssert(energy / float[0].length > 1e-4, `${label}: the render is silent, so the gates would prove nothing`)
-  const mismatches = countMismatches(stretched, float)
-  smokeAssert(mismatches === 0, `${label}: the Float32 source + plan differs from the whole stretched buffer in ${mismatches} samples (must be 0)`)
+  const mismatches = stretched ? countMismatches(stretched, float) : Number.NaN
+  if (stretched && mismatches !== 0) {
+    let first = -1
+    let worst = 0
+    for (let c = 0; c < stretched.length; c++) {
+      for (let i = 0; i < stretched[c].length; i++) {
+        const d = Math.abs(stretched[c][i] - float[c][i])
+        if (d > 0 && (first < 0 || i < first)) first = i
+        worst = Math.max(worst, d)
+      }
+    }
+    smokeAssert(false, `${label}: the Float32 source + plan differs from the whole stretched buffer in ${mismatches} samples (must be 0), from frame ${first} on, by up to ${worst}`)
+  }
   const snr = compareSnr(float, int16, sampleRate)
   smokeAssert(snr.overall >= 88, `${label}: the Int16 source is ${snr.overall.toFixed(1)} dB from the Float32 one (gate 88 dB)`)
   const lag = bestLag(float[0], int16[0], 48, Math.round(0.5 * sampleRate), float[0].length - Math.round(0.5 * sampleRate))
