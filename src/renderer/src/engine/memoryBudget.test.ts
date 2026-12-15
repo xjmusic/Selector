@@ -341,6 +341,45 @@ describe('AudioMemoryLedger: admission', () => {
     expect(ledger.snapshot().stats.overBudget).toBe(1)
   })
 
+  it('tells its listeners whether going over was allowed by the caller (mayExceed) or not (a deck)', async () => {
+    const { ledger } = harness(500 * MB)
+    const causes: boolean[] = []
+    ledger.onOverBudget((_snapshot, cause) => causes.push(cause.allowed))
+    ledger.add({ id: 'held', kind: 'audition', bytes: 300 * MB })
+    const analysis = await ledger.admit({ entry: { id: 'analysis', kind: 'analysis', bytes: 430 * MB }, priority: 'analysis', platformDecode: false, canFreeBytes: () => false, mayExceed: () => true })
+    expect(analysis.overBudget).toBe(true)
+    analysis.done()
+    ledger.release('analysis')
+    const deck = await ledger.admit(request('next', 430 * MB, { canFreeBytes: () => false }))
+    expect(deck.overBudget).toBe(true)
+    deck.done()
+    ledger.release('next')
+    // Added outside an admission: never allowed.
+    ledger.add({ id: 'kept', kind: 'analysis', bytes: 400 * MB })
+    expect(causes).toEqual([true, false, false])
+  })
+
+  it('does not let an allowed excursion hide a load that grows the ledger while it is still over', async () => {
+    const { ledger } = harness(500 * MB)
+    const causes: boolean[] = []
+    ledger.onOverBudget((_snapshot, cause) => causes.push(cause.allowed))
+    const analysis = await ledger.admit({ entry: { id: 'analysis', kind: 'analysis', bytes: 600 * MB }, priority: 'analysis', platformDecode: false, canFreeBytes: () => false, mayExceed: () => true })
+    expect(causes).toEqual([true])
+    // Shrinking while over is no new excursion; growing past where it was, outside an allowed grant, is.
+    ledger.resize('analysis', 550 * MB)
+    expect(causes).toEqual([true])
+    ledger.add({ id: 'cache', kind: 'analysis', bytes: 100 * MB })
+    expect(causes).toEqual([true, false])
+    // Once reported, further growth in the same excursion is not reported again.
+    ledger.add({ id: 'more', kind: 'analysis', bytes: 10 * MB })
+    expect(causes).toEqual([true, false])
+    analysis.done()
+    ledger.release('analysis')
+    ledger.release('cache')
+    ledger.release('more')
+    expect(ledger.snapshot().usedBytes).toBe(0)
+  })
+
   it('goes over for a deck that is needed now, even when waiting could free the room', async () => {
     const { ledger } = harness(500 * MB)
     ledger.add({ id: 'outgoing', kind: 'deck', bytes: 300 * MB })

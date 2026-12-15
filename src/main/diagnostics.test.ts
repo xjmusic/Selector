@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { memorySamplesOf } from './diagnostics'
+import { linuxPrivateBytes, memorySamplesOf } from './diagnostics'
 
 describe('memorySamplesOf (app.getAppMetrics as ProcessMemorySample)', () => {
   it('turns Electron kilobytes into bytes and marks the app window', () => {
@@ -54,5 +54,38 @@ describe('memorySamplesOf (app.getAppMetrics as ProcessMemorySample)', () => {
       [30, false, true],
       [31, false, false],
     ])
+  })
+})
+
+describe('linuxPrivateBytes (issue #16, step 9)', () => {
+  const status = ['Name:\telectron', 'VmRSS:\t  412340 kB', 'RssAnon:\t  301000 kB', 'RssFile:\t  101000 kB', 'RssShmem:\t   10340 kB', ''].join('\n')
+
+  it('reads the resident memory the process alone owns, in bytes', () => {
+    expect(linuxPrivateBytes(42, (path) => (path === '/proc/42/status' ? status : ''))).toBe(301000 * 1024)
+  })
+
+  it('is undefined for a process that is gone or a status without the line', () => {
+    expect(
+      linuxPrivateBytes(43, () => {
+        throw new Error('ENOENT')
+      }),
+    ).toBeUndefined()
+    expect(linuxPrivateBytes(44, () => 'Name:\telectron\nVmRSS:\t 1 kB\n')).toBeUndefined()
+    expect(linuxPrivateBytes(45, () => 'RssAnon:\t garbage kB\n')).toBeUndefined()
+  })
+
+  it('fills in private bytes where Electron reports none, and never overrides what it does report', () => {
+    const samples = memorySamplesOf(
+      [
+        { pid: 10, type: 'Tab', memory: { workingSetSize: 100_000 } },
+        { pid: 11, type: 'Tab', memory: { workingSetSize: 100_000, privateBytes: 5 } },
+        { pid: 12, type: 'GPU', memory: { workingSetSize: 100_000 } },
+      ],
+      0,
+      10,
+      [],
+      (pid) => (pid === 12 ? undefined : 7_000),
+    )
+    expect(samples.map((sample) => sample.privateBytes)).toEqual([7_000, 5 * 1024, undefined])
   })
 })

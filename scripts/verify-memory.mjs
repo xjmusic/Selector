@@ -6,7 +6,7 @@
 //   pnpm verify:memory                       build, generate the crate, measure 15 minutes, write the report
 //   node scripts/verify-memory.mjs [--minutes <n>] [--fixture <dir>] [--out <file.md>] [--raw <file.jsonl>]
 //                                  [--interval <ms>] [--reroll <s>] [--tier low|standard] [--prepare-ahead <beats|off>]
-//                                  [--audible] [--keep]
+//                                  [--audible] [--keep] [--gate] [--summary <file.md>]
 //
 //   --minutes <n>     session length (default 15; a quick local or CI run can use 2 or 3)
 //   --fixture <dir>   use (or create) the crate in <dir> instead of a temporary folder; kept afterwards
@@ -19,6 +19,11 @@
 //                     controller's `setPrepareAhead`; default PREPARE_AHEAD_BEATS), or `off`: as soon as it is planned
 //   --audible         play at the usual master level; by default the master is at 0 so a run is silent
 //   --keep            keep the temporary userData folder (the imported library)
+//   --gate            exit code 1 when the app renderer misses a #16 target (median, peak, time above 500 MB); the
+//                     decode helper's and the whole app's figures are reported beside it, never gated (issue #16,
+//                     step 9: the nightly benchmark, .github/workflows/nightly-memory.yml)
+//   --summary <file>  also write the renderer, helper and whole-app figures and the gate's verdict as a short
+//                     Markdown table (the nightly job appends it to its summary page)
 //
 //   node scripts/verify-memory.mjs --rerender <file.jsonl> [--out <file.md>]
 //                     writes the report again from a run's --raw samples and the <file.jsonl>.run.json beside them
@@ -27,9 +32,11 @@
 // Needs ffmpeg on PATH (to encode the crate) and a build in out/. The app runs hidden (SELECTOR_HIDDEN=1) on a
 // throwaway SELECTOR_USER_DATA with SELECTOR_MEMORY_PROBE=1, which makes the renderer install its memory probe
 // (src/renderer/src/diagnostics/memoryProbe.ts); it is driven over the DevTools protocol like verify-formats.mjs.
-// The renderer figure is private bytes on Windows and the working set elsewhere (Electron reports private bytes on
-// Windows only). Exit code 0 when the session ran and a report was written; the #16 targets are reported, not gated
-// (that is step 9 of the issue). Since step 4b it also checks the decode helper: before the session every record is
+// The renderer figure is private bytes on Windows, resident anonymous memory (RssAnon, read from /proc by the main
+// process) on Linux, and on macOS the app window's own private footprint, read by its preload (Electron's process
+// metrics give private bytes on Windows only). Exit code 0 when the session ran and a report was written; the #16
+// targets are reported, and gated only with --gate (which also fails a run that lost more than 1% of its renderer
+// samples for want of that figure). Since step 4b it also checks the decode helper: before the session every record is
 // decoded and prepared in the helper and in the app window and compared by SHA-256, and the session's samples must
 // show the helper in processes other than the app window's; either failing gives exit code 1.
 import { execFileSync, spawn } from 'node:child_process'
@@ -38,7 +45,7 @@ import { createRequire } from 'node:module'
 import { cpus, platform, release, tmpdir, totalmem } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { helperIsolation, preparationEvents, renderReport, summarize } from './memory-report.mjs'
+import { gateOf, helperIsolation, preparationEvents, renderGate, renderReport, summarize } from './memory-report.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const args = process.argv.slice(2)
@@ -52,6 +59,7 @@ const fixtureArg = option('--fixture')
 const rawPath = option('--raw')
 const tier = option('--tier')
 const prepareAhead = option('--prepare-ahead')
+const summaryPath = option('--summary')
 if (prepareAhead !== undefined && prepareAhead !== 'off' && !(Number(prepareAhead) >= 0)) {
   console.error('verify-memory: --prepare-ahead must be a number of beats or off')
   process.exit(2)
@@ -108,11 +116,27 @@ const folder = join(fixtureDir, 'DJ Music')
 
 const require = createRequire(import.meta.url)
 const userData = mkdtempSync(join(tmpdir(), 'selector-memory-'))
+// The main process's log (its "[decoder]" lines: each helper job, its free-memory gate, a slow helper start) is kept,
+// with the time since the session started, and written beside the report: it is what says why a renderer peak happened
+// (issue #16 step 9). Not the page's console: --enable-logging halved the sampling rate. A decode that falls back to
+// the app window says so in the session log instead (audio/decode.ts).
 const child = spawn(require('electron'), ['.', '--remote-debugging-port=0', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])], {
   cwd: root,
   env: { ...process.env, SELECTOR_USER_DATA: userData, SELECTOR_HIDDEN: '1', SELECTOR_MEMORY_PROBE: '1', ...(tier ? { SELECTOR_MEMORY_TIER: tier } : {}) },
-  stdio: ['ignore', 'ignore', 'pipe'],
+  stdio: ['ignore', 'pipe', 'pipe'],
 })
+const appLog = []
+// Set when the session starts (declared here: the app logs before the rest of the script's state exists).
+let appLogStartMs
+const keepAppLog = (chunk) => {
+  for (const line of chunk.toString().split(/\r?\n/)) {
+    if (!/\[(decoder|decode|engine|session|analysis)\]/.test(line)) continue
+    const at = appLogStartMs === undefined ? 'before' : `${((Date.now() - appLogStartMs) / 1000).toFixed(1)} s`
+    if (appLog.length < 5000) appLog.push(`${at}\t${line.replace(/^.*?"\[/, '[').replace(/", source: .*$/, '').slice(0, 400)}`)
+  }
+}
+child.stdout.on('data', keepAppLog)
+child.stderr.on('data', keepAppLog)
 let finished = false
 const cleanUp = () => {
   finished = true
@@ -151,7 +175,9 @@ async function connect() {
   for (let attempt = 0; attempt < 150; attempt++) {
     try {
       const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
-      const target = targets.find((candidate) => candidate.type === 'page' && candidate.url.includes('index.html'))
+      // The app window's page, not a decode helper's (src/renderer/decoder/index.html, pre-started with the app since
+      // #16 step 4b): attaching to a helper that is then let go left this script waiting forever (issue #16, step 9).
+      const target = targets.find((candidate) => candidate.type === 'page' && candidate.url.includes('index.html') && !candidate.url.includes('/decoder/'))
       if (target) return new WebSocket(target.webSocketDebuggerUrl)
     } catch {
       /* not up yet */
@@ -173,6 +199,11 @@ socket.onmessage = (message) => {
     pending.get(data.id)(data)
     pending.delete(data.id)
   }
+}
+// A closed connection answers every command still waiting, with an error, rather than leaving the script waiting.
+socket.onclose = () => {
+  for (const resolve of pending.values()) resolve({ error: { message: 'the DevTools connection closed' } })
+  pending.clear()
 }
 /** Sends one DevTools protocol command to the app's page. */
 async function cdp(method, params = {}) {
@@ -216,7 +247,8 @@ let cueLabel = null
 let golden = null
 
 try {
-  for (let i = 0; i < 150 && !(await page(`!!document.querySelector('[data-testid="app-root"]') && typeof window.__selectorMemoryProbe === 'object'`)); i++) await sleep(200)
+  // Two minutes: the first start on a Windows CI runner (Defender scanning a fresh build) took more than 30 s.
+  for (let i = 0; i < 600 && !(await page(`!!document.querySelector('[data-testid="app-root"]') && typeof window.__selectorMemoryProbe === 'object'`)); i++) await sleep(200)
   if (!(await page(`typeof window.__selectorMemoryProbe === 'object'`))) throw new Error('the memory probe was not installed (is this build older than the probe?)')
 
   log(`importing ${truth.tracks.length} records…`)
@@ -288,6 +320,7 @@ try {
   await probe(`go('perform')`)
   log(`playing a ${minutes}-minute session at ${TARGET_BPM} BPM with a reroll every ${rerollSec} s…`)
   sessionStartMs = Date.now()
+  appLogStartMs = sessionStartMs
   if (prepareAhead !== undefined) await probe(`setPrepareAhead(${prepareAhead === 'off' ? 'null' : Number(prepareAhead)})`)
   const started = await probe(`start(${JSON.stringify(playlistId)})`)
   if (!started.ok) throw new Error(`the session did not start: ${started.reason}`)
@@ -400,6 +433,11 @@ if (memoryLines.length > 0) {
       .join('; ')}${memoryLines.length > 6 ? '; …' : ''}`,
   )
 }
+// A record loaded in the app window because no decode helper could start: its decode then counts in the renderer.
+const inWindow = sessionLog.filter((entry) => /in the app window/.test(entry))
+if (inWindow.length > 0) notes.push(`Loaded in the app window instead of a decode helper (${inWindow.length}): ${inWindow.slice(0, 4).map((entry) => `"${entry}"`).join('; ')}${inWindow.length > 4 ? '; …' : ''}`)
+const fromAppLog = appLog.filter((line) => /in the app window|did not start within|helper ready after|starting anyway/.test(line))
+if (fromAppLog.length > 0) notes.push(`From the app's log (${fromAppLog.length}): ${fromAppLog.slice(0, 6).map((line) => `"${line.replace('\t', ': ')}"`).join('; ')}${fromAppLog.length > 6 ? '; …' : ''}`)
 const warnings = sessionLog.filter((entry) => entry.startsWith('warning:'))
 if (warnings.length > 0) notes.push(`Warnings in the session log: ${warnings.slice(0, 8).map((entry) => `"${entry}"`).join('; ')}${warnings.length > 8 ? '; …' : ''}`)
 // The decode helper (issue #16, step 4b): in processes of its own, and byte for byte the app window's output.
@@ -446,11 +484,27 @@ const report = renderReport({ ...run, samples })
 const outPath = option('--out', defaultOut(run))
 mkdirSync(dirname(outPath), { recursive: true })
 writeFileSync(outPath, report)
+writeFileSync(`${outPath.replace(/\.md$/, '')}.app.log`, `${appLog.join('\n')}\n`)
 console.log('')
 console.log(report)
 log(`report written to ${relative(root, outPath) || outPath}${rawPath ? `; raw samples in ${rawPath}` : ''}`)
+const gate = gateOf({ ...run, samples })
+const gateText = renderGate(gate, `verify:memory, ${run.title}, ${minutes} minutes${tier ? `, ${tier} tier` : ''}`)
+console.log('')
+console.log(gateText)
+if (summaryPath) {
+  mkdirSync(dirname(summaryPath), { recursive: true })
+  writeFileSync(summaryPath, gateText)
+}
+if (flag('--gate') && gate.failures.length > 0) {
+  log(`the renderer missed the #16 targets: ${gate.failures.join('; ')}`)
+  process.exitCode = 1
+}
 if (broken) process.exitCode = 1
 if (golden && (!isolation.ok || goldenFailures.length > 0)) {
   log(`the decode helper check failed: ${!isolation.ok ? 'isolation not shown; ' : ''}${goldenFailures.length} golden mismatches`)
   process.exitCode = 1
 }
+// Done. Leave even if something still holds the event loop: on a macOS runner a process of the app outlived the kill
+// with this script's stderr pipe open, and the job sat there for half an hour after the report was written.
+setTimeout(() => process.exit(process.exitCode ?? 0), 3000)

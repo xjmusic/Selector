@@ -186,3 +186,11 @@ jobs:
 
       - name: Run the self-checks
         run: xvfb-run --auto-servernum pnpm smoke
+
+      # The same self-checks once more as on a machine without an audio device: the engine on its stand-in clock.
+      # The audio-memory ledger and the run's memory gate (issue #16) must hold on that path too.
+      - name: Run the self-checks without an audio device
+        if: success() || failure()
+        env:
+          SELECTOR_SMOKE_NO_AUDIO: "1"
+        run: xvfb-run --auto-servernum node scripts/smoke.mjs

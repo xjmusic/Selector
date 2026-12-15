@@ -380,14 +380,22 @@ registerSmokeCheck(
       // --- tutorial anchors drawn on the canvas: the JOIN line and a fade handle of the planned transition, from the
       // timeline's own layout, land inside the canvas (the coach ring would otherwise circle empty space) ---------
       const canvasBox = canvas.getBoundingClientRect()
+      // The timeline reads the canvas's place on the page at most twice a second (Timeline.tsx), and the layout sweep
+      // above has just moved it: an anchor read within that half second can still use the old place. Seen on a slow
+      // CI runner (the nightly memory job, issue #16 step 9); the anchor must land inside within a second.
       for (const id of ['perform-join', 'perform-fade-handle'] as const) {
-        const anchor = await smokeWaitFor(`the ${id} anchor`, () => virtualAnchorRect(id))
-        const middleX = anchor.x + anchor.w / 2
-        const middleY = anchor.y + anchor.h / 2
-        smokeAssert(
-          middleX >= canvasBox.left && middleX <= canvasBox.right && middleY >= canvasBox.top && middleY <= canvasBox.bottom,
-          `the ${id} anchor (${JSON.stringify(anchor)}) is outside the timeline canvas (${JSON.stringify(canvasBox)})`,
-        )
+        let last: ReturnType<typeof virtualAnchorRect> = null
+        const inside = (): boolean => {
+          last = virtualAnchorRect(id)
+          if (!last) return false
+          const middleX = last.x + last.w / 2
+          const middleY = last.y + last.h / 2
+          return middleX >= canvasBox.left && middleX <= canvasBox.right && middleY >= canvasBox.top && middleY <= canvasBox.bottom
+        }
+        await smokeWaitFor(`the ${id} anchor`, () => virtualAnchorRect(id))
+        const deadline = performance.now() + 1500
+        while (!inside() && performance.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50))
+        smokeAssert(inside(), `the ${id} anchor (${JSON.stringify(last)}) is outside the timeline canvas (${JSON.stringify(canvasBox)})`)
       }
 
       probe.paint()

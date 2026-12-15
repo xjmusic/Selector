@@ -10,9 +10,9 @@
  *   measured; across processes they would be just as bad for the machine.
  * - **The next helper is started ahead** (after a job, when nothing is queued) so a deck does not wait the
  *   ~100 ms a window takes to load. An idle helper that is not used within `idleMs` is let go.
- * - **Free memory gates each launch**: the job's predicted spike against `os.freemem()`. A launch that does not fit
- *   waits a little (a deck hardly at all: a late deck is worse than paging) and then goes anyway. Every launch is
- *   logged with the figures it was decided on.
+ * - **Free memory gates each launch**: the job's predicted spike against the available memory (`os.freemem()`, or
+ *   on macOS what can be reclaimed at once: availableMemory.ts). A launch that does not fit waits a little (a deck
+ *   hardly at all: a late deck is worse than paging) and then goes anyway. Every launch is logged with the figures it was decided on.
  * - **Timeout and crash**: a job that runs too long has its helper ended; a helper that crashes ends its job. Either
  *   way the caller gets an error, and the app carries on. A file that breaks the decoder is never retried in the
  *   app's renderer.
@@ -21,6 +21,7 @@
  *
  * No Electron here (src/main/decoderWindow.ts makes the windows), so the rules are unit-tested with fake helpers.
  */
+import { awakeTimeout } from './awakeTimeout'
 import type { DecoderJob, DecoderJobFacts, DecoderPriority, DecoderRunResult } from '@shared/decoder'
 
 /** One helper process, as the scheduler sees it. `R` is whoever asked (the app window's webContents). */
@@ -266,13 +267,13 @@ export class DeckBuilder<R> {
     return new Promise<DecoderRunResult>((resolve) => {
       let settled = false
       let timer: ReturnType<typeof setTimeout> | undefined
-      let startTimer: ReturnType<typeof setTimeout> | undefined
+      let cancelStartTimer: (() => void) | undefined
       const finish = (result: DecoderRunResult): void => {
         if (settled) return
         settled = true
         // Both timers: a job that ends early (cancelled, crashed) must not leave its start timer pending for 15 s.
         if (timer !== undefined) clearTimeout(timer)
-        if (startTimer !== undefined) clearTimeout(startTimer)
+        cancelStartTimer?.()
         resolve(result)
       }
       this.activeCancel = () => finish({ ...cancelled(), pid: helper.pid() })
@@ -294,12 +295,17 @@ export class DeckBuilder<R> {
         // Either the page never loaded or the job hangs: both end the helper.
         finish({ ok: false, error: `Reading "${job.title ?? job.recordId}" took longer than ${Math.round(jobTimeoutMs(job) / 1000)} s and was stopped.`, pid: helper.pid() })
       }, jobTimeoutMs(job))
-      startTimer = setTimeout(() => {
+      // Awake time, not wall time: a stalled main process must not give up on a helper whose "ready" is waiting.
+      cancelStartTimer = awakeTimeout(this.startTimeoutMs, () => {
         finish({ ok: false, error: `The decoder did not start within ${this.startTimeoutMs / 1000} s.`, unavailable: true })
-      }, this.startTimeoutMs)
+      })
+      const askedAt = Date.now()
       helper.ready.then(
         () => {
-          clearTimeout(startTimer)
+          cancelStartTimer?.()
+          // A slow start is what sends a record to the app window when it passes the time-out: say so before then.
+          const tookMs = Date.now() - askedAt
+          if (tookMs >= 2000) this.options.log(`[decoder] helper ready after ${(tookMs / 1000).toFixed(1)} s${settled ? ' (too late: given up)' : ''}`)
           if (settled) return
           try {
             helper.start(entry.jobId, job, entry.requester)
@@ -312,7 +318,7 @@ export class DeckBuilder<R> {
           }
         },
         (error: unknown) => {
-          clearTimeout(startTimer)
+          cancelStartTimer?.()
           finish({ ok: false, error: `The decoder could not start: ${messageOf(error)}`, unavailable: true })
         },
       )

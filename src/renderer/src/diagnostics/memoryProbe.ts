@@ -110,14 +110,20 @@ declare global {
   }
 }
 
+/**
+ * Private bytes of a group only when every process in it has them: on macOS only the app window does (its preload
+ * reads its own footprint), and a sum of one private figure and nothing else would look like a whole app of one.
+ */
 const sumOf = (samples: readonly ProcessMemorySample[]): { privateBytes?: number; workingSetBytes: number } => {
   let workingSetBytes = 0
-  let privateBytes: number | undefined
+  let privateBytes = 0
+  let allPrivate = samples.length > 0
   for (const sample of samples) {
     workingSetBytes += sample.workingSetBytes
-    if (sample.privateBytes !== undefined) privateBytes = (privateBytes ?? 0) + sample.privateBytes
+    if (sample.privateBytes === undefined) allPrivate = false
+    else privateBytes += sample.privateBytes
   }
-  return privateBytes === undefined ? { workingSetBytes } : { privateBytes, workingSetBytes }
+  return allPrivate ? { privateBytes, workingSetBytes } : { workingSetBytes }
 }
 
 function sessionBrief(): ProbeSample['session'] {

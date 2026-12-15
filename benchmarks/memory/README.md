@@ -4,8 +4,20 @@ Reports written by `pnpm verify:memory` (`scripts/verify-memory.mjs`), one file 
 The raw samples (`--raw`) are megabytes of JSON and stay out of the repository; a report can be written again from
 them with `node scripts/verify-memory.mjs --rerender <file.jsonl>` after a change to `scripts/memory-report.mjs`.
 
-The targets and the plan are in issue #16. "MB" is 10^6 bytes. On Windows the renderer figure is private bytes; on
-macOS and Linux Electron reports only the working set.
+The targets and the plan are in issue #16. "MB" is 10^6 bytes. On Windows the renderer figure is private bytes. On
+Linux it is the resident memory the process alone owns (`RssAnon` from `/proc/<pid>/status`, read by the main process
+since step 9; earlier Linux reports show the working set, which also counts about 100 MB of shared library pages per
+process). On macOS Electron reports only the working set, so the same targets are stricter there.
+
+## Nightly (`.github/workflows/nightly-memory.yml`)
+
+Every night, and on demand (Actions → Nightly memory → Run workflow, with an optional session length), the same
+15-minute run on `windows-latest`, `macos-latest` and `ubuntu-latest`, with the crate generated in the job. It fails
+when the app renderer misses a target (`verify-memory.mjs --gate`), when the self-checks fail without an audio device
+(`SELECTOR_SMOKE_NO_AUDIO=1`: their memory tripwire, the decode helper's process isolation, the audio null and SNR
+gates), or when the deck worklet's p99 per render quantum is over 25% of the quantum (`bench-worklet.mjs`). The
+decode helper's and the whole app's figures are on the run's summary page next to the renderer's, reported, never
+gated. Each leg uploads its report as the artifact `memory-<os>`; those reports are not committed here.
 
 ## The v0.1.1 baseline (`2026-12-15-windows.md`)
 
