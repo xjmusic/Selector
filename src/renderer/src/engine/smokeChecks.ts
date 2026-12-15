@@ -1016,12 +1016,13 @@ registerSmokeCheck(
       smokeAssert(peak <= ledger.limitBytes, `the ledger peaked at ${megabytesText(peak)} over its limit of ${megabytesText(ledger.limitBytes)}`)
 
       // 4. Stop: the decks' audio comes back from the worklet and the ledger is empty again.
+      const clock = engine.clockMode
       engine.stop()
       const stoppedAt = performance.now()
-      const allowMs = engine.clockMode === 'simulated' || fallback === 'force' ? 4000 : 2000
+      const allowMs = clock === 'simulated' ? 4000 : 2000
       await smokeWaitFor('the ledger to be empty after Stop', () => ledger.usedBytes === 0, allowMs)
       note('memory-budget', {
-        clock: engine.clockMode,
+        clock,
         limitMB: +(ledger.limitBytes / 1e6).toFixed(2),
         peakMB: +(peak / 1e6).toFixed(2),
         emptyAfterStopMs: Math.round(performance.now() - stoppedAt),
