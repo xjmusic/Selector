@@ -572,6 +572,9 @@ export function renderReport(run) {
   return lines.join('\n') + '\n'
 }
 
+/** The share of the session's samples the gate may leave out for want of the renderer's private figure. */
+export const MAX_LEFT_OUT_SHARE = 0.01
+
 /**
  * The gate of the nightly benchmark (issue #16, step 9): the session's renderer figures against the #16 targets, with
  * the decode helper's and the whole app's next to them (reported, never gated: the whole-app goal is a follow-up
@@ -586,6 +589,12 @@ export function gateOf(run) {
   const side = processesSideBySide(inSession)
   const steady = steadyState(inSession)
   const failures = []
+  // Samples left out for want of the private figure are not measured: a few (a read that had not answered yet) are
+  // harmless, but a gate over a run that lost many of them would pass on what it did not see.
+  const withRenderer = run.samples.filter((sample) => sample.renderer && sample.atMs >= sessionStartMs && sample.atMs <= sessionEndMs).length
+  const leftOut = withRenderer - (stats?.count ?? 0)
+  if (withRenderer > 0 && leftOut / withRenderer > MAX_LEFT_OUT_SHARE)
+    failures.push(`${percent(leftOut / withRenderer)} of the session's samples had no ${metricName(samples, run.osName)} for the renderer (at most ${percent(MAX_LEFT_OUT_SHARE)} may be left out)`)
   if (!stats) failures.push('no sample of the app window was taken during the session')
   else {
     if (stats.median > TARGETS.medianBytes) failures.push(`renderer median ${mb(stats.median)} is over the target of ${mb(TARGETS.medianBytes)}`)

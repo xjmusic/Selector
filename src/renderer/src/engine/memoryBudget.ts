@@ -346,6 +346,14 @@ export class AudioMemoryLedger {
   private readonly stats: AudioMemorySnapshot['stats'] = { admissions: 0, waits: 0, totalWaitMs: 0, longestWaitMs: 0, evictions: 0, overBudget: 0, platformDecodes: 0 }
   /** Above the limit right now; an excursion is counted once, when it starts. */
   private over = false
+  /**
+   * The excursion now under way was started by a load `mayExceed` allowed over (see `OverBudgetCause`), and nothing
+   * else has grown the ledger since. Anything that adds to it while it is still over is then told to the listeners as
+   * a new, not-allowed excursion: an allowed analysis must not hide a load that should have waited.
+   */
+  private overOnlyAllowed = false
+  /** What the ledger held at its last change while over the limit (what "grown since" is measured against). */
+  private overLevel = 0
 
   constructor(budget: AudioMemoryBudget = budgetFor(null), options: LedgerOptions = {}) {
     this.budgetValue = budget
@@ -537,6 +545,8 @@ export class AudioMemoryLedger {
   resetPeak(): void {
     this.peak = this.used
     this.over = this.used > this.budgetValue.limitBytes
+    this.overOnlyAllowed = false
+    this.overLevel = this.used
     for (const key of Object.keys(this.stats) as (keyof AudioMemorySnapshot['stats'])[]) this.stats[key] = 0
   }
 
@@ -545,9 +555,13 @@ export class AudioMemoryLedger {
   private noteLevel(): void {
     if (this.used > this.peak) this.peak = this.used
     const over = this.used > this.budgetValue.limitBytes
-    const started = over && !this.over
+    const grew = this.used > this.overLevel
+    const started = over && (!this.over || (this.overOnlyAllowed && !this.allowing && grew))
     this.over = over
+    if (!over) this.overOnlyAllowed = false
+    if (over) this.overLevel = this.used
     if (!started) return
+    this.overOnlyAllowed = this.allowing
     this.stats.overBudget += 1
     if (this.overListeners.size === 0) return
     const snapshot = this.snapshot()

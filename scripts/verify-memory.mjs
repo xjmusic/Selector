@@ -33,8 +33,10 @@
 // throwaway SELECTOR_USER_DATA with SELECTOR_MEMORY_PROBE=1, which makes the renderer install its memory probe
 // (src/renderer/src/diagnostics/memoryProbe.ts); it is driven over the DevTools protocol like verify-formats.mjs.
 // The renderer figure is private bytes on Windows, resident anonymous memory (RssAnon, read from /proc by the main
-// process) on Linux, and the working set on macOS (Electron reports private bytes on Windows only). Exit code 0 when the session ran and a report was written; the #16 targets are reported, and gated
-// only with --gate. Since step 4b it also checks the decode helper: before the session every record is
+// process) on Linux, and on macOS the app window's own private footprint, read by its preload (Electron's process
+// metrics give private bytes on Windows only). Exit code 0 when the session ran and a report was written; the #16
+// targets are reported, and gated only with --gate (which also fails a run that lost more than 1% of its renderer
+// samples for want of that figure). Since step 4b it also checks the decode helper: before the session every record is
 // decoded and prepared in the helper and in the app window and compared by SHA-256, and the session's samples must
 // show the helper in processes other than the app window's; either failing gives exit code 1.
 import { execFileSync, spawn } from 'node:child_process'

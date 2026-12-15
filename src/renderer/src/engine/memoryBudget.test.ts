@@ -358,6 +358,27 @@ describe('AudioMemoryLedger: admission', () => {
     expect(causes).toEqual([true, false, false])
   })
 
+  it('does not let an allowed excursion hide a load that grows the ledger while it is still over', async () => {
+    const { ledger } = harness(500 * MB)
+    const causes: boolean[] = []
+    ledger.onOverBudget((_snapshot, cause) => causes.push(cause.allowed))
+    const analysis = await ledger.admit({ entry: { id: 'analysis', kind: 'analysis', bytes: 600 * MB }, priority: 'analysis', platformDecode: false, canFreeBytes: () => false, mayExceed: () => true })
+    expect(causes).toEqual([true])
+    // Shrinking while over is no new excursion; growing past where it was, outside an allowed grant, is.
+    ledger.resize('analysis', 550 * MB)
+    expect(causes).toEqual([true])
+    ledger.add({ id: 'cache', kind: 'analysis', bytes: 100 * MB })
+    expect(causes).toEqual([true, false])
+    // Once reported, further growth in the same excursion is not reported again.
+    ledger.add({ id: 'more', kind: 'analysis', bytes: 10 * MB })
+    expect(causes).toEqual([true, false])
+    analysis.done()
+    ledger.release('analysis')
+    ledger.release('cache')
+    ledger.release('more')
+    expect(ledger.snapshot().usedBytes).toBe(0)
+  })
+
   it('goes over for a deck that is needed now, even when waiting could free the room', async () => {
     const { ledger } = harness(500 * MB)
     ledger.add({ id: 'outgoing', kind: 'deck', bytes: 300 * MB })

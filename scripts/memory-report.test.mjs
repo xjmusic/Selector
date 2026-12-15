@@ -310,11 +310,14 @@ describe('gateOf (issue #16, step 9)', () => {
 
   it('never counts a sample without the private figure by its working set (the macOS footprint read had not answered)', () => {
     const workingSetOnly = { atMs: 2000, renderer: { workingSetBytes: 1500 * MB }, all: { workingSetBytes: 3000 * MB } }
-    const samples = [at(0, 200), at(1000, 210), workingSetOnly, at(3000, 220)]
+    const samples = [...Array.from({ length: 100 }, (_, i) => at(i * 20, 200 + (i % 3) * 10)), workingSetOnly]
     const gate = gateOf(run(samples))
     expect(gate.failures).toEqual([])
-    expect(gate.renderer).toMatchObject({ peak: 220 * MB, samples: 3 })
+    expect(gate.renderer).toMatchObject({ peak: 220 * MB, samples: 100 })
     expect(consistentSamples(samples).leftOut).toBe(1)
+    // More than 1% of the session left out: the gate did not see enough of it to pass.
+    const lossy = gateOf(run([at(0, 200), at(1000, 210), workingSetOnly, at(3000, 220)]))
+    expect(lossy.failures).toEqual(["25.0% of the session's samples had no private bytes for the renderer (at most 1.0% may be left out)"])
     // A run with no private figure at all (reports from before step 9) keeps the working set.
     expect(consistentSamples([workingSetOnly]).leftOut).toBe(0)
   })
