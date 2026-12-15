@@ -114,11 +114,26 @@ const folder = join(fixtureDir, 'DJ Music')
 
 const require = createRequire(import.meta.url)
 const userData = mkdtempSync(join(tmpdir(), 'selector-memory-'))
-const child = spawn(require('electron'), ['.', '--remote-debugging-port=0', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])], {
+// --enable-logging: the page's console reaches stderr too. The app's own log (the main process's "[decoder]" lines,
+// the page's "[decode]" and "[engine]" lines) is kept, with the time since the session started, and written beside
+// the report: it is what says why a renderer peak happened (issue #16 step 9: a macOS peak with no other trace).
+const child = spawn(require('electron'), ['.', '--remote-debugging-port=0', '--enable-logging', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])], {
   cwd: root,
   env: { ...process.env, SELECTOR_USER_DATA: userData, SELECTOR_HIDDEN: '1', SELECTOR_MEMORY_PROBE: '1', ...(tier ? { SELECTOR_MEMORY_TIER: tier } : {}) },
-  stdio: ['ignore', 'ignore', 'pipe'],
+  stdio: ['ignore', 'pipe', 'pipe'],
 })
+const appLog = []
+// Set when the session starts (declared here: the app logs before the rest of the script's state exists).
+let appLogStartMs
+const keepAppLog = (chunk) => {
+  for (const line of chunk.toString().split(/\r?\n/)) {
+    if (!/\[(decoder|decode|engine|session|analysis)\]/.test(line)) continue
+    const at = appLogStartMs === undefined ? 'before' : `${((Date.now() - appLogStartMs) / 1000).toFixed(1)} s`
+    if (appLog.length < 5000) appLog.push(`${at}\t${line.replace(/^.*?"\[/, '[').replace(/", source: .*$/, '').slice(0, 400)}`)
+  }
+}
+child.stdout.on('data', keepAppLog)
+child.stderr.on('data', keepAppLog)
 let finished = false
 const cleanUp = () => {
   finished = true
@@ -302,6 +317,7 @@ try {
   await probe(`go('perform')`)
   log(`playing a ${minutes}-minute session at ${TARGET_BPM} BPM with a reroll every ${rerollSec} s…`)
   sessionStartMs = Date.now()
+  appLogStartMs = sessionStartMs
   if (prepareAhead !== undefined) await probe(`setPrepareAhead(${prepareAhead === 'off' ? 'null' : Number(prepareAhead)})`)
   const started = await probe(`start(${JSON.stringify(playlistId)})`)
   if (!started.ok) throw new Error(`the session did not start: ${started.reason}`)
@@ -404,6 +420,8 @@ if (memoryLines.length > 0) {
 // A record loaded in the app window because no decode helper could start: its decode then counts in the renderer.
 const inWindow = sessionLog.filter((entry) => /in the app window/.test(entry))
 if (inWindow.length > 0) notes.push(`Loaded in the app window instead of a decode helper (${inWindow.length}): ${inWindow.slice(0, 4).map((entry) => `"${entry}"`).join('; ')}${inWindow.length > 4 ? '; …' : ''}`)
+const fromAppLog = appLog.filter((line) => /in the app window|did not start within|helper ready after|starting anyway/.test(line))
+if (fromAppLog.length > 0) notes.push(`From the app's log (${fromAppLog.length}): ${fromAppLog.slice(0, 6).map((line) => `"${line.replace('\t', ': ')}"`).join('; ')}${fromAppLog.length > 6 ? '; …' : ''}`)
 const warnings = sessionLog.filter((entry) => entry.startsWith('warning:'))
 if (warnings.length > 0) notes.push(`Warnings in the session log: ${warnings.slice(0, 8).map((entry) => `"${entry}"`).join('; ')}${warnings.length > 8 ? '; …' : ''}`)
 // The decode helper (issue #16, step 4b): in processes of its own, and byte for byte the app window's output.
@@ -450,6 +468,7 @@ const report = renderReport({ ...run, samples })
 const outPath = option('--out', defaultOut(run))
 mkdirSync(dirname(outPath), { recursive: true })
 writeFileSync(outPath, report)
+writeFileSync(`${outPath.replace(/\.md$/, '')}.app.log`, `${appLog.join('\n')}\n`)
 console.log('')
 console.log(report)
 log(`report written to ${relative(root, outPath) || outPath}${rawPath ? `; raw samples in ${rawPath}` : ''}`)

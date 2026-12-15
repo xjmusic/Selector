@@ -299,9 +299,13 @@ export class DeckBuilder<R> {
       cancelStartTimer = awakeTimeout(this.startTimeoutMs, () => {
         finish({ ok: false, error: `The decoder did not start within ${this.startTimeoutMs / 1000} s.`, unavailable: true })
       })
+      const askedAt = Date.now()
       helper.ready.then(
         () => {
           cancelStartTimer?.()
+          // A slow start is what sends a record to the app window when it passes the time-out: say so before then.
+          const tookMs = Date.now() - askedAt
+          if (tookMs >= 2000) this.options.log(`[decoder] helper ready after ${(tookMs / 1000).toFixed(1)} s${settled ? ' (too late: given up)' : ''}`)
           if (settled) return
           try {
             helper.start(entry.jobId, job, entry.requester)
