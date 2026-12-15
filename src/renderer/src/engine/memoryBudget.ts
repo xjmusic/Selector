@@ -190,7 +190,11 @@ export interface AdmissionRequest {
   urgent?: () => boolean
   /**
    * Whether waiting can free `shortfall` bytes (audio that goes by itself: a deck being released, the outgoing deck
-   * of a blend). When it cannot, a deck goes ahead over the budget at once; Prepare and the analysis keep waiting.
+   * of a blend). When it cannot, a deck goes ahead over the budget at once; Prepare and the analysis go too if
+   * `mayExceed` says so, else they keep waiting. Without it, the ledger's own guess: only decks on a worklet go by
+   * themselves (a set moves on), so waiting can free at most what they hold. (Prepare's audition and the analysis
+   * do not pass one: before this default, "waiting can free it" was assumed for them, and a record that did not fit
+   * with no set playing, such as an hour-long mix on the low tier, waited forever.)
    */
   canFreeBytes?: (shortfall: number) => boolean
   /**
@@ -330,6 +334,13 @@ export class AudioMemoryLedger {
 
   bytesOf(id: string): number {
     return this.entries.get(id)?.bytes ?? 0
+  }
+
+  /** Everything held as `kind` (only called while requests wait, so a walk over the few entries is fine). */
+  bytesOfKind(kind: LedgerKind): number {
+    let bytes = 0
+    for (const entry of this.entries.values()) if (entry.kind === kind) bytes += entry.bytes
+    return bytes
   }
 
   /** Records audio that exists (whether or not it fits: it is there). Replaces an entry with the same id. */
@@ -539,7 +550,7 @@ export class AudioMemoryLedger {
     }
     if (this.fits(bytes)) return { go: true, overBudget: false }
     const shortfall = this.used + bytes - this.budgetValue.limitBytes
-    const canFree = request.canFreeBytes?.(shortfall) ?? true
+    const canFree = request.canFreeBytes ? request.canFreeBytes(shortfall) : this.bytesOfKind('deck') >= shortfall
     if ((urgent || !canFree) && (request.priority === 'deck' || request.mayExceed?.() === true)) return { go: true, overBudget: true }
     return { go: false, reason: 'memory' }
   }

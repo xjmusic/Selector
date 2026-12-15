@@ -345,6 +345,44 @@ describe('AudioMemoryLedger: admission', () => {
     expect(admitted).toMatchObject({ overBudget: true, reasons: ['memory'] })
   })
 
+  // As Prepare's audition and the analysis ask: without a canFreeBytes of their own (a review found that the
+  // mayExceed above was never consulted for them, and a record too large for the budget waited forever).
+  it('without canFreeBytes, lets a request that may exceed go when no deck holds memory that could go', async () => {
+    const { ledger } = harness(500 * MB)
+    ledger.add({ id: 'kept-audition', kind: 'audition', bytes: 300 * MB })
+    const admission = await ledger.admit({ entry: { id: 'long-mix', kind: 'analysis', bytes: 1400 * MB }, priority: 'analysis', platformDecode: false, mayExceed: () => true })
+    expect(admission.overBudget).toBe(true)
+  })
+
+  it('without canFreeBytes, waits while decks that will go could free the room, then goes when the set has stopped', async () => {
+    const { ledger, advance } = harness(500 * MB)
+    ledger.add({ id: 'deck-a', kind: 'deck', bytes: 200 * MB })
+    ledger.add({ id: 'deck-b', kind: 'deck', bytes: 200 * MB })
+    let admitted: Awaited<ReturnType<typeof ledger.admit>> | null = null
+    void ledger
+      .admit({ entry: { id: 'a', kind: 'analysis', bytes: 300 * MB }, priority: 'analysis', platformDecode: false, mayExceed: () => ledger.bytesOfKind('deck') === 0 })
+      .then((admission) => (admitted = admission))
+    await flush()
+    expect(admitted).toBeNull()
+    // One deck goes: the room is there, within the budget.
+    ledger.release('deck-a')
+    await flush()
+    expect(admitted).toMatchObject({ overBudget: false, reasons: ['memory'] })
+    // Too large for the room the decks could ever free: waits during the set, goes once no deck is held.
+    let large: Awaited<ReturnType<typeof ledger.admit>> | null = null
+    ;(admitted as unknown as Awaited<ReturnType<typeof ledger.admit>>).done()
+    ledger.release('a')
+    void ledger
+      .admit({ entry: { id: 'b', kind: 'analysis', bytes: 900 * MB }, priority: 'analysis', platformDecode: false, mayExceed: () => ledger.bytesOfKind('deck') === 0 })
+      .then((admission) => (large = admission))
+    await flush()
+    expect(large).toBeNull()
+    ledger.release('deck-b')
+    advance(100)
+    await flush()
+    expect(large).toMatchObject({ overBudget: true })
+  })
+
   it('checks waiting requests against a new budget at once', async () => {
     const { ledger } = harness(100 * MB)
     let admitted = false

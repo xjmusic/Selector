@@ -265,6 +265,9 @@ async function decodeForAnalysis(record: SelectorRecord): Promise<LoadedAudio> {
     entry: { id, kind: 'analysis', bytes: estimate.decodeStageBytes, recordId: record.id, title: record.title },
     priority: 'analysis',
     platformDecode: facts?.format !== 'wav' && facts?.format !== 'aiff',
+    // With no deck on a worklet no set is playing, and nothing that is held will go by itself: a record too long
+    // for the budget (an hour-long mix on the low tier) is decoded over it rather than never. During a set it waits.
+    mayExceed: () => ledger.bytesOfKind('deck') === 0,
   })
   try {
     return await loadRecordAudio(record.id, record.audio?.importedAt, record.title)
