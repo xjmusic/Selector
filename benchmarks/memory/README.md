@@ -38,3 +38,29 @@ How to read it, for whoever sizes the budget next:
   audible decks (392 MB) and an M4A preparation.
 - **The other processes count too.** The GPU process held 408 MB (median) and up to 804 MB with the window hidden;
   the whole app 1,073 MB median and 2,308 MB at its peak.
+
+## Step 2: the audio-memory ledger (`2026-12-14-windows-step2*.md`)
+
+Same machine, crate and 15-minute session, one run each, back to back: `-before` is `origin/main` (49eb8fc) just
+before the ledger, the plain file is the ledger on the standard tier (limit 1,058 MB), `-low` the same build with
+`SELECTOR_MEMORY_TIER=low` (limit 827 MB).
+
+| renderer, private bytes | before | ledger, standard | ledger, low tier |
+|---|---|---|---|
+| median | 524 MB | 529 MB | 516 MB |
+| 95th percentile | 857 MB | 761 MB | 759 MB |
+| peak | 1,666 MB | 1,690 MB | 1,682 MB |
+| time above 500 MB | 89.9% | 85.9% | 86.6% |
+| steady state | 522 MB | 528 MB | 514 MB |
+| highest point during a blend | 1,666 MB | 951 MB | 928 MB |
+
+- **What changed:** no two decodes overlap any more (the engine and Prepare share one slot), and a decode through
+  Chromium no longer starts during a blend or just before one, so the highest point during a blend fell from
+  1,666 MB to 951 MB and the 95th percentile by about 100 MB.
+- **What did not:** the peak is still Prepare's M4A audition decoded with two decks held (1,690 MB). Chromium's
+  decoder needs about 1.1 GB of working memory for a 10-minute M4A on its own; the ledger cannot see it or bound
+  it. That, and the median (two Float32 decks, about 390 MB), are for the later steps of #16.
+- **Waits:** 3 loads waited on the standard tier (longest 14.6 s, for a transition to finish), 3 on the low tier
+  (longest 6.5 s). No alert, no late deck in any run.
+- **Low tier:** the ledger went over its 827 MB limit twice (a deck whose play was near, with two decks and
+  Prepare's audition held), and logged it. One of the three lock-ins the probe saw found its deck still preparing.
