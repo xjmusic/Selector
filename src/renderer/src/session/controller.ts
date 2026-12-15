@@ -110,14 +110,24 @@ export interface SessionControllerDeps {
   onSessionStarted?: (playlistId: PlaylistId) => void
   /**
    * Prepare a deck after the current one only once the transition that brings it in is this many beats away (or the
-   * lock lead plus PREPARE_AFTER_LOCK_MARGIN_BEATS, whichever is more), instead of as soon as it is planned. Null
-   * (default): at once. The spare-deck experiment of #16 step 6b; see `setPrepareAhead`.
+   * lock lead plus PREPARE_AFTER_LOCK_MARGIN_BEATS, whichever is more), instead of as soon as it is planned. Default
+   * PREPARE_AHEAD_BEATS; null: at once, as before #16 step 6b. See `setPrepareAhead`.
    */
   prepareAheadBeats?: number | null
 }
 
 /** A lazily prepared deck still starts at least this long before its lock-in (README 10: the lock lead is the load time). */
 export const PREPARE_AFTER_LOCK_MARGIN_BEATS = 32
+
+/**
+ * How far ahead of its transition the deck after the current one is prepared (#16 step 6b, the spare-deck
+ * experiment). Preparing it as soon as it is planned kept a second 73 MB deck (and every reroll's preparation) in the
+ * renderer for most of each record; 15-minute runs on the reference crate measured a renderer median of 287 MB that
+ * way and 202 MB preparing 64 beats ahead, with every deck ready at its lock-in and none late
+ * (benchmarks/memory/2026-12-15-windows-step6b-*.md). 128 beats (a minute at 126 BPM) keeps twice that margin for a
+ * slower machine, or a load the ledger holds back until a blend has finished: a preparation took at most 3 s there.
+ */
+export const PREPARE_AHEAD_BEATS = 128
 
 /**
  * - `idle`      nothing has been started yet
@@ -442,7 +452,7 @@ export class SessionController {
     this.settings = { ...deps.getSettings() }
     this.sessionBpm = this.settings.targetBpm
     this.view = idleSessionView(this.sessionBpm)
-    this.prepareAheadBeats = deps.prepareAheadBeats ?? null
+    this.prepareAheadBeats = deps.prepareAheadBeats === undefined ? PREPARE_AHEAD_BEATS : deps.prepareAheadBeats
     this.unsubscribeEngine = this.engine.subscribe((event) => this.onEngineEvent(event))
   }
 
