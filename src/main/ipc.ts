@@ -1,5 +1,6 @@
+import { totalmem } from 'node:os'
 import { app, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
-import { API_SHAPE, EVENT_CHANNEL, channelOf, type AppEvent } from '@shared/ipc'
+import { API_SHAPE, EVENT_CHANNEL, channelOf, type AppEvent, type AppInfo } from '@shared/ipc'
 import type { HandleFn, InvokeNamespace, MainContext, NamespaceHandlers } from './context'
 import { memorySamplesOf } from './diagnostics'
 import { createLibraryHandlers } from './libraryHandlers'
@@ -53,7 +54,10 @@ export function broadcast(event: AppEvent): void {
  * library changes to the renderer. `connections`, `playlists` and `acquire`
  * are registered by providers/index.ts through `ctx.handle`.
  */
-export function registerHandlers(ctx: MainContext, options: { smoke: boolean; smokeNoAudio: boolean; memoryProbe: boolean }): void {
+export function registerHandlers(
+  ctx: MainContext,
+  options: { smoke: boolean; smokeNoAudio: boolean; memoryProbe: boolean; memoryTier?: AppInfo['memoryTier'] },
+): void {
   handle('app', {
     getInfo: async () => ({
       version: app.getVersion(),
@@ -63,6 +67,8 @@ export function registerHandlers(ctx: MainContext, options: { smoke: boolean; sm
       // Asked per call: a keyring can become available (or go away) while the app runs.
       secretsEncrypted: await ctx.secrets.encryptionAvailable(),
       memoryProbe: options.memoryProbe,
+      systemMemoryBytes: totalmem(),
+      memoryTier: options.memoryTier ?? null,
     }),
     openExternal: async (url) => {
       // http(s) only: openExternal on file:, smb: or custom schemes can launch arbitrary programs.

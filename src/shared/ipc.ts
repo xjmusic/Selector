@@ -59,6 +59,8 @@ export type MenuCommand =
   | 'show-welcome'
   /** Help → Resume Tutorial has been carried out by the main process; the renderer says so. */
   | 'tutorial-restarted'
+  /** Help → Diagnostics…: the renderer shows its read-only diagnostics dialog. */
+  | 'show-diagnostics'
 
 export interface ImportOptions {
   /** Chosen by the renderer so progress events and `cancelImport` can refer to the import before it resolves. */
@@ -127,6 +129,17 @@ export interface AppInfo {
    * (renderer/src/diagnostics/memoryProbe.ts). Never true for someone's own library.
    */
   memoryProbe: boolean
+  /**
+   * Installed memory, bytes (`os.totalmem()` in the main process): sizes the renderer's audio-memory budget
+   * (renderer/src/engine/memoryBudget.ts). `navigator.deviceMemory` is no substitute: it is rounded and capped.
+   */
+  systemMemoryBytes: number
+  /**
+   * The audio-memory tier forced with SELECTOR_MEMORY_TIER=low|standard, for tests and measurements of the low
+   * tier on a large machine; null when the machine's memory decides. Honoured only for a smoke run or a throwaway
+   * SELECTOR_USER_DATA, never for someone's own library.
+   */
+  memoryTier: 'low' | 'standard' | null
 }
 
 export interface SelectorApi {

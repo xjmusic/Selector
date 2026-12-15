@@ -22,6 +22,8 @@ export interface AppMenuActions {
   setTipsVisible(visible: boolean): void
   /** Help → Resume Tutorial (the tutorial follows what has been done, so it picks up there). */
   restartTutorial(): void
+  /** Help → Diagnostics…: the renderer shows what the app holds in memory right now (read-only). */
+  showDiagnostics(): void
 }
 
 /** Id of the Help menu's "Show Tutorial Tips" checkbox, so the main process can keep its tick in step. */
@@ -118,6 +120,8 @@ export function installAppMenu(actions: AppMenuActions, state: AppMenuState = { 
         },
         { label: 'Resume Tutorial', click: () => actions.restartTutorial() },
         { type: 'separator' },
+        // Read-only: what a support request needs (audio memory against its budget, the renderer's own figure).
+        { label: 'Diagnostics…', click: () => actions.showDiagnostics() },
         { label: `${PRODUCT_NAME} on GitHub`, click: () => void shell.openExternal(HOMEPAGE) },
         // On macOS "About" lives in the application menu above.
         ...(isMac ? [] : [{ type: 'separator' } satisfies MenuItemConstructorOptions, { role: 'about', label: `About ${PRODUCT_NAME}` } satisfies MenuItemConstructorOptions]),

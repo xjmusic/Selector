@@ -18,6 +18,7 @@ import { DEFAULT_SETTINGS } from '@shared/types'
 import type { Band, BandMove, Play, PlayId, PlaylistId, RecordAnalysis, RecordId, RecordStructure, SelectorRecord, TransitionId, WaveformData } from '@shared/types'
 import { getAnalysisCached, getWaveformCached, loadAnalyses, loadWaveform, pauseBackgroundAnalysis, releaseDecodedAudio, useAnalysis } from '../audio/analysisService'
 import { currentSinkId, registerOutputSink, type OutputFacts } from '../audio/outputDevices'
+import { sharedAudioMemory } from '../engine/audioMemory'
 import { clockFallbackOf } from '../engine/clock'
 import { MixEngine, type DeckState, type EngineMemorySnapshot } from '../engine/MixEngine'
 import { useLibrary } from '../state/library'
@@ -51,6 +52,8 @@ export function getSessionController(): SessionController {
     clockFallback: () => clockFallbackOf(library().appInfo),
     // The output chosen in Settings → Audio; read when the device is opened.
     outputSinkId: currentSinkId,
+    // One ledger and one heavy-audio slot for the decks, Prepare's audition and the analysis (memoryBudget.ts).
+    memory: sharedAudioMemory(),
   })
   const mixEngine = engine
   const created = new SessionController({

@@ -10,8 +10,11 @@
  * (and can be moved) before the audio has finished decoding.
  */
 import { contextOptionsFor, currentAuditionSinkId, moveContextTo, registerAuditionSink } from '../audio/outputDevices'
-import type { BeatGrid, Meter, RecordId } from '@shared/types'
-import { loadRecordAudio } from '../audio/decode'
+import type { BeatGrid, Meter, RecordAudio, RecordId } from '@shared/types'
+import { getDecodeSampleRate, loadRecordAudio } from '../audio/decode'
+import { discardBuffers } from '../audio/discard'
+import { sharedAudioMemory } from '../engine/audioMemory'
+import { estimatePreparationBytes, type WaitReason } from '../engine/memoryBudget'
 import { clicksBetween } from './metronome'
 
 export interface AuditionAudio {
@@ -21,6 +24,20 @@ export interface AuditionAudio {
   /** Largest absolute sample value, for scaling the raw waveform. */
   peak: number
 }
+
+/** What is known of the file before it is decoded: sizes the audition's reservation in the audio-memory ledger. */
+export type AuditionFacts = Partial<Pick<RecordAudio, 'format' | 'sizeBytes' | 'durationSec' | 'sampleRate' | 'channels'>>
+
+export interface AuditionLoadOptions {
+  facts?: AuditionFacts
+  /**
+   * Told what the load waits for before it may decode (`null` once it decodes): during a set the deck's preparation
+   * goes first, and a platform decode waits for a transition to end (see engine/memoryBudget.ts).
+   */
+  onWait?: (reason: WaitReason | null) => void
+}
+
+let ledgerIds = 0
 
 export interface GridSource {
   grid: BeatGrid
@@ -159,33 +176,86 @@ export class Audition {
    * Decodes the record's audio for playback. Rejects with the decoder's
    * message when the file cannot be read; resolves to null if a newer load or
    * dispose overtook this one.
+   *
+   * The decode takes its turn at the renderer's one heavy-audio slot, behind any deck being prepared for a set,
+   * and what it holds is in the audio-memory ledger as Prepare's ('audition') until the next load or `dispose`.
    */
-  async load(recordId: RecordId, cacheBust?: string, title?: string): Promise<AuditionAudio | null> {
+  async load(recordId: RecordId, cacheBust?: string, title?: string, options: AuditionLoadOptions = {}): Promise<AuditionAudio | null> {
     const token = ++this.loadToken
     const stale = (): boolean => token !== this.loadToken || this.disposed
     this.pause()
     this.buffer = null
     this.audio = null
     holding.delete(this)
-    decoding++
+    this.releaseMemory()
+    const abort = new AbortController()
+    this.loadAbort = abort
+
+    const ledger = sharedAudioMemory()
+    const facts = options.facts ?? {}
+    // The platform decoder works at the decode rate, the app's own decoders (WAV, AIFF) at the file's.
+    const estimate = estimatePreparationBytes({
+      fileBytes: facts.sizeBytes ?? 0,
+      ...(facts.durationSec ? { durationSec: facts.durationSec } : {}),
+      decodedRate: Math.max(getDecodeSampleRate(), facts.sampleRate ?? 0),
+      channels: facts.channels ?? 2,
+      spanStartSec: 0,
+      ratio: 1,
+    })
+    const ledgerId = `audition:${++ledgerIds}`
+    // The file and its decoded record, then the buffer's own copy of the record next to it until the first is let go.
+    const admission = await ledger
+      .admit({
+        entry: { id: ledgerId, kind: 'audition', bytes: estimate.decodeStageBytes + estimate.decodedBytes, recordId, ...(title ? { title } : {}) },
+        priority: 'audition',
+        platformDecode: facts.format !== 'wav' && facts.format !== 'aiff',
+        signal: abort.signal,
+        ...(options.onWait ? { onWait: options.onWait } : {}),
+      })
+      .catch((error: unknown) => {
+        if (stale()) return null
+        throw error
+      })
+    if (!admission) return null
+    if (admission.reasons.length > 0) ledger.log(`Prepare waited ${(admission.waitedMs / 1000).toFixed(1)} s to load "${title ?? 'a record'}" while the set needed the memory.`)
+    this.memoryId = ledgerId
+    let buffer: AudioBuffer
+    let channels: Float32Array[]
     let decoded: Awaited<ReturnType<typeof loadRecordAudio>>
+    let ok = false
+    decoding++
     try {
       decoded = await loadRecordAudio(recordId, cacheBust, title)
+      if (stale()) {
+        if (decoded.owned) discardBuffers(decoded.channels)
+        return null
+      }
+      const length = decoded.channels[0].length
+      buffer = new AudioBuffer({ length, numberOfChannels: decoded.channels.length, sampleRate: decoded.sampleRate })
+      channels = []
+      for (let c = 0; c < decoded.channels.length; c++) {
+        // The decoder may still own the arrays it returned, so the buffer gets its own copy; that copy is then the
+        // only one kept, for both playback and the sample-level zoom.
+        buffer.copyToChannel(decoded.channels[c] as Float32Array<ArrayBuffer>, c)
+        channels.push(buffer.getChannelData(c))
+        await yieldToUi()
+        if (stale()) break
+      }
+      // Copied: the decoded record is freed now instead of whenever the collector gets to it (a second whole record).
+      if (decoded.owned) discardBuffers(decoded.channels)
+      ok = !stale()
     } finally {
       decoding--
+      admission.done()
+      // Overtaken, or failed: whatever was reserved for this load goes with it.
+      if (!ok) {
+        ledger.release(ledgerId)
+        if (this.memoryId === ledgerId) this.memoryId = null
+      }
     }
     if (stale()) return null
-    const length = decoded.channels[0].length
-    const buffer = new AudioBuffer({ length, numberOfChannels: decoded.channels.length, sampleRate: decoded.sampleRate })
-    const channels: Float32Array[] = []
-    for (let c = 0; c < decoded.channels.length; c++) {
-      // The decoder may still own the arrays it returned, so the buffer gets its own copy; that copy is then the
-      // only one kept, for both playback and the sample-level zoom.
-      buffer.copyToChannel(decoded.channels[c] as Float32Array<ArrayBuffer>, c)
-      channels.push(buffer.getChannelData(c))
-      await yieldToUi()
-      if (stale()) return null
-    }
+    // From here on the audition holds its one copy of the record.
+    ledger.resize(ledgerId, channels.reduce((total, channel) => total + channel.byteLength, 0))
     const peak = await measurePeak(channels, stale)
     if (stale()) return null
     this.buffer = buffer
@@ -194,6 +264,18 @@ export class Audition {
     this.offsetSec = Math.min(this.offsetSec, decoded.durationSec)
     this.emit()
     return this.audio
+  }
+
+  /** Ledger id of what this audition holds (or is loading), null when nothing. */
+  private memoryId: string | null = null
+  private loadAbort: AbortController | null = null
+
+  /** Lets go of the ledger entry of the previous load (its audio is dropped with it) and cancels a load still waiting. */
+  private releaseMemory(): void {
+    this.loadAbort?.abort()
+    this.loadAbort = null
+    if (this.memoryId !== null) sharedAudioMemory().release(this.memoryId)
+    this.memoryId = null
   }
 
   private unregisterSink: (() => void) | null = null
@@ -365,6 +447,7 @@ export class Audition {
     this.buffer = null
     this.audio = null
     holding.delete(this)
+    this.releaseMemory()
     this.listeners.clear()
     const context = this.context
     this.context = null
