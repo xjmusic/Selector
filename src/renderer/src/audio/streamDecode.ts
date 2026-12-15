@@ -1,8 +1,8 @@
 /**
  * Streaming, windowed decode with WebCodecs (issue #16, step 5). Runs in the decode helper's job, on its own thread
  * (src/renderer/decoder/job.ts, step 4b), and in the deck worker (dsp.worker.ts, op `decodeStream`) when the app
- * window decodes itself because no helper could start. `AudioDecoder` exists in both in Electron 45 (the
- * `codec-support` smoke check asks both).
+ * window decodes itself because no helper could start. `AudioDecoder` exists in both in Electron 45: the
+ * `codec-support` smoke check asks the deck worker, and the `decoder-helper` smoke check streams an MP3 in the helper.
  *
  * Chromium's `decodeAudioData` decodes a whole file and keeps several working copies: a ten-minute MP3 adds about
  * 540 MB for a second or two (step 1's measurements). Here the file is demuxed in-house (src/dsp/demux), only the
