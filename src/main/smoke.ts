@@ -56,6 +56,11 @@ export class SmokeRun {
     this.finish({ ok: false, checks: [], errors: [] })
   }
 
+  /** Records a failure without ending the run: a main-process check the renderer's self-test cannot see. */
+  expect(condition: boolean, message: string): void {
+    if (!condition) this.errors.push(message)
+  }
+
   watch(win: BrowserWindow): void {
     const contents = win.webContents
     contents.on('console-message', (details) => {

@@ -43,7 +43,9 @@ extraMetadata:
   desktopName: xj-selector.desktop
 
 win:
-  icon: build/icon-square.png
+  # Each size resampled from the artwork by scripts/make-icon.mjs. Also the NSIS installer's and
+  # uninstaller's icon, which default to this one.
+  icon: build/icon.ico
   target:
     - target: nsis
       arch: [x64, arm64]

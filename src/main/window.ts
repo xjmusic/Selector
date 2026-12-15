@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { BrowserWindow, app, screen, session, shell } from 'electron'
+import { appWindowIcon } from './appIcon'
 import { fitWindowState, readWindowState, writeWindowState, type WindowState } from './windowState'
 
 const DEV_SERVER_URL = process.env.ELECTRON_RENDERER_URL
@@ -69,6 +70,8 @@ export function createMainWindow(options: { show: boolean; stateFile?: string })
     // --surface-0 of the renderer's tokens.css, so the window does not flash another colour before the page paints.
     backgroundColor: '#202020',
     title: 'XJ Selector',
+    // Title bar, taskbar and alt-tab on Windows and Linux; from source the window would otherwise carry electron.exe's icon.
+    icon: appWindowIcon(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
