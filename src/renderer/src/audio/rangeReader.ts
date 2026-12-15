@@ -84,8 +84,10 @@ export function httpRangeReader(url: string, options: { fetch?: Fetch; signal?: 
         size = range.size
         bodyStart = range.start
       } else {
-        // The whole file: its length is the file's size.
-        size = Number(response.headers.get('content-length'))
+        // The whole file: its length is the file's size. A missing header is not a size (Number(null) is 0, which
+        // would read as an empty file and fail as "not a WAV" with the real reason hidden).
+        const length = response.headers.get('content-length')
+        size = length === null || length.trim() === '' ? Number.NaN : Number(length)
         bodyStart = 0
         if (!Number.isSafeInteger(size) || size < 0) {
           await response.body?.cancel().catch(() => undefined)

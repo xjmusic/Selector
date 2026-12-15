@@ -176,7 +176,11 @@ export async function loadRecordWindow(recordId: RecordId, window: SecondsWindow
   const url = audioUrl(recordId, cacheBust)
   const decoded =
     typeof Worker === 'undefined'
-      ? await decodePcmWindow(httpRangeReader(url), (layout) => frameSpan(window.fromSec, window.toSec, layout.sampleRate, layout.frames), { maxChannels: 2 })
+      ? await decodePcmWindow(
+          httpRangeReader(url, options.signal ? { signal: options.signal } : {}),
+          (layout) => frameSpan(window.fromSec, window.toSec, layout.sampleRate, layout.frames),
+          { maxChannels: 2, ...(options.signal ? { signal: options.signal } : {}) },
+        )
       : await getDeckDspClient().decodeWindow({ url, fromSec: window.fromSec, toSec: window.toSec }, options.signal ? { signal: options.signal } : {})
   const channels = decoded.channels.slice(0, 2)
   if (channels.length === 0 || channels[0].length === 0) throw new Error('the window holds no audio frames')

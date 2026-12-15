@@ -139,6 +139,16 @@ describe('windowed decode through the media protocol', () => {
   })
 })
 
+describe('httpRangeReader without a size', () => {
+  it('refuses a whole-file answer that does not say how long the file is', async () => {
+    // Number(null) is 0: without this check the file would read as empty, and fail as "not a WAV" for no visible reason.
+    const reader = httpRangeReader('selector-media://audio/x', {
+      fetch: async () => new Response(new ReadableStream<Uint8Array>({ start: (controller) => controller.close() }), { status: 200 }),
+    })
+    await expect(reader.read(0, 100)).rejects.toThrow(/without its size/)
+  })
+})
+
 describe('parseContentRange', () => {
   it('reads a satisfied range and an unsatisfied one, and nothing else', () => {
     expect(parseContentRange('bytes 0-99/1000')).toEqual({ start: 0, end: 99, size: 1000 })

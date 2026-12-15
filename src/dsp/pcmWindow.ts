@@ -113,7 +113,7 @@ export async function decodePcmWindow(
   options: PcmWindowOptions = {},
 ): Promise<PcmWindow> {
   const { signal } = options
-  const { layout, bytesRead: headerBytes } = await readPcmLayout(reader, signal)
+  const { layout, size, bytesRead: headerBytes } = await readPcmLayout(reader, signal)
   const { start, end } = clampFrameRange(typeof range === 'function' ? range(layout) : range, layout.frames)
   const frames = end - start
   const channels: Float32Array[] = []
@@ -124,6 +124,9 @@ export async function decodePcmWindow(
   const frameBytes = frameBytesOf(layout)
   const wanted = frames * frameBytes
   const read = await reader.read(layout.dataOffset + start * frameBytes, wanted)
+  // The layout is only good for the file it was read from: a file replaced between the two reads (re-imported, say)
+  // would be decoded with the old one's offsets and format.
+  if (read.size !== size) throw new Error('The audio file changed while it was being read')
   // A frame split between two pieces is put together here; pieces are often 64 KiB, and no frame size divides that.
   const carry = new Uint8Array(frameBytes)
   const carryView = new DataView(carry.buffer)

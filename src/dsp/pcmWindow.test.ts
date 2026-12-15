@@ -139,6 +139,15 @@ describe('decodePcmWindow (ranged reads)', () => {
     await expect(decodePcmWindow(memoryRangeReader(file), {}, { signal: abort.signal })).rejects.toThrow(/stopped/)
   })
 
+  it('refuses a file that changed size between the header read and the window read', async () => {
+    const file = buildPcmFile({ container: 'wav', bytes: 2, channels: 2, frames: 1000 })
+    const longer = buildPcmFile({ container: 'wav', bytes: 2, channels: 2, frames: 2000 })
+    const base = memoryRangeReader(file)
+    // The header comes from the old file, the window from its replacement.
+    const replaced = { read: (offset: number, length: number) => (offset === 0 ? base.read(offset, length) : memoryRangeReader(longer).read(offset, length)) }
+    await expect(decodePcmWindow(replaced, { start: 10, end: 500 })).rejects.toThrow(/changed while/)
+  })
+
   it('gives up on a header scattered over too many places', async () => {
     // Forty chunks of a probe and more each, before the format chunk: every one a read of its own.
     const spec: PcmSpec = { container: 'wav', bytes: 2, channels: 1, frames: 10, chunksBefore: Array.from({ length: 40 }, () => HEADER_PROBE_BYTES + 1) }
