@@ -545,7 +545,7 @@ const run = {
     ['App', `XJ Selector ${appVersion} (commit ${commit}), Electron ${electronVersion}, built app run hidden`],
     ['Machine', `${cpus()[0]?.model.trim() ?? 'unknown CPU'} (${cpus().length} threads), ${(totalmem() / 2 ** 30).toFixed(0)} GiB RAM, ${platform()} ${release()}`],
     ['Crate', `the 10-minute reference crate (scripts/gen-fixture.mjs --long): ${truth.tracks.map((track) => track.kind).join(', ')}; structure confirmed from its ground truth`],
-    ['Session', `${soakMode ? `soak of ${soakHours} hours (${minutes} minutes)` : `${minutes} minutes`} at ${TARGET_BPM} BPM, master level ${flag('--audible') ? '0.9' : '0 (silent; the engine runs exactly as usual)'}; a Reroll every ${rerollSec} s: ${rerolls.ok} accepted${refused ? `, refused: ${refused}` : ''}; ${preparations.length} preparations`],
+    ['Session', `${soakMode ? `soak of ${soakHours} hours (${minutes} minutes)` : `${minutes} minutes`} at ${TARGET_BPM} BPM, master level ${flag('--audible') ? '0.9' : '0 (silent; the engine runs exactly as usual)'}; a Reroll every ${rerollSec} s: ${rerolls.ok} accepted${refused ? `, refused: ${refused}` : ''}; ${preparations.length} preparations${soakMode ? ` caught by the ${intervalMs / 1000}-second samples (a preparation lasts a few seconds; most fall between two samples)` : ''}`],
     ...(tier ? [['Memory tier', `forced to ${tier} (SELECTOR_MEMORY_TIER)`]] : []),
     ...(prepareAhead !== undefined
       ? [['Preparation', prepareAhead === 'off' ? 'every deck prepared as soon as it is planned (--prepare-ahead off; before #16 step 6b)' : `decks after the current one prepared from ${prepareAhead} beats (at least the lock lead + 32) before their transition (--prepare-ahead)`]]
