@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MB, breakdownOf, metricOf, peakBetween, preparationEvents, quantile, renderReport, steadyState, summarize } from './memory-report.mjs'
+import { MB, breakdownOf, ledgerSummary, lockIns, metricOf, peakBetween, preparationEvents, quantile, renderReport, steadyState, summarize } from './memory-report.mjs'
 
 /** A probe sample with the renderer at `mb` MB private bytes and the given engine state. */
 const at = (atMs, mb, engine = null, extra = {}) => ({
@@ -163,5 +163,50 @@ describe('renderReport', () => {
     expect(report).toContain('| median | 300 MB | ≤ 400 MB | met |')
     expect(report).toContain('| peak | 800 MB at 0:00 | ≤ 700 MB | **MISSED** |')
     expect(report).toContain('| m4a | 1 (1) | 500 MB | 500 MB | 800 MB | — |')
+  })
+})
+
+describe('ledgerSummary', () => {
+  const ledger = (usedMb, stats, extra = {}) => ({
+    tier: 'low',
+    forced: true,
+    limitBytes: 827 * MB,
+    systemMemoryBytes: 64 * 2 ** 30,
+    usedBytes: usedMb * MB,
+    peakBytes: 700 * MB,
+    waiting: 0,
+    stats: { admissions: 0, waits: 0, totalWaitMs: 0, longestWaitMs: 0, evictions: 0, overBudget: 0, platformDecodes: 0, ...stats },
+    ...extra,
+  })
+  it('reports what admission control did during the session, not since the app started', () => {
+    const samples = [
+      at(0, 300, null, { ledger: ledger(100, { admissions: 4, waits: 1, totalWaitMs: 500, platformDecodes: 2 }) }),
+      at(50, 300, null, { ledger: ledger(640, { admissions: 6, waits: 2, totalWaitMs: 1500, longestWaitMs: 1000, platformDecodes: 3 }, { waiting: 1 }) }),
+      at(100, 300, null, { ledger: ledger(400, { admissions: 9, waits: 3, totalWaitMs: 4500, longestWaitMs: 3000, evictions: 1, platformDecodes: 5 }) }),
+    ]
+    expect(ledgerSummary(samples)).toMatchObject({ tier: 'low', forced: true, maxUsedBytes: 640 * MB, peakBytes: 700 * MB, admissions: 5, waits: 2, totalWaitMs: 4000, longestWaitMs: 3000, evictions: 1, platformDecodes: 3, waitingMax: 1 })
+    const report = renderReport({ title: 't', date: 'd', setup: [], sessionStartMs: 0, sessionEndMs: 100, events: [], notes: [], samples })
+    expect(report).toContain('## Audio-memory ledger')
+    expect(report).toContain('| loads that waited | 2 (total 4.0 s, longest 3.0 s) |')
+    expect(report).toContain('700 MB (within the limit)')
+  })
+  it('is null for samples from a build without the ledger', () => {
+    expect(ledgerSummary([at(0, 300)])).toBeNull()
+  })
+})
+
+describe('lockIns', () => {
+  const session = (upcomingPlayId, locked, upcomingDeck) => ({ session: { status: 'playing', upcomingPlayId, locked, upcomingDeck } })
+  it('takes the deck state at the first locked sample of each upcoming play', () => {
+    const result = lockIns([
+      at(0, 300, null, session('a', false, 'preparing')),
+      at(10, 300, null, session('a', true, 'scheduled')),
+      at(20, 300, null, session('a', true, 'preparing')),
+      at(30, 300, null, session('b', true, 'preparing')),
+      at(40, 300, null, session('c', true, 'ready')),
+    ])
+    expect(result.count).toBe(3)
+    expect(result.ready).toBe(2)
+    expect(result.late).toEqual([{ playId: 'b', atMs: 30, deck: 'preparing' }])
   })
 })

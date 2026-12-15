@@ -161,6 +161,13 @@ export interface MixEngineOptions {
    * (`sharedAudioMemory`) with Prepare's audition and the analysis; by default an engine has a ledger of its own.
    */
   memory?: AudioMemoryLedger
+  /**
+   * Smoke runs only: the ledger must never go over its limit. The first time it does, `budgetViolation` says what
+   * it held, and the smoke run fails on it (src/renderer/src/engine/smokeChecks.ts, 'memory-budget').
+   */
+  assertBudget?: () => boolean
+  /** Tests only: how close to its start a play must be to skip waiting for a blend or memory (`URGENT_LEAD_BEATS`). */
+  urgentLeadBeats?: number
 }
 
 /** A context without a device may never answer `resume()`; the smoke test does not wait for it longer than this. */
@@ -283,6 +290,9 @@ export class MixEngine {
   private readonly deckEntries = new Map<DeckChannel, string>()
   /** Titles of the prepared records, for the log line that says one was let go. */
   private readonly preparedTitles = new Map<string, string>()
+  /** See `budgetViolation`. */
+  private violation: string | null = null
+  private readonly urgentLeadBeats: number
 
   constructor(options: MixEngineOptions = {}) {
     this.clockFallback = options.clockFallback ?? (() => 'none')
@@ -293,12 +303,27 @@ export class MixEngine {
     this.masterGain = clamp(options.masterGain ?? 0.9, 0, 1)
     this.contextOptions = options.contextOptions ?? { latencyHint: 'interactive' }
     this.memory = options.memory ?? new AudioMemoryLedger()
+    this.urgentLeadBeats = options.urgentLeadBeats ?? URGENT_LEAD_BEATS
     // Spares are only kept while there is room: they are the first thing let go for a preparation.
     this.memory.addRoomMaker((shortfall) => this.evictSpares(shortfall))
     // A platform decode waits for the blend to end (see memoryBudget.ts); the engine is who knows there is one.
     this.memory.addBlendSource(() => this.audibleDecks() >= 2)
     // Every wait, eviction and over-budget admission goes to the session log, in the engine's voice.
     this.memory.onLog((message) => this.emit({ type: 'notice', message }))
+    const assertBudget = options.assertBudget
+    if (assertBudget) {
+      this.memory.onOverBudget((snapshot) => {
+        if (!assertBudget() || this.violation !== null) return
+        const held = snapshot.entries.map((entry) => `${entry.kind} ${entry.title ? `"${entry.title}" ` : ''}${megabytesText(entry.bytes)}`).join(', ')
+        this.violation = `the audio-memory ledger went over its limit: ${megabytesText(snapshot.usedBytes)} of ${megabytesText(snapshot.limitBytes)} (${snapshot.tier} tier), holding ${held}`
+        console.error(`[engine] BUDGET ASSERTION: ${this.violation}`)
+      })
+    }
+  }
+
+  /** Smoke runs only (`assertBudget`): why the ledger went over its limit, the first time it did; null while it has not. */
+  get budgetViolation(): string | null {
+    return this.violation
   }
 
   // --- lifecycle ----------------------------------------------------------------
@@ -870,7 +895,7 @@ export class MixEngine {
    * estimated to hold. Says in the session log what it waited for, and when it went over the budget.
    */
   private async admitPreparation(entryId: string, record: SelectorRecord, play: Play, targetBpm: number, signal: AbortSignal): Promise<Admission> {
-    const estimate = this.estimateFor(record, play, targetBpm)
+    const estimate = this.estimatePreparation(record, play, targetBpm)
     const format = record.audio?.format
     // WAV and AIFF are read by the app's own decoders (decode.ts); everything else by Chromium's, whose working
     // memory the ledger cannot see.
@@ -882,7 +907,7 @@ export class MixEngine {
       platformDecode,
       signal,
       // Before the session starts nothing plays that could end, and the first records are needed at once.
-      urgent: () => !this.clock || startBeat - this.nowMasterBeat() < URGENT_LEAD_BEATS,
+      urgent: () => !this.clock || startBeat - this.nowMasterBeat() < this.urgentLeadBeats,
       canFreeBytes: (shortfall) => this.releasableDeckBytes(startBeat) >= shortfall,
     })
     const name = `"${record.title}"`
@@ -895,8 +920,8 @@ export class MixEngine {
     return admission
   }
 
-  /** What preparing this play will hold at once (see `estimatePreparationBytes`). */
-  private estimateFor(record: SelectorRecord, play: Play, targetBpm: number): PreparationEstimate {
+  /** What preparing this play will hold at once, the bytes its preparation reserves (see `estimatePreparationBytes`). */
+  estimatePreparation(record: SelectorRecord, play: Play, targetBpm: number): PreparationEstimate {
     const audio = record.audio
     const grid = record.prep.grid
     const contextRate = this.context?.sampleRate ?? 48000

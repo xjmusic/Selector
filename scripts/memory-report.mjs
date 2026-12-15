@@ -209,6 +209,59 @@ export function steadyState(samples) {
   }
 }
 
+/**
+ * The audio-memory ledger over the session (issue #16, step 2; samples from earlier builds have none): its tier and
+ * limit, the most it held, and what admission control did during the session (the counters' growth from the first
+ * session sample to the last).
+ */
+export function ledgerSummary(samples) {
+  const withLedger = samples.filter((sample) => sample.ledger)
+  if (withLedger.length === 0) return null
+  const first = withLedger[0].ledger
+  const last = withLedger[withLedger.length - 1].ledger
+  const grew = (key) => (last.stats?.[key] ?? 0) - (first.stats?.[key] ?? 0)
+  let maxUsed = 0
+  let waitingMax = 0
+  for (const sample of withLedger) {
+    maxUsed = Math.max(maxUsed, sample.ledger.usedBytes)
+    waitingMax = Math.max(waitingMax, sample.ledger.waiting ?? 0)
+  }
+  return {
+    tier: last.tier,
+    forced: last.forced,
+    limitBytes: last.limitBytes,
+    systemMemoryBytes: last.systemMemoryBytes,
+    maxUsedBytes: maxUsed,
+    // The ledger's own peak sees every change, not only the sampled moments; it counts from the app's start.
+    peakBytes: last.peakBytes,
+    admissions: grew('admissions'),
+    waits: grew('waits'),
+    totalWaitMs: grew('totalWaitMs'),
+    longestWaitMs: last.stats?.longestWaitMs ?? 0,
+    evictions: grew('evictions'),
+    overBudget: grew('overBudget'),
+    platformDecodes: grew('platformDecodes'),
+    waitingMax,
+  }
+}
+
+/**
+ * Was every upcoming record's deck ready when it was locked in (README 10)? For each upcoming play, the state of its
+ * deck at the first sample in which it was locked: 'ready' or 'scheduled' is in time. Samples from builds before
+ * step 2 carry no lock state.
+ */
+export function lockIns(samples) {
+  const seen = new Map()
+  for (const sample of samples) {
+    const session = sample.session
+    if (!session?.locked || !session.upcomingPlayId || seen.has(session.upcomingPlayId)) continue
+    seen.set(session.upcomingPlayId, { playId: session.upcomingPlayId, atMs: sample.atMs, deck: session.upcomingDeck ?? null })
+  }
+  const all = [...seen.values()]
+  const late = all.filter((entry) => entry.deck !== 'ready' && entry.deck !== 'scheduled')
+  return { count: all.length, ready: all.length - late.length, late }
+}
+
 const mb = (bytes) => (bytes === undefined || !Number.isFinite(bytes) ? '—' : `${Math.round(bytes / MB).toLocaleString('en-US')} MB`)
 const seconds = (ms) => (ms === undefined ? '—' : `${(ms / 1000).toFixed(1)} s`)
 const percent = (share) => `${(share * 100).toFixed(1)}%`
@@ -228,7 +281,7 @@ export function renderReport(run) {
 
   line(`# Renderer memory, ${run.title}`)
   line()
-  line(`Measured by \`pnpm verify:memory\` (scripts/verify-memory.mjs) on ${run.date}. Issue #16, step 1. "MB" is 10^6 bytes.`)
+  line(`Measured by \`pnpm verify:memory\` (scripts/verify-memory.mjs) on ${run.date}. Issue #16. "MB" is 10^6 bytes.`)
   line()
   line('## Setup')
   line()
@@ -295,6 +348,33 @@ export function renderReport(run) {
       line()
     }
   }
+  const ledger = ledgerSummary(inSession)
+  if (ledger) {
+    line('## Audio-memory ledger')
+    line()
+    line(
+      `${ledger.tier === 'low' ? 'Low' : 'Standard'} tier${ledger.forced ? ' (forced with SELECTOR_MEMORY_TIER)' : ''}, limit ${mb(ledger.limitBytes)}${ledger.systemMemoryBytes ? ` (${(ledger.systemMemoryBytes / 2 ** 30).toFixed(0)} GiB installed)` : ''}. The ledger counts the audio the app holds; Chromium's decoder working memory is not in it (counted as loads through the built-in decoder).`,
+    )
+    line()
+    line('| | during the session |')
+    line('|---|---|')
+    line(`| most held at a sample | ${mb(ledger.maxUsedBytes)} |`)
+    line(`| ledger peak (every change, since the app started) | ${mb(ledger.peakBytes)} (${ledger.peakBytes <= ledger.limitBytes ? 'within the limit' : '**over the limit**'}) |`)
+    line(`| loads admitted | ${ledger.admissions} |`)
+    line(`| loads that waited | ${ledger.waits} (total ${seconds(ledger.totalWaitMs)}, longest ${seconds(ledger.longestWaitMs)}) |`)
+    line(`| spares and caches let go to make room | ${ledger.evictions} |`)
+    line(`| times over the limit | ${ledger.overBudget} |`)
+    line(`| loads through the built-in decoder | ${ledger.platformDecodes} |`)
+    line()
+  }
+  const locks = lockIns(inSession)
+  if (locks.count > 0) {
+    line(
+      `Lock-in: ${locks.ready} of ${locks.count} upcoming records had their deck ready when they were locked in${locks.late.length > 0 ? `; not ready: ${locks.late.map((entry) => `${relative(entry.atMs)} (${entry.deck ?? 'no deck'})`).join(', ')}` : ''}.`,
+    )
+    line()
+  }
+
   line('## What the renderer held at its peak')
   line()
   breakdownTable(

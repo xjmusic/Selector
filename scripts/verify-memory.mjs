@@ -5,7 +5,7 @@
 //
 //   pnpm verify:memory                       build, generate the crate, measure 15 minutes, write the report
 //   node scripts/verify-memory.mjs [--minutes <n>] [--fixture <dir>] [--out <file.md>] [--raw <file.jsonl>]
-//                                  [--interval <ms>] [--reroll <s>] [--audible] [--keep]
+//                                  [--interval <ms>] [--reroll <s>] [--tier low|standard] [--audible] [--keep]
 //
 //   --minutes <n>     session length (default 15; a quick local or CI run can use 2 or 3)
 //   --fixture <dir>   use (or create) the crate in <dir> instead of a temporary folder; kept afterwards
@@ -13,6 +13,7 @@
 //   --raw <file>      also write every sample as JSON lines (large: never commit it)
 //   --interval <ms>   sampling interval (default 50)
 //   --reroll <s>      seconds between rerolls (default 15)
+//   --tier <tier>     force the audio-memory tier (SELECTOR_MEMORY_TIER): measure the low tier on a large machine
 //   --audible         play at the usual master level; by default the master is at 0 so a run is silent
 //   --keep            keep the temporary userData folder (the imported library)
 //
@@ -44,6 +45,7 @@ const intervalMs = Number(option('--interval', '50'))
 const rerollSec = Number(option('--reroll', '15'))
 const fixtureArg = option('--fixture')
 const rawPath = option('--raw')
+const tier = option('--tier')
 const TARGET_BPM = 126
 /** How long the Prepare screen stays open with a record loaded mid-set. */
 const PREPARE_OPEN_SEC = 20
@@ -70,6 +72,7 @@ if (rerender) {
   process.exit(0)
 }
 if (!(minutes > 0) || !(intervalMs >= 10) || !(rerollSec > 0)) fail('--minutes, --interval and --reroll must be positive numbers (interval at least 10 ms)')
+if (tier !== undefined && tier !== 'low' && tier !== 'standard') fail('--tier must be low or standard')
 if (!existsSync(join(root, 'out', 'main', 'index.js'))) fail('there is no build in out/. Run `pnpm build` first (or `pnpm verify:memory`, which does).')
 try {
   execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' })
@@ -97,7 +100,7 @@ const require = createRequire(import.meta.url)
 const userData = mkdtempSync(join(tmpdir(), 'selector-memory-'))
 const child = spawn(require('electron'), ['.', '--remote-debugging-port=0', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])], {
   cwd: root,
-  env: { ...process.env, SELECTOR_USER_DATA: userData, SELECTOR_HIDDEN: '1', SELECTOR_MEMORY_PROBE: '1' },
+  env: { ...process.env, SELECTOR_USER_DATA: userData, SELECTOR_HIDDEN: '1', SELECTOR_MEMORY_PROBE: '1', ...(tier ? { SELECTOR_MEMORY_TIER: tier } : {}) },
   stdio: ['ignore', 'ignore', 'pipe'],
 })
 let finished = false
@@ -352,6 +355,17 @@ for (const sample of samples.filter((candidate) => candidate.atMs >= sessionStar
 }
 if (alerts.size > 0) notes.push(`Alerts shown during the session: ${[...alerts].map(([alert, count]) => `${count} × "${alert}"`).join('; ')}`)
 else notes.push('No alert was shown during the session (no late deck, no record running out).')
+// What the audio-memory ledger said in the session log (issue #16, step 2): every wait, eviction and over-budget load.
+const memoryLines = sessionLog.filter((entry) => /waited [\d.]+ s for|Not keeping|over the audio-memory budget|Let go of the record kept|Prepare waited/.test(entry))
+if (memoryLines.length > 0) {
+  const waits = memoryLines.map((entry) => /waited ([\d.]+) s for/.exec(entry)).filter(Boolean).map((match) => Number(match[1]))
+  notes.push(
+    `Audio-memory lines in the session log: ${memoryLines.length}${waits.length > 0 ? ` (${waits.length} waits, longest ${Math.max(...waits).toFixed(1)} s)` : ''}. ${memoryLines
+      .slice(0, 6)
+      .map((entry) => `"${entry}"`)
+      .join('; ')}${memoryLines.length > 6 ? '; …' : ''}`,
+  )
+}
 const warnings = sessionLog.filter((entry) => entry.startsWith('warning:'))
 if (warnings.length > 0) notes.push(`Warnings in the session log: ${warnings.slice(0, 8).map((entry) => `"${entry}"`).join('; ')}${warnings.length > 8 ? '; …' : ''}`)
 const refused = [...rerolls.refused].map(([reason, count]) => `${count} × "${reason}"`).join(', ')
@@ -365,6 +379,7 @@ const run = {
     ['Machine', `${cpus()[0]?.model.trim() ?? 'unknown CPU'} (${cpus().length} threads), ${(totalmem() / 2 ** 30).toFixed(0)} GiB RAM, ${platform()} ${release()}`],
     ['Crate', `the 10-minute reference crate (scripts/gen-fixture.mjs --long): ${truth.tracks.map((track) => track.kind).join(', ')}; structure confirmed from its ground truth`],
     ['Session', `${minutes} minutes at ${TARGET_BPM} BPM, master level ${flag('--audible') ? '0.9' : '0 (silent; the engine runs exactly as usual)'}; a Reroll every ${rerollSec} s: ${rerolls.ok} accepted${refused ? `, refused: ${refused}` : ''}; ${preparations.length} preparations`],
+    ...(tier ? [['Memory tier', `forced to ${tier} (SELECTOR_MEMORY_TIER)`]] : []),
     ['Cue output', cueLabel ? `"${cueLabel}"; Prepare opened once half-way` : 'none on this machine; Prepare not opened'],
     ['Sampling', `every ${intervalMs} ms in the page through diagnostics.getMemory() (app.getAppMetrics() in the main process), with the engine's breakdown (engine.memorySnapshot()) taken at the same moment. The page's heap was garbage-collected once over DevTools after the import and analysis, before the idle figure; never during the session`],
   ],

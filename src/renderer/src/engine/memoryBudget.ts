@@ -270,6 +270,7 @@ export class AudioMemoryLedger {
   private readonly roomMakers = new Set<RoomMaker>()
   private readonly blendSources = new Set<() => boolean>()
   private readonly logListeners = new Set<(line: string) => void>()
+  private readonly overListeners = new Set<(snapshot: AudioMemorySnapshot) => void>()
   private stopPoll: (() => void) | null = null
   private pumping = false
   private readonly now: () => number
@@ -384,6 +385,12 @@ export class AudioMemoryLedger {
     return () => this.logListeners.delete(listener)
   }
 
+  /** Told each time the ledger goes over its limit (once per excursion), with what it held at that moment. */
+  onOverBudget(listener: (snapshot: AudioMemorySnapshot) => void): () => void {
+    this.overListeners.add(listener)
+    return () => this.overListeners.delete(listener)
+  }
+
   log(line: string): void {
     for (const listener of [...this.logListeners]) {
       try {
@@ -463,8 +470,19 @@ export class AudioMemoryLedger {
   private noteLevel(): void {
     if (this.used > this.peak) this.peak = this.used
     const over = this.used > this.budgetValue.limitBytes
-    if (over && !this.over) this.stats.overBudget += 1
+    const started = over && !this.over
     this.over = over
+    if (!started) return
+    this.stats.overBudget += 1
+    if (this.overListeners.size === 0) return
+    const snapshot = this.snapshot()
+    for (const listener of [...this.overListeners]) {
+      try {
+        listener(snapshot)
+      } catch (error) {
+        console.error('[memory] over-budget listener failed', error)
+      }
+    }
   }
 
   /** Admits every request at the head of the queue that can go now. */

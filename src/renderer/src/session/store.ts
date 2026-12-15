@@ -54,6 +54,8 @@ export function getSessionController(): SessionController {
     outputSinkId: currentSinkId,
     // One ledger and one heavy-audio slot for the decks, Prepare's audition and the analysis (memoryBudget.ts).
     memory: sharedAudioMemory(),
+    // The smoke run fails if the ledger ever goes over its limit (see the 'memory-budget' smoke check).
+    assertBudget: () => library().appInfo?.smoke === true,
   })
   const mixEngine = engine
   const created = new SessionController({
@@ -195,6 +197,11 @@ export function preparedBytes(): number {
 /** Every buffer of audio the engine holds, by owner (debug only: the memory probe asks); null before the engine exists. */
 export function engineMemorySnapshot(): EngineMemorySnapshot | null {
   return engine?.memorySnapshot() ?? null
+}
+
+/** Smoke runs: why the app's engine saw its audio-memory ledger go over the limit, or null (see `MixEngine.budgetViolation`). */
+export function engineBudgetViolation(): string | null {
+  return engine?.budgetViolation ?? null
 }
 
 // --- lookups ------------------------------------------------------------------

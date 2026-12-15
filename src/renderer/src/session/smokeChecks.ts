@@ -11,7 +11,8 @@ import { createDemoRecords, type DemoSpec } from '../audio/demo'
 import { registerSmokeCheck, smokeAssert, smokeWaitFor } from '../smoke'
 import { useLibrary } from '../state/library'
 import { useNav } from '../state/nav'
-import { deckLive, getPlayContext, masterLevel, sessionActions, sessionClock, sessionLock, sessionNow, useSession } from './store'
+import { sharedAudioMemory } from '../engine/audioMemory'
+import { deckLive, engineBudgetViolation, getPlayContext, masterLevel, sessionActions, sessionClock, sessionLock, sessionNow, useSession } from './store'
 import type { SessionView } from './store'
 
 declare global {
@@ -320,4 +321,24 @@ registerSmokeCheck(
     }
   },
   90000,
+)
+
+/**
+ * Issue #16, step 2: over the whole smoke run, the app's own audio-memory ledger (shared by the session's engine,
+ * Prepare's audition and the analysis) never went over its limit. The engine asserts it the moment it happens
+ * (`MixEngine.budgetViolation`); this check, run after every other one, fails the run on it.
+ */
+registerSmokeCheck(
+  'memory-budget-app',
+  async () => {
+    const ledger = sharedAudioMemory().snapshot()
+    const violation = engineBudgetViolation()
+    console.info(
+      `[session-smoke] memory-budget-app ${JSON.stringify({ tier: ledger.tier, limitMB: Math.round(ledger.limitBytes / 1e6), peakMB: +(ledger.peakBytes / 1e6).toFixed(1), usedMB: +(ledger.usedBytes / 1e6).toFixed(1), stats: ledger.stats })}`,
+    )
+    smokeAssert(violation === null, violation ?? '')
+    smokeAssert(ledger.peakBytes <= ledger.limitBytes, `the ledger peaked at ${Math.round(ledger.peakBytes / 1e6)} MB, over its limit of ${Math.round(ledger.limitBytes / 1e6)} MB`)
+  },
+  5000,
+  { last: true },
 )
