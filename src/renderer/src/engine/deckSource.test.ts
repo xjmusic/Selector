@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { bestLag, compareSnr, countDiscontinuities, countMismatches } from '@dsp/audioCompare'
-import { buildDeckSource, cloneDeckSource, deckSourceBytes, renderDeckSource, StretchedReader, stretchedDeckSource, type DeckSource } from '@dsp/deckSource'
+import { buildDeckSource, cloneDeckSource, deckSourceBuffers, deckSourceBytes, isDeckSourceDetached, renderDeckSource, StretchedReader, stretchedDeckSource, type DeckSource } from '@dsp/deckSource'
 import { timeStretch } from '@dsp/stretch'
 import { synthesizeDemoTrack } from '@dsp/synth'
 import { DeckCore } from './deckCore'
@@ -227,5 +227,25 @@ describe('StretchedReader', () => {
     let energy = 0
     for (const v of l) energy += v * v
     expect(energy).toBeGreaterThan(0)
+  })
+})
+
+describe('isDeckSourceDetached (DeckChannel.load refuses a source already handed to another deck)', () => {
+  it('tells a source whose arrays were transferred, Int16 and Float32, and not a clone of it', () => {
+    for (const format of ['int16', 'float32'] as const) {
+      const source = buildDeckSource(track(48000, 2, 5), 48000, 1.03, format)
+      expect(isDeckSourceDetached(source)).toBe(false)
+      const copy = cloneDeckSource(source)
+      // What postMessage does with the transfer list: every array of the source is left empty here.
+      structuredClone(source, { transfer: deckSourceBuffers(source) })
+      expect(isDeckSourceDetached(source)).toBe(true)
+      expect(isDeckSourceDetached(copy)).toBe(false)
+    }
+  })
+
+  it('lists each buffer once: a transfer list naming a buffer twice is refused', () => {
+    const shared = new Float32Array(2000)
+    const source = stretchedDeckSource([shared, shared])
+    expect(deckSourceBuffers(source)).toEqual([shared.buffer])
   })
 })

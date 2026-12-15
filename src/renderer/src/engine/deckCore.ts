@@ -137,8 +137,9 @@ export class DeckCore {
 
   /**
    * `start` for a deck that may be audible (Prepare's audition seeking while it plays): the read head as it was fades
-   * out over one fade while the new one fades in, instead of jumping. The mix engine never re-pins an audible deck,
-   * so it keeps using `start`.
+   * out over one fade instead of jumping, and the new one fades in over the fade before `contextFrame` (a cross-fade
+   * when that is now, silence between the two when it is further ahead). The mix engine never re-pins an audible
+   * deck, so it keeps using `start`.
    */
   seek(contextFrame: number, bufferFrame: number): void {
     if (this.gate > 0 && this.length > 0 && Number.isFinite(this.startCtx)) {

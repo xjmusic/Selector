@@ -129,7 +129,6 @@ export class Audition {
   private runEndFrame = Number.POSITIVE_INFINITY
   /** Bytes this audition holds (the mono copy, and the stereo record here or on its worklet), for the memory probe. */
   heldBytes = 0
-  private workletBytes = 0
   private musicBus: GainNode | null = null
   private clickBus: GainNode | null = null
   private timer: ReturnType<typeof setInterval> | undefined
@@ -285,7 +284,7 @@ export class Audition {
       }
     }
     // From here on the audition holds the record: stereo for the worklet, mono for the waveform.
-    // The scales are tiny (4 bytes per 1,024 frames): the worklet gets its own, as handing it over detaches them.
+    // The scales are tiny (4 bytes per INT16_BLOCK frames): the worklet gets its own, as handing it over detaches them.
     this.pending = int16DeckSource(decoded.pcm, decoded.scales.slice())
     this.heldBytes = deckSourceBytes(this.pending) + mono.byteLength
     ledger.resize(ledgerId, this.heldBytes)
@@ -306,7 +305,6 @@ export class Audition {
     const node = this.node
     this.node = null
     this.nodeLoading = null
-    this.workletBytes = 0
     if (node) disposeNode(node)
   }
 
@@ -324,7 +322,6 @@ export class Audition {
       node.port.onmessage = (event: MessageEvent<DeckReport>) => this.onReport(node, event.data)
       const source = this.pending
       this.pending = null
-      this.workletBytes = deckSourceBytes(source)
       const sampleRate = this.audio?.sampleRate ?? context.sampleRate
       send(node, { type: 'load', source, sampleRate, beatFrames: sampleRate / 2 }, deckSourceBuffers(source))
       this.node = node
@@ -397,7 +394,8 @@ export class Audition {
     const limit = this.durationSec > 0 ? this.durationSec : Number.MAX_SAFE_INTEGER
     const target = Math.min(limit, Math.max(0, Number.isFinite(sec) ? sec : 0))
     this.offsetSec = target
-    // Playing: the worklet cross-fades from where it is to the new place (DeckCore.seek), so a seek never clicks.
+    // Playing: the worklet fades out where it is and fades in at the new place (DeckCore.seek), so a seek never clicks.
+    // The new place starts START_AHEAD_SEC ahead, so about 20 ms of silence lies between the two fades.
     if (this.isPlaying) this.startSource()
     this.emit()
   }
