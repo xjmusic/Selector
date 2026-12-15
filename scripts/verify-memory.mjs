@@ -16,6 +16,10 @@
 //   --audible         play at the usual master level; by default the master is at 0 so a run is silent
 //   --keep            keep the temporary userData folder (the imported library)
 //
+//   node scripts/verify-memory.mjs --rerender <file.jsonl> [--out <file.md>]
+//                     writes the report again from a run's --raw samples and the <file.jsonl>.run.json beside them
+//                     (after a change to scripts/memory-report.mjs; nothing is launched or measured)
+//
 // Needs ffmpeg on PATH (to encode the crate) and a build in out/. The app runs hidden (SELECTOR_HIDDEN=1) on a
 // throwaway SELECTOR_USER_DATA with SELECTOR_MEMORY_PROBE=1, which makes the renderer install its memory probe
 // (src/renderer/src/diagnostics/memoryProbe.ts); it is driven over the DevTools protocol like verify-formats.mjs.
@@ -52,6 +56,18 @@ const ANALYSIS_TIMEOUT_MS = 20 * 60_000
 const fail = (message) => {
   console.error(`verify-memory: ${message}`)
   process.exit(1)
+}
+const defaultOut = (run) => join(root, 'benchmarks', 'memory', `${run.date}-${run.osName}.md`)
+
+const rerender = option('--rerender')
+if (rerender) {
+  const run = JSON.parse(readFileSync(`${rerender}.run.json`, 'utf8'))
+  const samples = readFileSync(rerender, 'utf8').split('\n').filter((text) => text.trim() !== '').map((text) => JSON.parse(text))
+  const outPath = option('--out', defaultOut(run))
+  mkdirSync(dirname(outPath), { recursive: true })
+  writeFileSync(outPath, renderReport({ ...run, samples }))
+  console.log(`verify-memory: report written again to ${relative(root, outPath) || outPath} from ${samples.length} samples`)
+  process.exit(0)
 }
 if (!(minutes > 0) || !(intervalMs >= 10) || !(rerollSec > 0)) fail('--minutes, --interval and --reroll must be positive numbers (interval at least 10 ms)')
 if (!existsSync(join(root, 'out', 'main', 'index.js'))) fail('there is no build in out/. Run `pnpm build` first (or `pnpm verify:memory`, which does).')
@@ -340,9 +356,10 @@ const warnings = sessionLog.filter((entry) => entry.startsWith('warning:'))
 if (warnings.length > 0) notes.push(`Warnings in the session log: ${warnings.slice(0, 8).map((entry) => `"${entry}"`).join('; ')}${warnings.length > 8 ? '; …' : ''}`)
 const refused = [...rerolls.refused].map(([reason, count]) => `${count} × "${reason}"`).join(', ')
 
-const report = renderReport({
+const run = {
   title: `${osName}, ${date}`,
   date,
+  osName,
   setup: [
     ['App', `XJ Selector ${appVersion} (commit ${commit}), Electron ${electronVersion}, built app run hidden`],
     ['Machine', `${cpus()[0]?.model.trim() ?? 'unknown CPU'} (${cpus().length} threads), ${(totalmem() / 2 ** 30).toFixed(0)} GiB RAM, ${platform()} ${release()}`],
@@ -351,16 +368,18 @@ const report = renderReport({
     ['Cue output', cueLabel ? `"${cueLabel}"; Prepare opened once half-way` : 'none on this machine; Prepare not opened'],
     ['Sampling', `every ${intervalMs} ms in the page through diagnostics.getMemory() (app.getAppMetrics() in the main process), with the engine's breakdown (engine.memorySnapshot()) taken at the same moment. The page's heap was garbage-collected once over DevTools after the import and analysis, before the idle figure; never during the session`],
   ],
-  samples,
   sessionStartMs,
   sessionEndMs,
   events,
   notes,
   titles,
   idle: idleStats?.median,
-})
+}
+// What --rerender needs besides the samples.
+if (rawPath) writeFileSync(`${rawPath}.run.json`, JSON.stringify(run, null, 1))
+const report = renderReport({ ...run, samples })
 
-const outPath = option('--out', join(root, 'benchmarks', 'memory', `${date}-${osName}.md`))
+const outPath = option('--out', defaultOut(run))
 mkdirSync(dirname(outPath), { recursive: true })
 writeFileSync(outPath, report)
 console.log('')

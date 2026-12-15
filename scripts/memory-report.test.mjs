@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MB, breakdownOf, metricOf, peakBetween, preparationEvents, quantile, renderReport, summarize } from './memory-report.mjs'
+import { MB, breakdownOf, metricOf, peakBetween, preparationEvents, quantile, renderReport, steadyState, summarize } from './memory-report.mjs'
 
 /** A probe sample with the renderer at `mb` MB private bytes and the given engine state. */
 const at = (atMs, mb, engine = null, extra = {}) => ({
@@ -68,7 +68,23 @@ describe('preparationEvents', () => {
       at(2000, 999, engine()),
     ]
     const [event] = preparationEvents(samples, { tailMs: 100 })
-    expect(event).toMatchObject({ recordId: 'a', format: 'mp3', startMs: 50, decodeStartMs: 100, endMs: 200, ran: true, blend: true, otherDecode: false, before: 300 * MB, peak: 900 * MB, decodedBytes: 230 * MB })
+    expect(event).toMatchObject({ recordId: 'a', format: 'mp3', startMs: 50, decodeStartMs: 100, endMs: 200, ran: true, blend: true, otherDecode: false, before: 300 * MB, floor: 300 * MB, peak: 900 * MB, decodedBytes: 230 * MB })
+  })
+
+  it('measures what a preparation added from the floor under its peak, below the spare it dropped to make room', () => {
+    const samples = [
+      at(0, 480, engine()),
+      at(50, 480, engine({ preparing: [job('a', 'decoding')] })),
+      at(100, 320, engine({ preparing: [job('a', 'decoding')] })),
+      at(150, 1440, engine({ preparing: [job('a', 'decoding')] })),
+      at(200, 200, engine({ preparing: [job('a', 'stretching')] })),
+      at(250, 500, engine()),
+    ]
+    const [event] = preparationEvents(samples, { tailMs: 0 })
+    expect(event.before).toBe(480 * MB)
+    // The dip after the peak does not count: the floor is what the peak stood on.
+    expect(event.floor).toBe(320 * MB)
+    expect(event.peak - event.floor).toBe(1120 * MB)
   })
 
   it('tells two preparations of the same record apart, and marks one that never got its turn', () => {
@@ -117,6 +133,19 @@ describe('breakdownOf', () => {
     expect(parts.rows.map((row) => row.what)).toEqual(['Deck (audible)', 'Spare kept for a reroll back', 'Preparing (decoding, mp3)', 'Analysis: decoded record kept for grid nudges', 'Prepare audition'])
     expect(parts.accounted).toBe(385 * MB)
     expect(parts.rest).toBe(615 * MB)
+  })
+})
+
+describe('steadyState', () => {
+  it('reads only the samples in which nothing is decoded or prepared', () => {
+    const decks = [{ recordId: 'a', bytes: 200 * MB, state: 'audible' }, { recordId: 'b', bytes: 190 * MB, state: 'scheduled' }]
+    const steady = steadyState([
+      at(0, 520, engine({ decks })),
+      at(50, 1400, engine({ decks, preparing: [job('c', 'decoding')] })),
+      at(100, 900, engine({ decks }), { decodingElsewhere: { audition: true, analysis: false } }),
+      at(150, 540, engine({ decks })),
+    ])
+    expect(steady).toMatchObject({ count: 2, renderer: 520 * MB, deckBytes: 390 * MB, deckCount: 2, preparedBytes: 0, rest: 130 * MB })
   })
 })
 

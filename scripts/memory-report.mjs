@@ -69,7 +69,10 @@ export function summarize(samples, { threshold = 500 * MB, maxHoldMs = 1000 } = 
 /**
  * Every preparation seen in the samples: from the first sample that shows it in the engine's `preparing` list to
  * the last, with the renderer's peak over that span (plus `tailMs`, in which its result is handed on and the
- * worker that stretched it is replaced), the figure just before it began, and whether a blend was playing.
+ * worker that stretched it is replaced), the figure just before it began, the floor under its peak, and whether a
+ * blend was playing. The floor is the lowest figure from just before the preparation began to its peak: a reroll
+ * releases the upcoming deck (and making room drops any spare) first, so "peak minus before" would understate what
+ * the preparation itself added.
  * Two preparations of one record are told apart by a gap between their appearances.
  */
 export function preparationEvents(samples, { tailMs = 500 } = {}) {
@@ -121,6 +124,12 @@ export function preparationEvents(samples, { tailMs = 500 } = {}) {
         if (sample.decodingElsewhere?.audition || sample.decodingElsewhere?.analysis) otherDecode = true
         if ((sample.engine?.preparing ?? []).some((job) => job.recordId !== event.recordId && job.stage !== 'queued')) otherDecode = true
       }
+      let floor = event.before
+      for (const sample of window) {
+        if (peakSample && sample.atMs > peakSample.atMs) break
+        const metric = metricOf(sample)
+        if (metric !== undefined && (floor === undefined || metric < floor)) floor = metric
+      }
       return {
         recordId: event.recordId,
         title: event.title,
@@ -135,6 +144,7 @@ export function preparationEvents(samples, { tailMs = 500 } = {}) {
         /** Another decode (another preparation, the Prepare audition, an analysis) overlapped this one. */
         otherDecode,
         before: event.before,
+        floor,
         peak,
         peakSample,
       }
@@ -175,6 +185,28 @@ export function breakdownOf(sample) {
   const accounted = rows.reduce((total, row) => total + row.bytes, 0)
   const total = metricOf(sample)
   return { rows, accounted, total, rest: total !== undefined ? total - accounted : undefined }
+}
+
+/**
+ * The steady state: samples in which nothing is being decoded or prepared. Medians of the renderer, of the audio on
+ * decks, of stretched records waiting or kept as spares, and of the rest (the renderer minus all audio the app holds).
+ */
+export function steadyState(samples) {
+  const quiet = samples.filter((sample) => metricOf(sample) !== undefined && (sample.engine?.preparing ?? []).length === 0 && !sample.decodingElsewhere?.audition && !sample.decodingElsewhere?.analysis)
+  if (quiet.length === 0) return null
+  const median = (values) => quantile([...values].sort((a, b) => a - b), 0.5)
+  const parts = quiet.map((sample) => breakdownOf(sample))
+  const decks = quiet.map((sample) => (sample.engine?.decks ?? []).reduce((total, deck) => total + deck.bytes, 0))
+  return {
+    count: quiet.length,
+    renderer: median(quiet.map(metricOf)),
+    deckBytes: median(decks),
+    maxDeckBytes: Math.max(...decks),
+    deckCount: median(quiet.map((sample) => (sample.engine?.decks ?? []).length)),
+    preparedBytes: median(quiet.map((sample) => (sample.engine?.prepared ?? []).reduce((total, entry) => total + entry.bytes, 0))),
+    maxPreparedBytes: Math.max(...quiet.map((sample) => (sample.engine?.prepared ?? []).reduce((total, entry) => total + entry.bytes, 0))),
+    rest: median(parts.map((part) => part.rest)),
+  }
 }
 
 const mb = (bytes) => (bytes === undefined || !Number.isFinite(bytes) ? '—' : `${Math.round(bytes / MB).toLocaleString('en-US')} MB`)
@@ -240,36 +272,54 @@ export function renderReport(run) {
   }
 
   line()
+  const steady = steadyState(inSession)
+  if (steady) {
+    line('## Steady state')
+    line()
+    line(`Over the ${steady.count.toLocaleString('en-US')} samples in which nothing was being decoded or prepared: renderer ${mb(steady.renderer)} (median), of which audio on the decks ${mb(steady.deckBytes)} (median ${steady.deckCount} decks; at most ${mb(steady.maxDeckBytes)}), stretched records waiting off the decks ${mb(steady.preparedBytes)} (at most ${mb(steady.maxPreparedBytes)}), and everything else ${mb(steady.rest)}.`)
+    line()
+  }
+
+  const breakdownTable = (heading, sample) => {
+    const parts = breakdownOf(sample)
+    line(heading)
+    line()
+    line('| held by | record | MB |')
+    line('|---|---|---|')
+    for (const row of parts.rows) line(`| ${row.what} | ${row.recordId ? (run.titles?.[row.recordId] ?? row.recordId) : ''} | ${mb(row.bytes)} |`)
+    line(`| **Audio the app holds (sum of the above)** | | **${mb(parts.accounted)}** |`)
+    line(`| Everything else: Chromium, V8 heap, UI, and the platform decoder's or stretcher's working memory | | ${mb(parts.rest)} |`)
+    line()
+    if (run.idle !== undefined && parts.rest !== undefined) {
+      line(`Against the ${mb(run.idle)} the renderer held before the session, "everything else" is ${mb(parts.rest - run.idle)} above the idle app here: mostly the transient working memory of what was being decoded.`)
+      line()
+    }
+  }
   line('## What the renderer held at its peak')
   line()
-  const peakParts = breakdownOf(stats.peakSample)
-  line(`At ${relative(stats.peakAtMs)}, ${mb(stats.peak)} (${stats.peakSample.engine?.blend ? 'during a blend' : 'no blend playing'}; session ${stats.peakSample.session?.status}; screen: ${stats.peakSample.screen}):`)
-  line()
-  line('| held by | record | MB |')
-  line('|---|---|---|')
-  for (const row of peakParts.rows) line(`| ${row.what} | ${row.recordId ? (run.titles?.[row.recordId] ?? row.recordId) : ''} | ${mb(row.bytes)} |`)
-  line(`| **Audio the app holds (sum of the above)** | | **${mb(peakParts.accounted)}** |`)
-  line(`| Everything else: Chromium, V8 heap, UI, and the platform decoder's or stretcher's working memory | | ${mb(peakParts.rest)} |`)
-  line()
-  if (run.idle !== undefined && peakParts.rest !== undefined) {
-    line(`Against the ${mb(run.idle)} the renderer held before the session, "everything else" is ${mb(peakParts.rest - run.idle)} above the idle app at the peak: the transient working memory of whatever was being prepared.`)
-    line()
+  breakdownTable(
+    `At ${relative(stats.peakAtMs)}, ${mb(stats.peak)} (${stats.peakSample.engine?.blend ? 'during a blend' : 'no blend playing'}; session ${stats.peakSample.session?.status}; screen: ${stats.peakSample.screen}):`,
+    stats.peakSample,
+  )
+  const blendPeak = summarize(inSession.filter((sample) => sample.engine?.blend))
+  if (blendPeak && blendPeak.peakAtMs !== stats.peakAtMs) {
+    breakdownTable(`The highest point during a blend, at ${relative(blendPeak.peakAtMs)}: ${mb(blendPeak.peak)} (screen: ${blendPeak.peakSample.screen}):`, blendPeak.peakSample)
   }
 
   line('## Each preparation')
   line()
-  line(`${preparations.filter((event) => event.ran).length} preparations ran (${preparations.filter((event) => !event.ran).length} more were rerolled away while still waiting their turn). "Added" is the peak during the preparation minus the figure just before it started.`)
+  line(`${preparations.filter((event) => event.ran).length} preparations ran (${preparations.filter((event) => !event.ran).length} more were rerolled away while still waiting their turn). "Added" is the peak during the preparation minus the floor under it: the lowest figure from just before it started to its peak (a reroll releases the upcoming deck before its replacement is prepared, so the floor is often below "before"). "Decoded" is the size of the decoded record handed to the stretcher (— where no sample caught it).`)
   line()
-  line('| at | record | format | decoded | blend playing | another decode at once | before | peak | added | took |')
-  line('|---|---|---|---|---|---|---|---|---|---|')
+  line('| at | record | format | decoded | blend playing | another decode at once | before | floor | peak | added | took |')
+  line('|---|---|---|---|---|---|---|---|---|---|---|')
   for (const event of preparations.filter((candidate) => candidate.ran)) {
     line(
-      `| ${relative(event.decodeStartMs ?? event.startMs)} | ${event.title} | ${event.format} | ${mb(event.decodedBytes)} | ${event.blend ? 'yes' : 'no'} | ${event.otherDecode ? 'yes' : 'no'} | ${mb(event.before)} | ${mb(event.peak)} | ${mb(event.peak !== undefined && event.before !== undefined ? event.peak - event.before : undefined)} | ${seconds(event.endMs - (event.decodeStartMs ?? event.startMs))} |`,
+      `| ${relative(event.decodeStartMs ?? event.startMs)} | ${event.title} | ${event.format} | ${event.decodedBytes > 0 ? mb(event.decodedBytes) : '—'} | ${event.blend ? 'yes' : 'no'} | ${event.otherDecode ? 'yes' : 'no'} | ${mb(event.before)} | ${mb(event.floor)} | ${mb(event.peak)} | ${mb(event.peak !== undefined && event.floor !== undefined ? event.peak - event.floor : undefined)} | ${seconds(event.endMs - (event.decodeStartMs ?? event.startMs))} |`,
     )
   }
   line()
   const byFormat = new Map()
-  for (const event of preparations.filter((candidate) => candidate.ran && candidate.peak !== undefined && candidate.before !== undefined)) {
+  for (const event of preparations.filter((candidate) => candidate.ran && candidate.peak !== undefined && candidate.floor !== undefined)) {
     const list = byFormat.get(event.format) ?? []
     list.push(event)
     byFormat.set(event.format, list)
@@ -280,7 +330,7 @@ export function renderReport(run) {
     line('| format | preparations (alone) | median added, alone | largest added, alone | highest peak | highest peak during a blend |')
     line('|---|---|---|---|---|---|')
     for (const [format, list] of [...byFormat].sort((a, b) => a[0].localeCompare(b[0]))) {
-      const alone = list.filter((event) => !event.otherDecode).map((event) => event.peak - event.before).sort((a, b) => a - b)
+      const alone = list.filter((event) => !event.otherDecode).map((event) => event.peak - event.floor).sort((a, b) => a - b)
       const blendPeaks = list.filter((event) => event.blend).map((event) => event.peak)
       line(
         `| ${format} | ${list.length} (${alone.length}) | ${alone.length ? mb(quantile(alone, 0.5)) : '—'} | ${alone.length ? mb(alone[alone.length - 1]) : '—'} | ${mb(Math.max(...list.map((event) => event.peak)))} | ${blendPeaks.length ? mb(Math.max(...blendPeaks)) : '—'} |`,
