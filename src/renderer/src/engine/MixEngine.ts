@@ -61,6 +61,11 @@ const STOP_FADE_SEC = 0.06
  */
 export const URGENT_LEAD_BEATS = 64
 /**
+ * A platform decode does not start this close before a transition either: 8 beats is 3.8 s at 126 BPM, the longest
+ * preparation step 1 measured (3.9 s) give or take, so a decode begun just before a blend does not run into it.
+ */
+export const BLEND_LEAD_BEATS = 8
+/**
  * A released deck's audio stays in the ledger until the worklet hands it back. A context that is suspended (no
  * output, SELECTOR_SMOKE_NO_AUDIO=1) or closed never answers; after this long the entry is let go so the ledger
  * does not wait for audio that will never be returned to it.
@@ -307,7 +312,7 @@ export class MixEngine {
     // Spares are only kept while there is room: they are the first thing let go for a preparation.
     this.memory.addRoomMaker((shortfall) => this.evictSpares(shortfall))
     // A platform decode waits for the blend to end (see memoryBudget.ts); the engine is who knows there is one.
-    this.memory.addBlendSource(() => this.audibleDecks() >= 2)
+    this.memory.addBlendSource(() => this.blending())
     // Every wait, eviction and over-budget admission goes to the session log, in the engine's voice.
     this.memory.onLog((message) => this.emit({ type: 'notice', message }))
     const assertBudget = options.assertBudget
@@ -953,11 +958,23 @@ export class MixEngine {
     return bytes
   }
 
-  /** Decks sounding right now; two or more is a blend. */
-  private audibleDecks(): number {
+  /**
+   * A blend is playing, or is about to: two decks sound, or a transition between two decks on the worklet runs
+   * from now or starts within BLEND_LEAD_BEATS. The second half matters: the record after next is added to the plan
+   * as the blend begins, a moment before the incoming deck reports that it plays, and its preparation would
+   * otherwise start its decode on top of the blend (seen in the first measurement of this step).
+   */
+  private blending(): boolean {
+    const clock = this.clock
+    if (!clock) return false
+    const now = this.nowMasterBeat()
+    for (const transition of this.incomingByPlay.values()) {
+      if (!this.slots.get(transition.fromPlayId)?.channel || !this.slots.get(transition.toPlayId)?.channel) continue
+      if (transition.startMasterBeat - BLEND_LEAD_BEATS <= now && now < transition.endMasterBeat) return true
+    }
     let audible = 0
     for (const [playId, slot] of this.slots) if (slot.channel && this.getDeckState(playId)?.audible) audible++
-    return audible
+    return audible >= 2
   }
 
   /**
