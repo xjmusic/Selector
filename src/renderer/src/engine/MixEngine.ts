@@ -832,6 +832,9 @@ export class MixEngine {
           this.remember(remote, record.title)
           return remote
         }
+        // Prepared here after all (no helper could start): the reservation, made for a stretched deck alone, grows to
+        // what this path holds at its peak (the decode and the stretch's input as well) before anything is decoded.
+        if (memory.inHelper === false) this.memory.resize(entryId, this.estimatePreparation(record, play, targetBpm).peakBytes)
         // The decoded record (about 160 MB for seven minutes) is only needed as the stretcher's input. It is handed
         // to the worker itself, never copied here, and goes when that worker is replaced after the job.
         memory.stage = 'decoding'

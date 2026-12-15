@@ -265,6 +265,19 @@ describe('DeckBuilder', () => {
     expect(FakeHelper.made[0].destroyed).toBe(true)
   })
 
+  it('leaves no timer behind for a job that ended before its helper loaded (cancelled while starting)', async () => {
+    const decks = builder({ idleMs: 60_000 })
+    const result = decks.run('j1', job('deck'), 'app')
+    await settle()
+    decks.cancel('j1')
+    await expect(result).resolves.toMatchObject({ ok: false, cancelled: true })
+    await settle()
+    // Only the idle timer of the helper started ahead: neither the job's timeout nor its start timer.
+    expect(vi.getTimerCount()).toBe(1)
+    decks.dispose()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it("cancels everything of a window that went away, and nobody else's", async () => {
     const decks = builder()
     const mine = [decks.run('a', job('deck'), 'app'), decks.run('b', job('analysis'), 'app')]

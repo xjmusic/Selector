@@ -266,10 +266,13 @@ export class DeckBuilder<R> {
     return new Promise<DecoderRunResult>((resolve) => {
       let settled = false
       let timer: ReturnType<typeof setTimeout> | undefined
+      let startTimer: ReturnType<typeof setTimeout> | undefined
       const finish = (result: DecoderRunResult): void => {
         if (settled) return
         settled = true
+        // Both timers: a job that ends early (cancelled, crashed) must not leave its start timer pending for 15 s.
         if (timer !== undefined) clearTimeout(timer)
+        if (startTimer !== undefined) clearTimeout(startTimer)
         resolve(result)
       }
       this.activeCancel = () => finish({ ...cancelled(), pid: helper.pid() })
@@ -291,7 +294,7 @@ export class DeckBuilder<R> {
         // Either the page never loaded or the job hangs: both end the helper.
         finish({ ok: false, error: `Reading "${job.title ?? job.recordId}" took longer than ${Math.round(jobTimeoutMs(job) / 1000)} s and was stopped.`, pid: helper.pid() })
       }, jobTimeoutMs(job))
-      const startTimer = setTimeout(() => {
+      startTimer = setTimeout(() => {
         finish({ ok: false, error: `The decoder did not start within ${this.startTimeoutMs / 1000} s.`, unavailable: true })
       }, this.startTimeoutMs)
       helper.ready.then(
