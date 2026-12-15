@@ -101,7 +101,9 @@ async function connect() {
   for (let attempt = 0; attempt < 150; attempt++) {
     try {
       const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
-      const page = targets.find((target) => target.type === 'page' && target.url.includes('index.html'))
+      // The app window's page, not a decode helper's (src/renderer/decoder/index.html, pre-started with the app since
+      // #16 step 4b): attaching to a helper that is then let go left this script waiting forever (issue #16, step 9).
+      const page = targets.find((target) => target.type === 'page' && target.url.includes('index.html') && !target.url.includes('/decoder/'))
       if (page) return new WebSocket(page.webSocketDebuggerUrl)
     } catch {
       /* not up yet */

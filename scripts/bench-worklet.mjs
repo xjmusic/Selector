@@ -105,6 +105,11 @@ async function session(url) {
       pending.delete(data.id)
     } else if (data.method) listeners.get(data.method)?.(data.params)
   }
+  // A closed connection answers every command still waiting, with an error, rather than leaving the bench waiting.
+  socket.onclose = () => {
+    for (const resolve of pending.values()) resolve({ error: { message: 'the DevTools connection closed' } })
+    pending.clear()
+  }
   const send = async (method, params = {}) => {
     const id = ++nextId
     const reply = await new Promise((resolve) => {
@@ -121,7 +126,9 @@ let pageTarget
 for (let attempt = 0; attempt < 150 && !pageTarget; attempt++) {
   try {
     const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
-    pageTarget = targets.find((candidate) => candidate.type === 'page' && candidate.url.includes('index.html'))
+    // The app window's page, not a decode helper's (src/renderer/decoder/index.html, pre-started with the app since
+    // #16 step 4b): attaching to a helper that is then let go left this script waiting forever (issue #16, step 9).
+    pageTarget = targets.find((candidate) => candidate.type === 'page' && candidate.url.includes('index.html') && !candidate.url.includes('/decoder/'))
   } catch {
     /* not up yet */
   }

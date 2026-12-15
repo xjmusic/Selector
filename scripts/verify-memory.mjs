@@ -157,7 +157,9 @@ async function connect() {
   for (let attempt = 0; attempt < 150; attempt++) {
     try {
       const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
-      const target = targets.find((candidate) => candidate.type === 'page' && candidate.url.includes('index.html'))
+      // The app window's page, not a decode helper's (src/renderer/decoder/index.html, pre-started with the app since
+      // #16 step 4b): attaching to a helper that is then let go left this script waiting forever (issue #16, step 9).
+      const target = targets.find((candidate) => candidate.type === 'page' && candidate.url.includes('index.html') && !candidate.url.includes('/decoder/'))
       if (target) return new WebSocket(target.webSocketDebuggerUrl)
     } catch {
       /* not up yet */
@@ -179,6 +181,11 @@ socket.onmessage = (message) => {
     pending.get(data.id)(data)
     pending.delete(data.id)
   }
+}
+// A closed connection answers every command still waiting, with an error, rather than leaving the script waiting.
+socket.onclose = () => {
+  for (const resolve of pending.values()) resolve({ error: { message: 'the DevTools connection closed' } })
+  pending.clear()
 }
 /** Sends one DevTools protocol command to the app's page. */
 async function cdp(method, params = {}) {
