@@ -13,6 +13,8 @@ describe('parseRange', () => {
     expect(parseRange('bytes=-100', 1000)).toEqual({ start: 900, end: 999 })
     expect(parseRange('bytes=-5000', 1000)).toEqual({ start: 0, end: 999 })
     expect(parseRange('bytes=990-2000', 1000)).toEqual({ start: 990, end: 999 })
+    // The range unit is case-insensitive (RFC 9110 section 14.1).
+    expect(parseRange('Bytes=0-99', 1000)).toEqual({ start: 0, end: 99 })
   })
 
   it('distinguishes "serve everything" from "unsatisfiable"', () => {

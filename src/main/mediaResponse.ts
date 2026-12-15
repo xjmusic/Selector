@@ -12,11 +12,13 @@ export interface ByteRange {
  * Parses a single-range HTTP Range header against a resource of `size` bytes.
  * - `null`            no (usable) Range header: serve the whole resource
  * - `'unsatisfiable'` syntactically valid but outside the resource: answer 416
- * Multi-range requests are served whole, which RFC 9110 permits.
+ * Multi-range requests are served whole, which RFC 9110 permits. The unit is matched case-insensitively, as RFC 9110
+ * says. The deck worker's windowed WAV/AIFF decode (issue #16, step 4) reads records only through this, a header
+ * probe and then the window's bytes; src/main/mediaRange.test.ts checks its reader against `serveAudio`.
  */
 export function parseRange(header: string | null, size: number): ByteRange | null | 'unsatisfiable' {
   if (!header) return null
-  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim())
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(header.trim())
   if (!match) return null
   const [, first, last] = match
   if (first === '' && last === '') return null
