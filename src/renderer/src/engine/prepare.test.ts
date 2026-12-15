@@ -332,6 +332,20 @@ describe('takeSpan', () => {
     expect(takeSpan([ramp(10)], 0, 3)[0]).toEqual(Float32Array.from([0, 1, 2]))
   })
 
+  it('hands what it cut away to the given release, each buffer once', () => {
+    const shared = new Float32Array(2000)
+    shared.set(ramp(2000))
+    const channels = [shared.subarray(0, 1000), shared.subarray(1000)]
+    const released: ArrayBuffer[][] = []
+    const span = takeSpan(channels, 10, 5, (buffers) => released.push(buffers))
+    expect(released).toEqual([[shared.buffer]])
+    expect(span[1]).toEqual(Float32Array.from([1010, 1011, 1012, 1013, 1014]))
+    // Nothing is released when there is nothing to cut.
+    const whole = [ramp(10)]
+    takeSpan(whole, 0, 10, () => released.push([]))
+    expect(released).toHaveLength(1)
+  })
+
   it('copies every channel before freeing a buffer two of them share', () => {
     const shared = new Float32Array(2000)
     shared.set(ramp(2000))

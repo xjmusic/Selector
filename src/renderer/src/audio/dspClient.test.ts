@@ -163,6 +163,20 @@ describe('DspClient', () => {
     expect(FakeWorker.created).toHaveLength(2)
   })
 
+  it('takes buffers the worker lets go of mid-job without settling the job, also for a job given up', async () => {
+    const { client, worker } = setup()
+    const job = client.stretch({ channels: clip(), sampleRate: 48000, ratio: 1.1, skipFrames: 2, frames: 4 })
+    expect(worker().received[0].job).toMatchObject({ op: 'stretch', skipFrames: 2, frames: 4 })
+    const id = worker().received[0].id
+    // The decoded record outside the span: freed by the page, the job runs on.
+    worker().reply({ id, type: 'discard', buffers: [new ArrayBuffer(16)] })
+    worker().reply({ id: id + 99, type: 'discard', buffers: [new ArrayBuffer(16)] })
+    expect(client.pending).toBe(1)
+    const out = clip()
+    worker().reply({ id, type: 'result', result: out })
+    await expect(job).resolves.toBe(out)
+  })
+
   it('reset rejects everything outstanding', async () => {
     const { client, worker } = setup()
     const first = client.stretch({ channels: clip(), sampleRate: 48000, ratio: 1.1 })

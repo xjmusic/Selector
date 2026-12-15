@@ -61,8 +61,8 @@ scope.onmessage = (event) => {
       }
       case 'stretch': {
         // The whole decoded record was handed over so that the page never holds it twice. This worker owns it now, so
-        // the span is cut out and the rest is freed before the stretch allocates its working memory (#16).
-        const input = takeSpan(job.channels, job.skipFrames ?? 0, job.frames)
+        // the span is cut out and the rest goes back to the page to be freed before the stretch allocates its working memory (#16).
+        const input = takeSpan(job.channels, job.skipFrames ?? 0, job.frames, (buffers) => scope.postMessage({ id, type: 'discard', buffers }, buffers))
         const result = timeStretch(input, job.sampleRate, job.ratio, { onProgress: (fraction) => onProgress(fraction) })
         scope.postMessage({ id, type: 'result', result }, buffersOf(result))
         break

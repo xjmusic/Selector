@@ -1,44 +1,56 @@
 /**
  * Cutting the span a deck can be heard in out of decoded audio that the
  * caller owns outright (the deck worker, which was handed the whole decoded
- * record), and giving the rest back to the system at once (issue #16).
+ * record), and letting go of the rest before the stretch starts (issue #16).
  */
+
+/** Gives the buffers behind a cut-out span back; they are detached afterwards. */
+export type ReleaseBuffers = (buffers: ArrayBuffer[]) => void
 
 /**
  * The span of `channels` (`frames` frames from `skipFrames` on) as arrays of
  * their own, for a stretcher that owns `channels` and nothing else refers to.
  *
  * When the span is the whole of them they are used as they are. Otherwise the
- * span is copied out and the buffers behind `channels` are freed on the spot
- * (`ArrayBuffer.prototype.transfer(0)` gives their memory back at once, with
- * no wait for the collector), so the decoded intro before the Preprime Break
- * and the outro after the window end are not held through the whole stretch.
- * The copy does not raise the peak: holding the whole record and the span for
- * a moment costs less than holding the whole record under the stretch's own
- * working memory (its mono mix, about half the span, and its output, about the
- * span), which is what a view did. The stretcher's peak drops by the smaller
- * of half the span and the part left out: some 70 MB for a 10-minute record
- * cut to its window (Float32, 44.1 kHz stereo), arithmetic, not measured alone.
+ * span is copied out and the buffers behind `channels` go to `release`, so the
+ * decoded intro before the Preprime Break and the outro after the window end
+ * are not held through the whole stretch. The copy does not raise the peak:
+ * the whole record and the span side by side for a moment cost less than the
+ * whole record under the stretch's own working memory (its mono mix, about
+ * half the span, and its output, about the span), which is what a view held.
+ *
+ * `release` must free for real. In the deck worker that means handing the
+ * buffers to the page, which frees them through its buffer bin (discard.ts):
+ * measured in the built app, detaching them in the worker with
+ * `ArrayBuffer.prototype.transfer(0)` (the default here, which does free at
+ * once in Node) left the memory held until the worker ended, so the copy only
+ * added to the peak (#16 step 3, benchmarks/memory).
  *
  * Only for arrays nobody else reads: `channels` are unusable afterwards.
  */
-export function takeSpan(channels: readonly Float32Array[], skipFrames: number, frames?: number): Float32Array[] {
+export function takeSpan(channels: readonly Float32Array[], skipFrames: number, frames?: number, release: ReleaseBuffers = detachAll): Float32Array[] {
   const length = channels.length > 0 ? Math.min(...channels.map((channel) => channel.length)) : 0
   const start = Math.min(Math.max(0, skipFrames), length)
   const end = frames === undefined ? length : Math.min(length, start + Math.max(0, frames))
   if (start === 0 && end === length && channels.every((channel) => channel.length === length)) return [...channels]
   const span = channels.map((channel) => channel.slice(start, end))
-  for (const buffer of new Set(channels.map((channel) => channel.buffer))) freeNow(buffer)
+  // Every channel is copied before any buffer goes: two channels may share one.
+  const buffers = [...new Set(channels.map((channel) => channel.buffer))].filter(
+    (buffer): buffer is ArrayBuffer => buffer instanceof ArrayBuffer && buffer.byteLength > 0,
+  )
+  if (buffers.length > 0) release(buffers)
   return span
 }
 
-/** Gives an ArrayBuffer's memory back now, where the runtime can (ES2024 `transfer`); otherwise the collector will. */
-function freeNow(buffer: ArrayBufferLike): void {
-  const transfer = (buffer as { transfer?: (length?: number) => ArrayBuffer }).transfer
-  if (typeof transfer !== 'function' || (buffer as { detached?: boolean }).detached === true) return
-  try {
-    transfer.call(buffer, 0)
-  } catch {
-    // A buffer that cannot be detached (a SharedArrayBuffer, or one the platform pins) is left to the collector.
+/** Detaches the buffers (ES2024 `transfer`), which frees them at once where the runtime owns them alone; otherwise the collector will. */
+function detachAll(buffers: ArrayBuffer[]): void {
+  for (const buffer of buffers) {
+    const transfer = (buffer as { transfer?: (length?: number) => ArrayBuffer }).transfer
+    if (typeof transfer !== 'function') continue
+    try {
+      transfer.call(buffer, 0)
+    } catch {
+      // A buffer that cannot be detached is left to the collector.
+    }
   }
 }

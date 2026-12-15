@@ -40,3 +40,8 @@ export type DspResponse =
   | { id: number; type: 'progress'; fraction: number; stage?: AnalysisStage }
   | { id: number; type: 'result'; result: DspResults[keyof DspResults] }
   | { id: number; type: 'error'; message: string }
+  /**
+   * Buffers the worker is finished with before its job is (the decoded record outside a stretch's span), handed to
+   * the page so that its buffer bin frees them now: detached in the worker they stay held until the worker ends.
+   */
+  | { id: number; type: 'discard'; buffers: ArrayBuffer[] }

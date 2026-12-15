@@ -10,6 +10,7 @@
 import type { AnalysisStage, AnalyzeResult } from '@dsp/analyze'
 import type { SynthOptions } from '@dsp/synth'
 import type { BeatGrid, GridSuggestion, RecordAnalysis, RecordId } from '@shared/types'
+import { discardBuffers } from './discard'
 import type { DecodeResult, DspJob, DspRequest, DspResponse, DspResults, SynthResult } from './dspProtocol'
 
 export class DspCancelledError extends Error {
@@ -235,6 +236,12 @@ export class DspClient {
   }
 
   private receive(message: DspResponse): void {
+    if (message.type === 'discard') {
+      // What the worker cut away from a stretch's input, also for a job given up meanwhile: only the page's buffer
+      // bin frees it at once (discard.ts).
+      discardBuffers(message.buffers)
+      return
+    }
     const pending = this.running
     if (!pending || message.id !== pending.id) return
     if (message.type === 'progress') {
