@@ -26,11 +26,6 @@ on:
         required: false
         default: "15"
         type: string
-  # TEMPORARY, removed before this pull request is merged: a workflow_dispatch workflow can only be dispatched once it
-  # is on the default branch, so this proves it on the pull request's branch instead.
-  pull_request:
-    paths:
-      - .github/workflows/nightly-memory.yml
 
 permissions:
   contents: read

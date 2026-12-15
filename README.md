@@ -202,15 +202,15 @@ In the steady state, with nothing being decoded or prepared, the renderer holds 
 - **Every pull request** (`pnpm smoke`, in CI's smoke job on Linux, which is still informational, not required). The self-checks fail when the renderer passes a 1,200 MB tripwire during the smoke run, or when a decode helper ever shares the app window's process. They run both with an audio device and without one (`SELECTOR_SMOKE_NO_AUDIO=1`). The smoke checks render and decode test records in the renderer on purpose, so their peak (841–907 MB) is not a set's. The audio gates also run here: a null test of exactly 0 differing samples on the Float32 path, at least 88 dB SNR on the 16-bit path, and 0 samples of timeline lag. So does the audio-memory ledger's limit.
 - **Every night** (`.github/workflows/nightly-memory.yml`) on Windows, macOS and Linux, and on demand. The job runs the self-checks without an audio device, a deck worklet CPU budget (p99 per render quantum under 25% of the quantum), and the 15-minute `verify:memory`. That last run fails when the renderer misses a target. The helper and whole-app figures are reported next to the renderer's, not gated. The figure gated is private bytes on Windows, resident anonymous memory (`RssAnon`) on Linux, and on macOS the app window's own private footprint, which it reads itself.
 
-**On the CI runners** (the nightly job, run from this branch at f6248d7 through a temporary pull-request trigger, run 49588039016; 15 minutes, same crate and session):
+**On the CI runners** (the nightly job, run from this branch at 5d8f817 through a temporary pull-request trigger, run 49597554564; 15 minutes, same crate and session; the run before it, at f6248d7, was green too):
 
 | runner | renderer median | p95 | peak | time above 500 MB | decode helper peak | whole app median | whole app peak | worklet p99 per quantum |
 |---|---|---|---|---|---|---|---|---|
-| Windows Server (16 GB) | 208 MB | 279 MB | 287 MB | 0.0% | 1,186 MB | 372 MB | 1,546 MB | 0.145 ms (5.0%) |
-| Ubuntu (16 GB) | 177 MB | 315 MB | 407 MB | 0.0% | 658 MB | 343 MB | 1,001 MB | 0.111 ms (3.8%) |
-| macOS (7 GB, low tier) | 257 MB | 359 MB | 432 MB | 0.0% | 1,483 MB | 2,096 MB | 3,102 MB | 0.099 ms (3.7%, offline: no sound device) |
+| Windows Server (16 GB) | 212 MB | 283 MB | 287 MB | 0.0% | 1,183 MB | 414 MB | 1,549 MB | 0.146 ms (5.0%) |
+| Ubuntu (16 GB) | 175 MB | 380 MB | 398 MB | 0.0% | 693 MB | 292 MB | 1,003 MB | 0.105 ms (3.6%) |
+| macOS (7 GB, low tier) | 279 MB | 422 MB | 553 MB | 0.7% | 1,451 MB | 1,781 MB | 2,954 MB | 0.341 ms (12.8%) |
 
-The whole-app figure on macOS is not comparable: only the app window has a private figure there; every other process is counted by its working set.
+The whole-app figure on macOS is not comparable: only the app window has a private figure there; every other process is counted by its working set. On the 7 GB macOS runner the renderer is closest to a target: 0.7% of the session above 500 MB against at most 1% (0.0% at f6248d7).
 
 **Found by the nightly job and fixed:**
 
