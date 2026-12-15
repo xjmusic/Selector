@@ -100,6 +100,8 @@ export interface MemoryProbe {
   golden(recordIds: RecordId[], targetBpm: number): Promise<{ contextRate: number; results: (GoldenResult | { recordId: RecordId; error: string })[] }>
   /** The deck worklet's CPU bench (#16 step 6b; scripts/bench-worklet.mjs records the trace around it). */
   workletBench(options: WorkletBenchOptions): Promise<WorkletBenchResult>
+  /** The spare-deck experiment (#16 step 6b): decks after the current one prepared this close to their transition. */
+  setPrepareAhead(beats: number | null): void
 }
 
 declare global {
@@ -262,6 +264,7 @@ export function installMemoryProbe(): void {
       useNav.getState().go(screen, recordId ? { recordId } : undefined)
     },
     workletBench: runWorkletBench,
+    setPrepareAhead: (beats) => getSessionController().setPrepareAhead(beats),
     async golden(recordIds, targetBpm) {
       // The rate the engine will decode at: the output device's, as a session's context opens on it.
       const context = new AudioContext()

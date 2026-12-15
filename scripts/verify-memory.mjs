@@ -5,7 +5,8 @@
 //
 //   pnpm verify:memory                       build, generate the crate, measure 15 minutes, write the report
 //   node scripts/verify-memory.mjs [--minutes <n>] [--fixture <dir>] [--out <file.md>] [--raw <file.jsonl>]
-//                                  [--interval <ms>] [--reroll <s>] [--tier low|standard] [--audible] [--keep]
+//                                  [--interval <ms>] [--reroll <s>] [--tier low|standard] [--prepare-ahead <beats>]
+//                                  [--audible] [--keep]
 //
 //   --minutes <n>     session length (default 15; a quick local or CI run can use 2 or 3)
 //   --fixture <dir>   use (or create) the crate in <dir> instead of a temporary folder; kept afterwards
@@ -14,6 +15,8 @@
 //   --interval <ms>   sampling interval (default 50)
 //   --reroll <s>      seconds between rerolls (default 15)
 //   --tier <tier>     force the audio-memory tier (SELECTOR_MEMORY_TIER): measure the low tier on a large machine
+//   --prepare-ahead <beats>  prepare each deck after the current one only this close to its transition, not as soon
+//                     as it is planned (the session controller's `setPrepareAhead`; the spare-deck experiment of #16)
 //   --audible         play at the usual master level; by default the master is at 0 so a run is silent
 //   --keep            keep the temporary userData folder (the imported library)
 //
@@ -48,6 +51,11 @@ const rerollSec = Number(option('--reroll', '15'))
 const fixtureArg = option('--fixture')
 const rawPath = option('--raw')
 const tier = option('--tier')
+const prepareAhead = option('--prepare-ahead')
+if (prepareAhead !== undefined && !(Number(prepareAhead) >= 0)) {
+  console.error('verify-memory: --prepare-ahead must be a number of beats')
+  process.exit(2)
+}
 const TARGET_BPM = 126
 /** How long the Prepare screen stays open with a record loaded mid-set. */
 const PREPARE_OPEN_SEC = 20
@@ -280,6 +288,7 @@ try {
   await probe(`go('perform')`)
   log(`playing a ${minutes}-minute session at ${TARGET_BPM} BPM with a reroll every ${rerollSec} s…`)
   sessionStartMs = Date.now()
+  if (prepareAhead !== undefined) await probe(`setPrepareAhead(${Number(prepareAhead)})`)
   const started = await probe(`start(${JSON.stringify(playlistId)})`)
   if (!started.ok) throw new Error(`the session did not start: ${started.reason}`)
   events.push({ atMs: sessionStartMs, what: 'Start' })
@@ -403,6 +412,7 @@ const run = {
     ['Crate', `the 10-minute reference crate (scripts/gen-fixture.mjs --long): ${truth.tracks.map((track) => track.kind).join(', ')}; structure confirmed from its ground truth`],
     ['Session', `${minutes} minutes at ${TARGET_BPM} BPM, master level ${flag('--audible') ? '0.9' : '0 (silent; the engine runs exactly as usual)'}; a Reroll every ${rerollSec} s: ${rerolls.ok} accepted${refused ? `, refused: ${refused}` : ''}; ${preparations.length} preparations`],
     ...(tier ? [['Memory tier', `forced to ${tier} (SELECTOR_MEMORY_TIER)`]] : []),
+    ...(prepareAhead !== undefined ? [['Preparation', `decks after the current one prepared lazily, from ${prepareAhead} beats (at least the lock lead + 32) before their transition (--prepare-ahead)`]] : []),
     ['Cue output', cueLabel ? `"${cueLabel}"; Prepare opened once half-way` : 'none on this machine; Prepare not opened'],
     ['Sampling', `every ${intervalMs} ms in the page through diagnostics.getMemory() (app.getAppMetrics() in the main process), with the engine's breakdown (engine.memorySnapshot()) taken at the same moment. The page's heap was garbage-collected once over DevTools after the import and analysis, before the idle figure; never during the session`],
   ],

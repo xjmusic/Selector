@@ -108,7 +108,16 @@ export interface SessionControllerDeps {
    */
   holdBackground?: () => () => void
   onSessionStarted?: (playlistId: PlaylistId) => void
+  /**
+   * Prepare a deck after the current one only once the transition that brings it in is this many beats away (or the
+   * lock lead plus PREPARE_AFTER_LOCK_MARGIN_BEATS, whichever is more), instead of as soon as it is planned. Null
+   * (default): at once. The spare-deck experiment of #16 step 6b; see `setPrepareAhead`.
+   */
+  prepareAheadBeats?: number | null
 }
+
+/** A lazily prepared deck still starts at least this long before its lock-in (README 10: the lock lead is the load time). */
+export const PREPARE_AFTER_LOCK_MARGIN_BEATS = 32
 
 /**
  * - `idle`      nothing has been started yet
@@ -420,6 +429,7 @@ export class SessionController {
   private primeToken = 0
   /** The transition whose lock-in last had the spare prepared audio dropped. */
   private sparesDroppedFor: TransitionId | undefined
+  private prepareAheadBeats: number | null = null
 
   private view: SessionView
   private readonly listeners = new Set<(view: SessionView) => void>()
@@ -432,6 +442,7 @@ export class SessionController {
     this.settings = { ...deps.getSettings() }
     this.sessionBpm = this.settings.targetBpm
     this.view = idleSessionView(this.sessionBpm)
+    this.prepareAheadBeats = deps.prepareAheadBeats ?? null
     this.unsubscribeEngine = this.engine.subscribe((event) => this.onEngineEvent(event))
   }
 
@@ -834,6 +845,24 @@ export class SessionController {
   }
 
   // --- changes to the plan (README 10, 11) -----------------------------------------
+
+  /**
+   * How far ahead of its transition a deck after the current one is prepared (see `prepareAheadBeats`); null: as
+   * soon as it is planned. Takes effect at the next tick.
+   */
+  setPrepareAhead(beats: number | null): void {
+    this.prepareAheadBeats = beats === null || !Number.isFinite(beats) ? null : Math.max(0, beats)
+  }
+
+  /** Whether the deck of the play at `index` is to be prepared now (always, unless prepared lazily and still far off). */
+  private preparesNow(index: number, currentIndex: number, transitions: readonly Transition[], now: number): boolean {
+    const ahead = this.prepareAheadBeats
+    if (ahead === null || !this.active || index <= currentIndex) return true
+    const incoming = transitions[index - 1]
+    if (!incoming) return true
+    const lead = Math.max(ahead, this.settings.lockLeadBeats + PREPARE_AFTER_LOCK_MARGIN_BEATS)
+    return now >= incoming.startMasterBeat - lead
+  }
 
   /** Asks for a different next record. Refused once the upcoming play is locked in. */
   reroll(): CommandResult {
@@ -1472,7 +1501,7 @@ export class SessionController {
           continue
         }
       } else if (!track.ended && !track.failed) {
-        if (!track.preparing && !track.prepared) this.prepare(track, play)
+        if (!track.preparing && !track.prepared && this.preparesNow(index, currentIndex, state.transitions, now)) this.prepare(track, play)
         if (this.active && !track.scheduleRequested && (track.preparing || track.prepared)) this.schedule(track, play)
       }
 
