@@ -1,5 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { MB, breakdownOf, ledgerSummary, lockIns, metricOf, peakBetween, preparationEvents, quantile, renderReport, steadyState, summarize } from './memory-report.mjs'
+import {
+  MB,
+  breakdownOf,
+  helperIsolation,
+  helperMetricOf,
+  ledgerSummary,
+  lockIns,
+  metricOf,
+  peakBetween,
+  preparationEvents,
+  processesSideBySide,
+  quantile,
+  renderReport,
+  steadyState,
+  summarize,
+} from './memory-report.mjs'
 
 /** A probe sample with the renderer at `mb` MB private bytes and the given engine state. */
 const at = (atMs, mb, engine = null, extra = {}) => ({
@@ -208,5 +223,66 @@ describe('lockIns', () => {
     expect(result.count).toBe(3)
     expect(result.ready).toBe(2)
     expect(result.late).toEqual([{ playId: 'b', atMs: 30, deck: 'preparing' }])
+  })
+})
+
+describe('the decode helper (issue #16, step 4b)', () => {
+  const helper = (mb, pids = [900]) => ({ helpers: { privateBytes: mb * MB, workingSetBytes: mb * MB, pids }, appPid: 100 })
+
+  it('reports the app renderer, the helpers and the whole app side by side, the helper over the samples it existed in', () => {
+    const samples = [at(0, 300, null, { appPid: 100, helpers: null }), at(50, 320, null, helper(600)), at(100, 310, null, helper(1200)), at(150, 300, null, { appPid: 100, helpers: null })]
+    expect(helperMetricOf(samples[0])).toBeUndefined()
+    expect(helperMetricOf(samples[2])).toBe(1200 * MB)
+    const side = processesSideBySide(samples)
+    expect(side.renderer).toMatchObject({ count: 4, median: 300 * MB, peak: 320 * MB })
+    expect(side.helper).toMatchObject({ count: 2, median: 600 * MB, peak: 1200 * MB })
+    expect(side.presentShare).toBe(0.5)
+    expect(side.wholeApp.peak).toBe(640 * MB)
+  })
+
+  it('holds isolation only when a helper was seen and never in the app window process', () => {
+    expect(helperIsolation([at(0, 300, null, { appPid: 100, helpers: null })])).toMatchObject({ helperSamples: 0, ok: false })
+    const good = helperIsolation([at(0, 300, null, helper(500, [901])), at(50, 300, null, helper(500, [902]))])
+    expect(good).toMatchObject({ helperSamples: 2, sharedSamples: 0, ok: true, appPids: [100] })
+    expect(good.helperPids).toEqual([901, 902])
+    expect(helperIsolation([at(0, 300, null, helper(500, [100]))])).toMatchObject({ sharedSamples: 1, ok: false })
+    expect(helperIsolation([at(0, 300, null, { ...helper(500, [901]), sharedPid: true })])).toMatchObject({ ok: false })
+  })
+
+  it("gives each preparation the helper's peak over its span, and whether the engine prepared it in the helper", () => {
+    const inHelper = (stage) => ({ ...job('r1', stage, 0, 'm4a'), inHelper: true })
+    const samples = [
+      at(0, 300, engine({ preparing: [inHelper('queued')] })),
+      at(50, 300, engine({ preparing: [inHelper('decoding')] }), helper(900)),
+      at(100, 310, engine({ preparing: [inHelper('stretching')] }), helper(1150)),
+      at(150, 450, engine(), helper(60)),
+    ]
+    const [event] = preparationEvents(samples)
+    expect(event).toMatchObject({ format: 'm4a', inHelper: true, helperPeak: 1150 * MB, peak: 450 * MB })
+    const report = renderReport({ title: 't', date: 'd', setup: [], sessionStartMs: 0, sessionEndMs: 150, events: [], notes: [], samples })
+    expect(report).toContain('| decode helper, while one was running or waiting (75.0% of samples) | 900 MB | 1,150 MB | 1,150 MB |')
+    expect(report).toContain('Helper isolation: **held**. 1 distinct helper pids')
+    expect(report).toMatch(/\| helper \| 1,150 MB \|$/m)
+  })
+
+  it('lists the golden check, and says so where the helper and the app window differ', () => {
+    const pair = (same) => ({
+      helper: { sha256: 'a'.repeat(64), frames: 10, channels: 2, sampleRate: 48000 },
+      here: { sha256: (same ? 'a' : 'b').repeat(64), frames: 10, channels: 2, sampleRate: 48000 },
+      same,
+    })
+    const golden = {
+      targetBpm: 126,
+      contextRate: 48000,
+      results: [
+        { recordId: 'r1', title: 'One', format: 'mp3', decode: pair(true), prepare: pair(true), stages: ['decoding', 'stretching'] },
+        { recordId: 'r2', title: 'Two', format: 'm4a', decode: pair(true), prepare: pair(false), stages: ['decoding', 'stretching'] },
+        { recordId: 'r3', error: 'not in the library' },
+      ],
+    }
+    const report = renderReport({ title: 't', date: 'd', setup: [], sessionStartMs: 0, sessionEndMs: 100, events: [], notes: [], samples: [at(0, 300), at(100, 300)], golden })
+    expect(report).toContain('| One | mp3 | yes | aaaaaaaaaaaa… 2 × 10 at 48000 Hz | yes |')
+    expect(report).toContain('| Two | m4a | yes | aaaaaaaaaaaa… 2 × 10 at 48000 Hz | **NO** | aaaaaaaaaaaa… 2 × 10 at 48000 Hz (app window: bbbbbbbbbbbb…, 10 frames) |')
+    expect(report).toContain('| r3 | | **error** | not in the library |')
   })
 })

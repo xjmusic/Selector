@@ -18,7 +18,7 @@ export function trustWindow(win: BrowserWindow): void {
   win.once('closed', () => appWindows.delete(win))
 }
 
-function isTrustedSender(event: IpcMainInvokeEvent): boolean {
+export function isTrustedSender(event: IpcMainInvokeEvent): boolean {
   // Sub-frames are excluded too: the app never embeds any, so one would mean injected content.
   if (event.senderFrame !== event.sender.mainFrame) return false
   for (const win of appWindows) {
@@ -56,7 +56,14 @@ export function broadcast(event: AppEvent): void {
  */
 export function registerHandlers(
   ctx: MainContext,
-  options: { smoke: boolean; smokeNoAudio: boolean; memoryProbe: boolean; memoryTier?: AppInfo['memoryTier'] },
+  options: {
+    smoke: boolean
+    smokeNoAudio: boolean
+    memoryProbe: boolean
+    memoryTier?: AppInfo['memoryTier']
+    /** Pids of the decode helpers (src/main/deckBuilder.ts), marked in the memory samples. */
+    decoderPids?: () => readonly number[]
+  },
 ): void {
   handle('app', {
     getInfo: async () => ({
@@ -102,7 +109,7 @@ export function registerHandlers(
     getMemory: () => {
       const window = ctx.getMainWindow()
       const pid = window && !window.isDestroyed() && !window.webContents.isDestroyed() ? window.webContents.getOSProcessId() : null
-      return memorySamplesOf(app.getAppMetrics(), Date.now(), pid)
+      return memorySamplesOf(app.getAppMetrics(), Date.now(), pid, options.decoderPids?.() ?? [])
     },
   })
 

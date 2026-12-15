@@ -31,6 +31,7 @@ import type {
   SyncProvider,
   WaveformData,
 } from './types'
+import type { DecoderJob, DecoderRunResult } from './decoder'
 
 export const EVENT_CHANNEL = 'selector:event'
 
@@ -300,6 +301,18 @@ export interface SelectorApi {
     getMemory(): Promise<ProcessMemorySample[]>
   }
 
+  /**
+   * The decode helper (issue #16, step 4b; src/shared/decoder.ts): audio is decoded, and decks prepared, in a
+   * short-lived hidden window of its own. The result arrives over a MessagePort the main process hands the page
+   * (DECODER_PORT_CHANNEL); `run` answers once the helper is gone.
+   */
+  decoder: {
+    /** `test.crash`: smoke runs only (ignored otherwise), the helper is crashed once it has its job. */
+    run(jobId: string, job: DecoderJob, test?: { crash?: boolean }): Promise<DecoderRunResult>
+    /** Stops a job: drops it from the queue, or ends its helper. Its `run` answers `cancelled`. */
+    cancel(jobId: string): Promise<void>
+  }
+
   /** Subscribes to push events from the main process. Returns an unsubscribe function. */
   onEvent(listener: (event: AppEvent) => void): () => void
 }
@@ -347,6 +360,7 @@ export const API_SHAPE = {
   settings: ['get', 'set'],
   onboarding: ['get', 'update'],
   diagnostics: ['getMemory'],
+  decoder: ['run', 'cancel'],
 } as const satisfies { [K in Exclude<keyof SelectorApi, 'onEvent'>]: readonly (keyof SelectorApi[K])[] }
 
 export const channelOf = (namespace: string, method: string): string => `selector:${namespace}.${method}`

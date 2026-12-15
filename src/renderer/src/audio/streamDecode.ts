@@ -1,6 +1,8 @@
 /**
- * Streaming, windowed decode with WebCodecs (issue #16, step 5). Runs in the deck worker (dsp.worker.ts, op
- * `decodeStream`), where `AudioDecoder` exists in Electron 45 (checked by the `codec-support` smoke check).
+ * Streaming, windowed decode with WebCodecs (issue #16, step 5). Runs in the decode helper's job, on its own thread
+ * (src/renderer/decoder/job.ts, step 4b), and in the deck worker (dsp.worker.ts, op `decodeStream`) when the app
+ * window decodes itself because no helper could start. `AudioDecoder` exists in both in Electron 45 (the
+ * `codec-support` smoke check asks both).
  *
  * Chromium's `decodeAudioData` decodes a whole file and keeps several working copies: a ten-minute MP3 adds about
  * 540 MB for a second or two (step 1's measurements). Here the file is demuxed in-house (src/dsp/demux), only the
@@ -10,8 +12,11 @@
  *
  * The output is on Chromium's timeline (see src/dsp/demux/types.ts), at the file's own rate, as Float32.
  */
+import { demux } from '@dsp/demux/registry'
 import { planWindow, timelineFrames, WindowWriter } from '@dsp/demux/timeline'
-import { DemuxRefusal, type DemuxedAudio } from '@dsp/demux/types'
+import { DemuxRefusal, isDemuxRefusal, type DemuxedAudio } from '@dsp/demux/types'
+import type { AudioFormat } from '@shared/types'
+import type { DecodeStreamResult } from './dspProtocol'
 
 /** Chunks in the decoder's queue before feeding waits for it: enough to keep it busy, few enough to hold little. */
 const MAX_QUEUED_CHUNKS = 64
@@ -42,6 +47,41 @@ export async function assertDecodable(audio: DemuxedAudio, codecs: WebCodecs | n
   const support = await codecs.AudioDecoder.isConfigSupported(audio.config as AudioDecoderConfig).catch(() => null)
   if (!support?.supported) throw new DemuxRefusal(`WebCodecs cannot decode ${audio.config.codec} at ${audio.config.sampleRate} Hz × ${audio.config.numberOfChannels}`)
   return codecs
+}
+
+/**
+ * Demuxes `bytes` as `format` and decodes the record between `fromSec` and `toSec` (default: all of it). The bytes
+ * are only read (the demuxer's packets are views, and each chunk handed to the decoder is its own copy), so a file
+ * that is refused, or that the decoder fails on, comes back untouched in the result for Chromium's whole-file decoder.
+ */
+export async function decodeStreamBytes(
+  input: { bytes: ArrayBuffer; format: AudioFormat; fromSec?: number; toSec?: number },
+  codecs?: WebCodecs,
+): Promise<DecodeStreamResult> {
+  try {
+    const audio = demux(input.format, new Uint8Array(input.bytes))
+    const rate = audio.config.sampleRate
+    const from = input.fromSec !== undefined && input.fromSec > 0 ? Math.floor(input.fromSec * rate) : 0
+    const to = input.toSec !== undefined && Number.isFinite(input.toSec) ? Math.ceil(input.toSec * rate) : Number.POSITIVE_INFINITY
+    const window = await decodeWindow(audio, from, to, codecs)
+    return { kind: 'decoded', ...window, notes: audio.notes }
+  } catch (error) {
+    const reason = isDemuxRefusal(error) ? error.message : `the streaming decoder failed: ${error instanceof Error ? error.message : String(error)}`
+    return { kind: 'refused', reason, bytes: input.bytes }
+  }
+}
+
+/** Which WebCodecs audio codecs this runtime can decode; null when it has no AudioDecoder at all. */
+export async function codecSupport(codecs: readonly string[]): Promise<Record<string, boolean> | null> {
+  const api = webCodecs()
+  if (!api) return null
+  const support: Record<string, boolean> = {}
+  for (const codec of codecs) {
+    // The rate and channels of the reference crate; isConfigSupported answers for the codec, not the file.
+    const answer = await api.AudioDecoder.isConfigSupported({ codec, sampleRate: 44100, numberOfChannels: 2 }).catch(() => null)
+    support[codec] = answer?.supported === true
+  }
+  return support
 }
 
 /**

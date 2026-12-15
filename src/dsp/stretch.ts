@@ -15,14 +15,51 @@
  * between may not reach into a transient at all, which keeps splices off the
  * kicks. All channels share one set of splice decisions, so the stereo image
  * is untouched.
+ *
+ * The work is split in two (#16): `planStretch` makes every decision — one
+ * read position per frame, 4 bytes per hop (about 110 KB for ten minutes) —
+ * and `synthesizeStretch` is the overlap-add, which needs nothing but the plan
+ * and the source and can render any output range on its own. So a deck can
+ * hold the (smaller) source and the plan instead of the stretched audio and
+ * render it as it plays. `timeStretch` is the two run back to back and gives
+ * exactly the samples it always has.
  */
 import { hannWindow } from './fft'
+import { INT16_BLOCK_SHIFT, type Int16Source } from './pcm16'
 import { clamp } from './util'
 
 export interface StretchOptions {
   /** Called with 0..1 as the work proceeds. */
   onProgress?: (fraction: number) => void
 }
+
+/**
+ * Every decision the stretcher makes, for one span of audio at one ratio. Plain data (structured-cloneable; the
+ * positions' buffer is transferable), independent of the channel count: all channels share the same splices.
+ */
+export interface StretchPlan {
+  /** Output duration / input duration. Exactly 1 means a verbatim copy (no frames). */
+  ratio: number
+  /** Samples between frame centres in the output; a frame is 2 * hop samples long. */
+  hop: number
+  /** Source frames the plan was made for; a source read through it must be exactly this long. */
+  inLength: number
+  /** Output frames: Math.round(inLength * ratio). */
+  outLength: number
+  /**
+   * Source sample at the centre of frame k, whose centre in the output is k * hop. NOT monotonic: a frame pinned to a
+   * transient can sit a little behind the free frame before it, and frames near either end can point outside the
+   * source (those reads count as silence).
+   */
+  positions: Int32Array
+}
+
+/**
+ * One channel of the source a plan is read from. A Float32Array is read as is (that path is bit-exact with
+ * `timeStretch`); an Int16 source is read as `pcm[i] * scales[i >> INT16_BLOCK_SHIFT]` (see pcm16.ts), at half the
+ * memory.
+ */
+export type StretchSource = Float32Array | Int16Source
 
 /** How far a free frame may stray from its ideal read position, seconds. */
 const TOLERANCE_SEC = 0.012
@@ -139,6 +176,8 @@ export function detectTransients(mono: Float32Array, sampleRate: number, minSpac
  * Time-stretches `channels` by `ratio` = output duration / input duration
  * (= source BPM / target BPM) without changing pitch.
  * Output length is exactly Math.round(inputLength * ratio).
+ *
+ * `synthesizeStretch ∘ planStretch`, sample for sample what it was before the split.
  */
 export function timeStretch(
   channels: readonly Float32Array[],
@@ -153,10 +192,48 @@ export function timeStretch(
     opts.onProgress?.(1)
     return channels.map((ch) => (ratio === 1 ? ch.slice() : new Float32Array(outLength)))
   }
+  // Progress keeps its old shape: deciding the splices is 40% of the work, each channel's overlap-add a share of the rest.
+  const onProgress = opts.onProgress
+  const plan = planStretch(channels, sampleRate, ratio, onProgress ? { onProgress: (f) => onProgress(0.4 * f) } : {})
+  const out: Float32Array[] = []
+  for (let c = 0; c < channels.length; c++) {
+    const output = new Float32Array(outLength)
+    synthesizeStretch(plan, channels[c], 0, outLength, output)
+    out.push(output)
+    onProgress?.(0.4 + (0.6 * (c + 1)) / channels.length)
+  }
+  return out
+}
 
-  // ~23 ms hop / ~46 ms window at 44.1 kHz; power of two so the decimation factor divides it.
+/** The plan's hop at a sample rate: ~23 ms hop / ~46 ms window at 44.1 kHz; a power of two so the decimation factor divides it. */
+function hopFor(sampleRate: number): number {
   let hop = 256
   while (hop * 2 <= 0.0325 * sampleRate && hop < 8192) hop *= 2
+  return hop
+}
+
+/**
+ * Decides where every frame of the stretched output reads the source: transient detection, pinning and the WSOLA
+ * search — everything `timeStretch` does before the overlap-add. Holds a mono mix of the input (and a decimated copy)
+ * while it runs and lets them go on return; the plan itself is 4 bytes per hop.
+ *
+ * `onProgress` gets 0..1 (exactly 1 once, at the end).
+ */
+export function planStretch(
+  channels: readonly Float32Array[],
+  sampleRate: number,
+  ratio: number,
+  opts: StretchOptions = {},
+): StretchPlan {
+  if (!(ratio > 0) || !Number.isFinite(ratio)) throw new Error(`planStretch: invalid ratio ${ratio}`)
+  const n = channels.length > 0 ? channels[0].length : 0
+  const outLength = Math.round(n * ratio)
+  const hop = hopFor(sampleRate)
+  if (ratio === 1 || n === 0 || outLength === 0) {
+    opts.onProgress?.(1)
+    return { ratio, hop, inLength: n, outLength, positions: new Int32Array(0) }
+  }
+
   const frame = 2 * hop
   const dec = hop / 128
   const hopDec = hop / dec
@@ -167,14 +244,13 @@ export function timeStretch(
 
   // Mono mix, zero-padded so no similarity read ever needs a bounds check.
   const pad = (Math.ceil((2 * frame + tolerance) / dec) + 2) * dec
-  // `let`, not `const`: both working copies are let go before the overlap-add (see there).
-  let mono = new Float32Array((Math.ceil(n / dec) + 1) * dec + 2 * pad)
+  const mono = new Float32Array((Math.ceil(n / dec) + 1) * dec + 2 * pad)
   const scale = 1 / channels.length
   for (const ch of channels) {
     for (let i = 0; i < n; i++) mono[pad + i] += ch[i] * scale
   }
   // Box-decimated copy: the coarse similarity search runs at ~5.5 kHz.
-  let monoDec = new Float32Array(Math.floor(mono.length / dec))
+  const monoDec = new Float32Array(Math.floor(mono.length / dec))
   for (let j = 0, p = 0; j < monoDec.length; j++) {
     let s = 0
     for (let d = 0; d < dec; d++) s += mono[p++]
@@ -325,31 +401,167 @@ export function timeStretch(
     }
     positions[k] = centre
     previous = centre
-    if ((k & 2047) === 2047) opts.onProgress?.((0.4 * k) / frames)
+    if ((k & 2047) === 2047) opts.onProgress?.(k / frames)
   }
-  opts.onProgress?.(0.4)
+  // The mono mix and its decimated copy (half the size of a stereo record: 80 MB for seven minutes) die with this
+  // call, before any caller allocates an output on top of them.
+  opts.onProgress?.(1)
+  return { ratio, hop, inLength: n, outLength, positions }
+}
 
-  // The read positions are chosen; the mono mix (half the size of a stereo record: 80 MB for seven minutes) is
-  // not read again. The closures above keep it reachable until this function returns, so it is dropped by hand
-  // before the outputs are allocated on top of it.
-  mono = new Float32Array(0)
-  monoDec = mono
-
-  // --- overlap-add, identical splice positions for every channel ----------
-  const window = hannWindow(frame)
-  const out: Float32Array[] = []
-  for (let c = 0; c < channels.length; c++) {
-    const input = channels[c]
-    const output = new Float32Array(outLength)
-    for (let k = 0; k < frames; k++) {
-      const outStart = k * hop - hop
-      const inStart = positions[k] - hop
-      const from = Math.max(0, -outStart, -inStart)
-      const to = Math.min(frame, outLength - outStart, n - inStart)
-      for (let i = from; i < to; i++) output[outStart + i] += input[inStart + i] * window[i]
-    }
-    out.push(output)
-    opts.onProgress?.(0.4 + (0.6 * (c + 1)) / channels.length)
+// The last window used, so a per-sample reader does not pay for a Map lookup on every tap.
+let cachedHop = 0
+let cachedWindow: Float32Array = new Float32Array(0)
+function windowFor(hop: number): Float32Array {
+  if (hop !== cachedHop) {
+    cachedWindow = hannWindow(2 * hop)
+    cachedHop = hop
   }
-  return out
+  return cachedWindow
+}
+
+function sourceLength(source: StretchSource): number {
+  return source instanceof Float32Array ? source.length : source.pcm.length
+}
+
+function checkSource(plan: StretchPlan, source: StretchSource): void {
+  // A source of another length would be read at the wrong places without any error; the window the plan was made
+  // for and the window the deck holds must be the same samples.
+  if (sourceLength(source) !== plan.inLength) {
+    throw new Error(`synthesizeStretch: the source has ${sourceLength(source)} frames, the plan was made for ${plan.inLength}`)
+  }
+}
+
+/**
+ * Renders output frames [start, start + count) of one channel of `plan` from `source` into
+ * out[outOffset .. outOffset + count). Frames outside [0, plan.outLength) are silence. Any range can be rendered in
+ * any order: each output sample depends only on the source and the two frames that cover it.
+ *
+ * Bit-exact with `timeStretch` on a Float32 source, for every range: the frames are added in the same order, each
+ * product rounded into the Float32 output the same way. Allocation-free once the Hann window for `plan.hop` is cached
+ * (`hannWindow` keeps one per size; the first call for a size allocates it — an audio thread should make one call,
+ * even with count 0, before it runs).
+ */
+export function synthesizeStretch(
+  plan: StretchPlan,
+  source: StretchSource,
+  start: number,
+  count: number,
+  out: Float32Array,
+  outOffset = 0,
+): void {
+  checkSource(plan, source)
+  // A typed array ignores writes past its end and at fractional indices, so a caller's off-by-one (a quantum written
+  // past its scratch buffer, a fractional playhead passed as `start`) would otherwise come out as silent garbage.
+  // Comparisons only: nothing is allocated unless the call is wrong.
+  if (!Number.isInteger(start) || !Number.isInteger(count) || !Number.isInteger(outOffset)) {
+    throw new RangeError('synthesizeStretch: start, count and outOffset must be integers')
+  }
+  if (count > 0 && (outOffset < 0 || outOffset + count > out.length)) {
+    throw new RangeError(`synthesizeStretch: ${count} frames at ${outOffset} do not fit an output of ${out.length}`)
+  }
+  const hop = plan.hop
+  const window = windowFor(hop)
+  if (count <= 0) return
+  out.fill(0, outOffset, outOffset + count)
+  const lo = Math.max(start, 0)
+  const hi = Math.min(start + count, plan.outLength)
+  if (lo >= hi) return
+  const shift = outOffset - start
+  const n = plan.inLength
+
+  if (plan.ratio === 1) {
+    // Verbatim copy, as timeStretch has always done at ratio 1.
+    if (source instanceof Float32Array) out.set(source.subarray(lo, hi), lo + shift)
+    else for (let j = lo; j < hi; j++) out[j + shift] = source.pcm[j] * source.scales[j >> INT16_BLOCK_SHIFT]
+    return
+  }
+
+  const frame = 2 * hop
+  const positions = plan.positions
+  // Frame k covers output [k*hop - hop, k*hop + hop): the frames touching [lo, hi) are floor(lo/hop) .. ceil(hi/hop).
+  const firstFrame = Math.floor(lo / hop)
+  const lastFrame = Math.min(positions.length - 1, Math.ceil(hi / hop))
+  // Ascending k, like the whole-buffer loop, so each sample sums its two frames in the same order.
+  for (let k = firstFrame; k <= lastFrame; k++) {
+    const outStart = k * hop - hop
+    const inStart = positions[k] - hop
+    const from = Math.max(0, lo - outStart, -inStart)
+    const to = Math.min(frame, hi - outStart, n - inStart)
+    if (from >= to) continue
+    // One loop per source type, each in its own function, so V8 keeps both monomorphic.
+    if (source instanceof Float32Array) addFrameFloat(out, outStart + shift, source, inStart, window, from, to)
+    else addFrameInt16(out, outStart + shift, source.pcm, source.scales, inStart, window, from, to)
+  }
+}
+
+function addFrameFloat(out: Float32Array, at: number, input: Float32Array, inStart: number, window: Float32Array, from: number, to: number): void {
+  for (let i = from; i < to; i++) out[at + i] += input[inStart + i] * window[i]
+}
+
+function addFrameInt16(
+  out: Float32Array,
+  at: number,
+  pcm: Int16Array,
+  scales: Float32Array,
+  inStart: number,
+  window: Float32Array,
+  from: number,
+  to: number,
+): void {
+  // A frame spans at most a few scale blocks: run each stretch under one scale rather than look it up per sample.
+  let i = from
+  while (i < to) {
+    const block = (inStart + i) >> INT16_BLOCK_SHIFT
+    const scale = scales[block]
+    const end = Math.min(to, ((block + 1) << INT16_BLOCK_SHIFT) - inStart)
+    for (; i < end; i++) out[at + i] += pcm[inStart + i] * scale * window[i]
+  }
+}
+
+/**
+ * One output sample of one channel: the same value `synthesizeStretch` writes at frame `j` (bit-exact, including the
+ * Float32 rounding after each frame), for readers that need single taps (an interpolator reading at a fractional
+ * position). Allocation-free; no checks beyond the range, so check the source once with `synthesizeStretch` (count 0)
+ * when it is loaded.
+ */
+export function stretchedSample(plan: StretchPlan, source: StretchSource, j: number): number {
+  if (j < 0 || j >= plan.outLength) return 0
+  return source instanceof Float32Array ? sampleFloat(plan, source, j) : sampleInt16(plan, source.pcm, source.scales, j)
+}
+
+// Math.fround in both mirrors the Float32Array store in synthesizeStretch: the sum is rounded after each frame.
+
+function sampleFloat(plan: StretchPlan, input: Float32Array, j: number): number {
+  if (plan.ratio === 1) return input[j]
+  const hop = plan.hop
+  const window = windowFor(hop)
+  const positions = plan.positions
+  const n = plan.inLength
+  const first = Math.floor(j / hop)
+  const last = Math.min(positions.length - 1, first + 1)
+  let acc = 0
+  for (let k = first; k <= last; k++) {
+    const i = j - k * hop + hop
+    const at = positions[k] - hop + i
+    if (at >= 0 && at < n) acc = Math.fround(acc + input[at] * window[i])
+  }
+  return acc
+}
+
+function sampleInt16(plan: StretchPlan, pcm: Int16Array, scales: Float32Array, j: number): number {
+  if (plan.ratio === 1) return pcm[j] * scales[j >> INT16_BLOCK_SHIFT]
+  const hop = plan.hop
+  const window = windowFor(hop)
+  const positions = plan.positions
+  const n = plan.inLength
+  const first = Math.floor(j / hop)
+  const last = Math.min(positions.length - 1, first + 1)
+  let acc = 0
+  for (let k = first; k <= last; k++) {
+    const i = j - k * hop + hop
+    const at = positions[k] - hop + i
+    if (at >= 0 && at < n) acc = Math.fround(acc + pcm[at] * scales[at >> INT16_BLOCK_SHIFT] * window[i])
+  }
+  return acc
 }

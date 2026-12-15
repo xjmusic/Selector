@@ -17,11 +17,12 @@ import { chooseCueDevice, cueCandidates, refreshOutputDevices, useOutputDevices 
 import { sharedAudioMemory } from '../engine/audioMemory'
 import type { AudioMemorySnapshot } from '../engine/memoryBudget'
 import type { EngineMemorySnapshot } from '../engine/MixEngine'
+import { compareHelperWithRenderer, type GoldenResult } from '../audio/decoderGolden'
 import { auditionBytes, isAuditionDecoding } from '../prepare/audition'
 import { engineMemorySnapshot, getSessionController, sessionActions, useSession } from '../session/store'
 import { useLibrary } from '../state/library'
 import { useNav, type Screen } from '../state/nav'
-import type { GoldenResult } from '../audio/streamGolden'
+import type { GoldenResult as StreamGoldenResult } from '../audio/streamGolden'
 import type { AudioFormat, BeatGrid, MarkerKind, ProcessMemorySample, RecordId } from '@shared/types'
 
 /** Everything the probe knows about memory at one moment. */
@@ -32,8 +33,17 @@ export interface ProbeSample {
   renderer: { privateBytes?: number; workingSetBytes: number } | null
   /** Sums over every process of the app. */
   all: { privateBytes?: number; workingSetBytes: number }
-  /** Per process type ('Browser', 'GPU', 'Utility: <service>', 'Tab' for other windows). */
+  /** Per process type ('Browser', 'GPU', 'Utility: <service>', 'Decoder helper', 'Tab' for other windows). */
   others: Record<string, { privateBytes?: number; workingSetBytes: number }>
+  /**
+   * The decode helpers (issue #16, step 4b) at this moment, summed (one runs at a time; an idle one may be waiting),
+   * with their pids; null when there is none.
+   */
+  helpers: { privateBytes?: number; workingSetBytes: number; pids: number[] } | null
+  /** The app window's renderer pid. */
+  appPid: number | null
+  /** A pid that is both the app window's and a helper's: Chromium put a helper in the app's process. Never expected. */
+  sharedPid?: boolean
   engine: EngineMemorySnapshot | null
   analysisDecodedBytes: number
   auditionBytes: number
@@ -87,7 +97,12 @@ export interface MemoryProbe {
    * The streaming decoder's golden test (scripts/verify-decode.mjs) on a file the script sends as base64: decoded
    * through the demuxer and WebCodecs and through Chromium's `decodeAudioData`, then compared (audio/streamGolden.ts).
    */
-  decodeGolden(base64: string, format: AudioFormat, windows?: number): Promise<GoldenResult & { failures: string[] }>
+  decodeGolden(base64: string, format: AudioFormat, windows?: number): Promise<StreamGoldenResult & { failures: string[] }>
+  /**
+   * The decode helper's golden check (issue #16, step 4b) on each record: decoded and prepared in the helper and in
+   * this window at the output device's rate, compared by SHA-256.
+   */
+  golden(recordIds: RecordId[], targetBpm: number): Promise<{ contextRate: number; results: (GoldenResult | { recordId: RecordId; error: string })[] }>
 }
 
 declare global {
@@ -146,9 +161,10 @@ export function installMemoryProbe(): void {
       const processes = await window.selector.diagnostics.getMemory()
       const own = processes.find((process) => process.appWindow)
       const byKind = new Map<string, ProcessMemorySample[]>()
+      const helpers = processes.filter((process) => process.decoderHelper && process !== own)
       for (const process of processes) {
         if (process === own) continue
-        const key = process.type === 'Utility' && process.name ? `Utility: ${process.name}` : process.type
+        const key = process.decoderHelper ? 'Decoder helper' : process.type === 'Utility' && process.name ? `Utility: ${process.name}` : process.type
         byKind.set(key, [...(byKind.get(key) ?? []), process])
       }
       const others: ProbeSample['others'] = Object.fromEntries([...byKind].map(([key, group]) => [key, sumOf(group)]))
@@ -157,6 +173,9 @@ export function installMemoryProbe(): void {
         renderer: own ? (own.privateBytes !== undefined ? { privateBytes: own.privateBytes, workingSetBytes: own.workingSetBytes } : { workingSetBytes: own.workingSetBytes }) : null,
         all: sumOf(processes),
         others,
+        helpers: helpers.length > 0 ? { ...sumOf(helpers), pids: helpers.map((process) => process.pid) } : null,
+        appPid: own?.pid ?? null,
+        ...(own?.decoderHelper ? { sharedPid: true } : {}),
         ...breakdown(),
         session: sessionBrief(),
         screen: useNav.getState().screen,
@@ -250,6 +269,23 @@ export function installMemoryProbe(): void {
       const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)).buffer
       const result = await compareWithPlatform(bytes, format, windows !== undefined ? { windows } : {})
       return { ...result, failures: goldenFailures(result) }
+    },
+    async golden(recordIds, targetBpm) {
+      // The rate the engine will decode at: the output device's, as a session's context opens on it.
+      const context = new AudioContext()
+      const contextRate = context.sampleRate
+      await context.close().catch(() => undefined)
+      const results: (GoldenResult | { recordId: RecordId; error: string })[] = []
+      for (const recordId of recordIds) {
+        const record = useLibrary.getState().library.records.find((candidate) => candidate.id === recordId)
+        try {
+          if (!record) throw new Error('not in the library')
+          results.push(await compareHelperWithRenderer(record, targetBpm, contextRate))
+        } catch (error) {
+          results.push({ recordId, error: error instanceof Error ? error.message : String(error) })
+        }
+      }
+      return { contextRate, results }
     },
   }
   // Created now so the session store follows the settings before the first command, as it does once a screen asked for it.
