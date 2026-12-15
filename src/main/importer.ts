@@ -150,8 +150,9 @@ export class Importer {
     /** Content key → index of the first file of this batch that has it. */
     const firstInBatch = new Map<string, number>()
     /**
-     * claimTurns[i] settles once file i has made (or given up) its claim on its content. Workers take files in index
-     * order, so file i only ever waits on files already being worked on: no deadlock, and cancellation cannot strand it.
+     * claimTurns[i] settles once files 0..i have all made (or given up) their claims on their content. Workers take
+     * files in index order, so file i only ever waits on files already being worked on: no deadlock, and cancellation
+     * cannot strand it.
      */
     const passClaimTurn: (() => void)[] = []
     const claimTurns: Promise<void>[] = Array.from({ length: total }, (_, i) => new Promise<void>((settle) => void (passClaimTurn[i] = settle)))
@@ -181,7 +182,14 @@ export class Importer {
       const skip = (reason: ImportSkip['reason'], detail?: string): Outcome => ({ kind: 'skip', skip: { name, reason, ...(detail ? { detail } : {}) } })
       let dir: string | undefined
       let claimed: string | undefined
-      const passTurn = passClaimTurn[fileIndex]
+      const settleTurn = passClaimTurn[fileIndex]
+      const earlierTurns = fileIndex > 0 ? claimTurns[fileIndex - 1] : Promise.resolve()
+      // A file passes its turn only once every file before it has passed theirs. A file that gives up early (damaged,
+      // unsupported, already in the library) must not pass at once: the files after it would then claim content while a
+      // file before it was still hashing, and a later copy of that file would become the record under its own name, in
+      // the wrong place in the playlist. That is what the smoke test's crate (a damaged MP3 between a track and its copy
+      // in a subfolder) ran into now and then on Windows.
+      const passTurn = (): void => void earlierTurns.then(settleTurn)
       try {
         const format = audioFormatOf(file.path)
         const sniff = await sniffAudio(file.path)
@@ -196,7 +204,7 @@ export class Importer {
         if (existing) return { kind: 'link', link: { recordId: existing, target }, name }
         // Claims are made in file order: without waiting, a later copy of the same content whose hash happened to finish
         // first would become the record, with its own name, and the folder's playlist would lose its order.
-        if (fileIndex > 0) await claimTurns[fileIndex - 1]
+        await earlierTurns
         // Claimed synchronously after the last await above, so two workers cannot both take the same content as new.
         const earlier = firstInBatch.get(contentKey)
         if (earlier !== undefined) return { kind: 'repeat', ofIndex: earlier, target, name }
@@ -245,7 +253,7 @@ export class Importer {
         return skip('unreadable', messageOf(error))
       } finally {
         // A file that never reached its claim (damaged, unsupported, already in the library, failed) must not hold up
-        // the files after it. Passing twice is harmless.
+        // the files after it any longer than the files before it do. Passing twice is harmless.
         passTurn()
       }
     }
