@@ -11,6 +11,7 @@ import { acceptQuick, planQuickAccept } from '../prepare/quickAccept'
 import { usePrepare } from '../prepare/session'
 import { normalizeSetting, parseSettingInput, SETTING_LIMITS } from '../screens/settings/settingsFields'
 import { sessionActions, useSession } from '../session/store'
+import { CHOICE_LOAD_LEAD_SEC } from '../session/controller'
 import { useLibrary } from '../state/library'
 import { useNav } from '../state/nav'
 import { attempt, errorMessage, toast } from '../state/toasts'
@@ -457,7 +458,7 @@ export function Preflight() {
                   </li>
                   <li>
                     <strong>Lock-in.</strong> You can swap the next record until <span className="num">{barsOfBeats(settings.lockLeadBeats)}</span> {settings.lockLeadBeats === 4 ? 'bar' : 'bars'} (<span className="num">{settings.lockLeadBeats}</span> beats)
-                    before its mix starts; after that only the fades can be changed.
+                    before its mix starts, less the <span className="num">{CHOICE_LOAD_LEAD_SEC}</span> s a new choice needs to load; after that only the fades can be changed.
                   </li>
                   <li>
                     <strong>Prepared but not ready?</strong> <span className="num">{summary.prepared}</span> of <span className="num">{summary.total}</span> are confirmed; a confirmed record also needs

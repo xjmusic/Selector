@@ -130,6 +130,21 @@ export const PREPARE_AFTER_LOCK_MARGIN_BEATS = 32
 export const PREPARE_AHEAD_BEATS = 128
 
 /**
+ * How long before the lock-in the choice of next record closes (`SessionPlanner.choiceClosed`): the time a new choice
+ * needs to be loaded, so that the deck of whatever is chosen is ready when it locks in (README 10: "locked in" means
+ * there is no longer enough time before it starts, and loading is part of that time).
+ *
+ * Measured (#16): every deck that was still loading at its lock-in in the memory benchmarks (Windows low tier, macOS
+ * and Linux nightly runs, 6 misses in 30 lock-ins) was the result of a reroll made 1.9–4.4 s before that lock-in, and
+ * its preparation took 2.0–4.8 s; no other deck missed. The longest preparation of a ten-minute record seen on any
+ * machine is 4.8 s (Ogg Vorbis on the 7 GiB macOS runner, 3 cores); 8 s is that with two thirds again of margin, and
+ * a deck that is needed this soon never waits for a blend, for memory or for Prepare's audition (the ledger takes the
+ * slot back from the audition: memoryBudget.ts `onPreempt`). 8 s is about 17 beats at 126 BPM, so with the default
+ * lock lead of 32 beats the choice closes about 23 s before the transition starts.
+ */
+export const CHOICE_LOAD_LEAD_SEC = 8
+
+/**
  * - `idle`      nothing has been started yet
  * - `preparing` analyses are being loaded and the first decks stretched
  * - `playing`   the clock runs
@@ -483,7 +498,12 @@ export class SessionController {
   getLock(): LockInfo | null {
     const planner = this.planner
     if (!planner || !this.active) return null
-    return lockInfoOf(planner.getUpcomingPlay(), planner.getUpcomingTransition(), this.settings.lockLeadBeats, this.getClockMasterBeat(), this.sessionBpm)
+    return lockInfoOf(planner.getUpcomingPlay(), planner.getUpcomingTransition(), this.settings.lockLeadBeats, this.getClockMasterBeat(), this.sessionBpm, this.loadLeadBeats())
+  }
+
+  /** `CHOICE_LOAD_LEAD_SEC` in beats of the session's tempo (which does not change during a session, README 9a). */
+  private loadLeadBeats(): number {
+    return this.sessionBpm > 0 ? (CHOICE_LOAD_LEAD_SEC * this.sessionBpm) / 60 : 0
   }
 
   /** Live state of one deck (position, effect, automation gains, and the band meters when asked). Not reactive. */
@@ -728,6 +748,7 @@ export class SessionController {
         rng: primed && attempt === 1 ? replayRng(primed.tape, this.rng) : this.rng,
         getLibrary: () => this.deps.getLibrary(),
         getAnalysis: this.lookupAnalysis,
+        loadLeadBeats: this.loadLeadBeats(),
       })
       for (const [recordId, entry] of this.quarantine) planner.excludeRecord(recordId, entry.reason)
       const result = planner.start(playlistId)
@@ -1837,7 +1858,7 @@ export class SessionController {
       if (before && track?.scheduled && !track.ended && now < masterBeatOf(before, before.endRecordBeat)) outgoingPlayId = before.id
     }
 
-    const lock = live ? coarseLock(lockInfoOf(upcoming, live.getUpcomingTransition(), this.settings.lockLeadBeats, now, this.sessionBpm)) : null
+    const lock = live ? coarseLock(lockInfoOf(upcoming, live.getUpcomingTransition(), this.settings.lockLeadBeats, now, this.sessionBpm, this.loadLeadBeats())) : null
     const alert = running ? this.buildAlert(session, now) : null
     const pendingTargetBpm = (this.status === 'playing' || this.status === 'preparing') && this.settings.targetBpm !== this.sessionBpm ? this.settings.targetBpm : null
 

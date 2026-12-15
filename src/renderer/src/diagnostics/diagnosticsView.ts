@@ -57,6 +57,8 @@ export function diagnosticsView(ledger: AudioMemorySnapshot, processes: readonly
       : `Loads that waited: none of ${stats.admissions}`,
     `Records let go to make room: ${stats.evictions}`,
     `Times over the budget: ${stats.overBudget}`,
+    // Only when it happened: a deck needed soon stopped Prepare's audition loading (it then loaded again after it).
+    ...(stats.preemptions > 0 ? [`Prepare loads stopped for the set's next record: ${stats.preemptions}`] : []),
     // Chromium's decoder working memory is real but invisible from the page; say how often it was paid for.
     `Loads through the built-in decoder (its working memory is not counted above): ${stats.platformDecodes}`,
   ]

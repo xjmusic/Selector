@@ -272,6 +272,14 @@ export interface AdmissionRequest {
   mayExceed?: () => boolean
   /** Told when the request starts or stops waiting (`null` once admitted), for a screen that wants to say so. */
   onWait?: (reason: WaitReason | null) => void
+  /**
+   * Prepare's audition: once admitted, it gives the slot back when a deck needed soon asks for it. Called at most
+   * once per admission, when a deck whose `urgent` says so waits for the slot this request holds; the holder then
+   * stops its work, calls `done()` (and releases what it reserved) and asks again, behind the deck. A set's deck
+   * always wins over Prepare (#16): without this the deck waited for the audition's whole decode (2–5 s for a
+   * ten-minute M4A), which is enough to make it miss its lock-in when the next record was changed late.
+   */
+  onPreempt?: () => void
 }
 
 export interface Admission {
@@ -308,6 +316,8 @@ export interface AudioMemorySnapshot {
     overBudget: number
     /** Preparations and decodes that went through Chromium's whole-file decoder, whose memory the ledger cannot see. */
     platformDecodes: number
+    /** Times a deck needed soon took the slot back from Prepare's audition (`onPreempt`). */
+    preemptions: number
   }
 }
 
@@ -323,6 +333,15 @@ interface Waiter {
   resolve(admission: Admission): void
   reject(error: unknown): void
   onAbort?: () => void
+}
+
+/** Who holds the heavy-audio slot; `token` tells its own `done()` from a later holder's. */
+interface SlotHolder {
+  priority: AdmissionPriority
+  title?: string
+  token: object
+  onPreempt?: () => void
+  preempted: boolean
 }
 
 /** How often waiting requests are checked again: blends end and plays come close without any ledger event. */
@@ -343,7 +362,7 @@ export class AudioMemoryLedger {
   private peak = 0
   private readonly waiters: Waiter[] = []
   private seq = 0
-  private slotHolder: { priority: AdmissionPriority; title?: string; token: object } | null = null
+  private slotHolder: SlotHolder | null = null
   private readonly roomMakers = new Set<RoomMaker>()
   private readonly blendSources = new Set<() => boolean>()
   private readonly logListeners = new Set<(line: string) => void>()
@@ -354,7 +373,7 @@ export class AudioMemoryLedger {
   private pumping = false
   private readonly now: () => number
   private readonly schedulePoll: (tick: () => void) => () => void
-  private readonly stats: AudioMemorySnapshot['stats'] = { admissions: 0, waits: 0, totalWaitMs: 0, longestWaitMs: 0, evictions: 0, overBudget: 0, platformDecodes: 0 }
+  private readonly stats: AudioMemorySnapshot['stats'] = { admissions: 0, waits: 0, totalWaitMs: 0, longestWaitMs: 0, evictions: 0, overBudget: 0, platformDecodes: 0, preemptions: 0 }
   /** Above the limit right now; an excursion is counted once, when it starts. */
   private over = false
   /**
@@ -617,8 +636,11 @@ export class AudioMemoryLedger {
 
   private verdict(waiter: Waiter): { go: true; overBudget: boolean } | { go: false; reason: WaitReason } {
     const { request } = waiter
-    if (this.slotHolder) return { go: false, reason: 'slot' }
     const urgent = request.urgent?.() === true
+    if (this.slotHolder) {
+      if (urgent && request.priority === 'deck') this.preempt(this.slotHolder, request)
+      return { go: false, reason: 'slot' }
+    }
     if (request.platformDecode && !urgent && this.blending()) return { go: false, reason: 'blend' }
     const bytes = Math.max(0, request.entry.bytes)
     if (this.fits(bytes)) return { go: true, overBudget: false }
@@ -639,11 +661,38 @@ export class AudioMemoryLedger {
     return { go: false, reason: 'memory' }
   }
 
+  /**
+   * Asks the slot's holder to give it back for a deck needed soon (see `AdmissionRequest.onPreempt`). Only a holder of
+   * lower priority that offers to; once per admission. Called back outside the pump: the holder's `done()` pumps.
+   */
+  private preempt(holder: SlotHolder, request: AdmissionRequest): void {
+    if (holder.preempted || !holder.onPreempt || PRIORITY_RANK[holder.priority] <= PRIORITY_RANK[request.priority]) return
+    holder.preempted = true
+    this.stats.preemptions += 1
+    const onPreempt = holder.onPreempt
+    this.log(
+      `${holder.priority === 'audition' ? "Prepare's audition" : 'The analysis'}${holder.title ? ` of "${holder.title}"` : ''} stopped loading so that "${request.entry.title ?? 'the next record'}" loads first: the set needs it soon. It loads again afterwards.`,
+    )
+    queueMicrotask(() => {
+      try {
+        onPreempt()
+      } catch (error) {
+        console.error('[memory] could not take the slot back', error)
+      }
+    })
+  }
+
   private grant(waiter: Waiter, overBudget: boolean): void {
     const { request } = waiter
     if (waiter.onAbort) request.signal?.removeEventListener('abort', waiter.onAbort)
     const token = {}
-    this.slotHolder = { priority: request.priority, ...(request.entry.title ? { title: request.entry.title } : {}), token }
+    this.slotHolder = {
+      priority: request.priority,
+      ...(request.entry.title ? { title: request.entry.title } : {}),
+      token,
+      ...(request.onPreempt ? { onPreempt: request.onPreempt } : {}),
+      preempted: false,
+    }
     // A load its caller allowed over the limit (`mayExceed`: an analysis with no set playing) is policy, not a fault;
     // a deck that goes over is still reported as one.
     this.allowing = overBudget && request.priority !== 'deck'
