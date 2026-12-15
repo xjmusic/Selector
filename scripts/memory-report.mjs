@@ -20,6 +20,62 @@ export function metricOf(sample) {
   return renderer.privateBytes ?? renderer.workingSetBytes
 }
 
+/**
+ * The same figure for the decode helpers (issue #16, step 4b): the sum over the helper processes alive at the sample
+ * (one runs at a time; an idle one may wait beside it). Undefined when there was none.
+ */
+export function helperMetricOf(sample) {
+  const helpers = sample.helpers
+  if (!helpers) return undefined
+  return helpers.privateBytes ?? helpers.workingSetBytes
+}
+
+/** The same figure over every process of the app. */
+export const wholeAppMetricOf = (sample) => (sample.all ? (sample.all.privateBytes ?? sample.all.workingSetBytes) : undefined)
+
+/**
+ * The app renderer, the decode helpers and the whole app side by side (issue #16, step 4b: the helper's and the whole
+ * app's figures are always reported next to the renderer's). The helper's statistics are over the samples in which
+ * one existed, and `presentShare` says how often that was.
+ */
+export function processesSideBySide(samples) {
+  const stats = (values) => {
+    const sorted = values.filter((value) => value !== undefined).sort((a, b) => a - b)
+    if (sorted.length === 0) return null
+    return { count: sorted.length, median: quantile(sorted, 0.5), p95: quantile(sorted, 0.95), peak: sorted[sorted.length - 1] }
+  }
+  const helperValues = samples.map(helperMetricOf)
+  return {
+    renderer: stats(samples.map(metricOf)),
+    helper: stats(helperValues),
+    presentShare: samples.length > 0 ? helperValues.filter((value) => value !== undefined).length / samples.length : 0,
+    wholeApp: stats(samples.map(wholeAppMetricOf)),
+  }
+}
+
+/**
+ * Did the decode helpers run in processes of their own? Every pid a helper had, the app window's pids, and the
+ * samples in which a helper shared the app window's process (Chromium can put two renderers in one process; then the
+ * decoder's working memory would land in the app's renderer after all). `ok` needs at least one helper sample.
+ */
+export function helperIsolation(samples) {
+  const helperPids = new Set()
+  const appPids = new Set()
+  let helperSamples = 0
+  let shared = 0
+  for (const sample of samples) {
+    if (sample.appPid !== undefined && sample.appPid !== null) appPids.add(sample.appPid)
+    if (sample.sharedPid) shared++
+    if (!sample.helpers) continue
+    helperSamples++
+    for (const pid of sample.helpers.pids ?? []) {
+      helperPids.add(pid)
+      if (pid === sample.appPid) shared++
+    }
+  }
+  return { helperSamples, helperPids: [...helperPids], appPids: [...appPids], sharedSamples: shared, ok: helperSamples > 0 && shared === 0 }
+}
+
 export const metricName = (samples) => (samples.some((sample) => sample.renderer?.privateBytes !== undefined) ? 'private bytes' : 'working set')
 
 /** The value below which `share` of the sorted values lie (nearest rank). */
@@ -112,6 +168,7 @@ export function preparationEvents(samples, { tailMs = 500 } = {}) {
       const window = samples.filter((sample) => sample.atMs >= from && sample.atMs <= event.endMs + tailMs)
       let peak
       let peakSample
+      let helperPeak
       let blend = false
       let otherDecode = false
       for (const sample of window) {
@@ -120,6 +177,8 @@ export function preparationEvents(samples, { tailMs = 500 } = {}) {
           peak = metric
           peakSample = sample
         }
+        const helper = helperMetricOf(sample)
+        if (helper !== undefined && (helperPeak === undefined || helper > helperPeak)) helperPeak = helper
         if (sample.engine?.blend) blend = true
         if (sample.decodingElsewhere?.audition || sample.decodingElsewhere?.analysis) otherDecode = true
         if ((sample.engine?.preparing ?? []).some((job) => job.recordId !== event.recordId && job.stage !== 'queued')) otherDecode = true
@@ -147,6 +206,10 @@ export function preparationEvents(samples, { tailMs = 500 } = {}) {
         floor,
         peak,
         peakSample,
+        /** The decode helpers' peak over the same span (issue #16, step 4b); undefined where no helper was seen. */
+        helperPeak,
+        /** Prepared in a decode helper (the engine said so). */
+        inHelper: samples.some((sample) => sample.atMs >= from && sample.atMs <= event.endMs && (sample.engine?.preparing ?? []).some((job) => job.recordId === event.recordId && job.inHelper)),
       }
     })
     .sort((a, b) => a.startMs - b.startMs)
@@ -305,6 +368,26 @@ export function renderReport(run) {
   if (run.idle) line(`Before the session (library imported, records confirmed, nothing loaded): ${mb(run.idle)} median.`)
   const all = summarize(inSession.map((sample) => ({ ...sample, renderer: { workingSetBytes: sample.all.workingSetBytes, ...(sample.all.privateBytes !== undefined ? { privateBytes: sample.all.privateBytes } : {}) } })))
   if (all) line(`Whole app (every Electron process), ${name}: median ${mb(all.median)}, peak ${mb(all.peak)}.`)
+  const side = processesSideBySide(inSession)
+  const isolation = helperIsolation(samples)
+  if (side.helper || inSession.some((sample) => 'helpers' in sample)) {
+    line()
+    line(`App renderer, decode helper and whole app side by side (${name}; issue #16 step 4b moved every decode into a short-lived helper process, so its figure is reported with the renderer's):`)
+    line()
+    line('| | median | 95th percentile | peak |')
+    line('|---|---|---|---|')
+    line(`| app renderer | ${mb(side.renderer?.median)} | ${mb(side.renderer?.p95)} | ${mb(side.renderer?.peak)} |`)
+    line(`| decode helper, while one was running or waiting (${percent(side.presentShare)} of samples) | ${mb(side.helper?.median)} | ${mb(side.helper?.p95)} | ${mb(side.helper?.peak)} |`)
+    line(`| whole app | ${mb(side.wholeApp?.median)} | ${mb(side.wholeApp?.p95)} | ${mb(side.wholeApp?.peak)} |`)
+    line()
+    line(
+      isolation.ok
+        ? `Helper isolation: **held**. ${isolation.helperPids.length} distinct helper pids over ${isolation.helperSamples.toLocaleString('en-US')} samples, none of them the app window's (pid ${isolation.appPids.join(', ')}).`
+        : isolation.helperSamples === 0
+          ? 'Helper isolation: **NOT SHOWN**: no decode helper was seen in any sample.'
+          : `Helper isolation: **BROKEN**: in ${isolation.sharedSamples} samples a helper shared the app window's process.`,
+    )
+  }
   const others = new Map()
   for (const sample of inSession) {
     for (const [kind, value] of Object.entries(sample.others ?? {})) {
@@ -390,11 +473,11 @@ export function renderReport(run) {
   line()
   line(`${preparations.filter((event) => event.ran).length} preparations ran (${preparations.filter((event) => !event.ran).length} more were rerolled away while still waiting their turn). "Added" is the peak during the preparation minus the floor under it: the lowest figure from just before it started to its peak (a reroll releases the upcoming deck before its replacement is prepared, so the floor is often below "before"). "Decoded" is the size of the decoded record handed to the stretcher (— where no sample caught it).`)
   line()
-  line('| at | record | format | decoded | blend playing | another decode at once | before | floor | peak | added | took |')
-  line('|---|---|---|---|---|---|---|---|---|---|---|')
+  line('| at | record | format | decoded | blend playing | another decode at once | before | floor | peak | added | took | where | helper peak |')
+  line('|---|---|---|---|---|---|---|---|---|---|---|---|---|')
   for (const event of preparations.filter((candidate) => candidate.ran)) {
     line(
-      `| ${relative(event.decodeStartMs ?? event.startMs)} | ${event.title} | ${event.format} | ${event.decodedBytes > 0 ? mb(event.decodedBytes) : '—'} | ${event.blend ? 'yes' : 'no'} | ${event.otherDecode ? 'yes' : 'no'} | ${mb(event.before)} | ${mb(event.floor)} | ${mb(event.peak)} | ${mb(event.peak !== undefined && event.floor !== undefined ? event.peak - event.floor : undefined)} | ${seconds(event.endMs - (event.decodeStartMs ?? event.startMs))} |`,
+      `| ${relative(event.decodeStartMs ?? event.startMs)} | ${event.title} | ${event.format} | ${event.decodedBytes > 0 ? mb(event.decodedBytes) : '—'} | ${event.blend ? 'yes' : 'no'} | ${event.otherDecode ? 'yes' : 'no'} | ${mb(event.before)} | ${mb(event.floor)} | ${mb(event.peak)} | ${mb(event.peak !== undefined && event.floor !== undefined ? event.peak - event.floor : undefined)} | ${seconds(event.endMs - (event.decodeStartMs ?? event.startMs))} | ${event.inHelper ? 'helper' : 'renderer'} | ${mb(event.helperPeak)} |`,
     )
   }
   line()
@@ -407,13 +490,14 @@ export function renderReport(run) {
   if (byFormat.size > 0) {
     line('Per format, over the preparations that had the decoder to themselves (no other decode at once), and the highest peak of any:')
     line()
-    line('| format | preparations (alone) | median added, alone | largest added, alone | highest peak | highest peak during a blend |')
-    line('|---|---|---|---|---|---|')
+    line('| format | preparations (alone) | median added, alone | largest added, alone | highest peak | highest peak during a blend | decode helper: median peak | decode helper: highest peak |')
+    line('|---|---|---|---|---|---|---|---|')
     for (const [format, list] of [...byFormat].sort((a, b) => a[0].localeCompare(b[0]))) {
       const alone = list.filter((event) => !event.otherDecode).map((event) => event.peak - event.floor).sort((a, b) => a - b)
       const blendPeaks = list.filter((event) => event.blend).map((event) => event.peak)
+      const helperPeaks = list.map((event) => event.helperPeak).filter((value) => value !== undefined).sort((a, b) => a - b)
       line(
-        `| ${format} | ${list.length} (${alone.length}) | ${alone.length ? mb(quantile(alone, 0.5)) : '—'} | ${alone.length ? mb(alone[alone.length - 1]) : '—'} | ${mb(Math.max(...list.map((event) => event.peak)))} | ${blendPeaks.length ? mb(Math.max(...blendPeaks)) : '—'} |`,
+        `| ${format} | ${list.length} (${alone.length}) | ${alone.length ? mb(quantile(alone, 0.5)) : '—'} | ${alone.length ? mb(alone[alone.length - 1]) : '—'} | ${mb(Math.max(...list.map((event) => event.peak)))} | ${blendPeaks.length ? mb(Math.max(...blendPeaks)) : '—'} | ${helperPeaks.length ? mb(quantile(helperPeaks, 0.5)) : '—'} | ${helperPeaks.length ? mb(helperPeaks[helperPeaks.length - 1]) : '—'} |`,
       )
     }
     line()
@@ -427,6 +511,25 @@ export function renderReport(run) {
     for (const event of run.events) {
       const peak = event.toMs !== undefined ? peakBetween(samples, event.atMs, event.toMs) : undefined
       line(`| ${relative(event.atMs)} | ${event.what} | ${peak ? mb(peak.value) : ''} |`)
+    }
+    line()
+  }
+  if (run.golden) {
+    line('## Decode helper against the app window (golden check)')
+    line()
+    line(
+      `Before the session, every record of the crate was decoded (whole) and prepared (its first play, ${run.golden.targetBpm} BPM) once in a decode helper and once in the app window, at ${run.golden.contextRate} Hz, and the results compared by SHA-256 of their samples (the deck's with its span).`,
+    )
+    line()
+    line('| record | format | decode: same | decoded | prepare: same | prepared | helper stages |')
+    line('|---|---|---|---|---|---|---|')
+    for (const result of run.golden.results) {
+      if (result.error) {
+        line(`| ${run.titles?.[result.recordId] ?? result.recordId} | | **error** | ${result.error} | | | |`)
+        continue
+      }
+      const side = (pair) => `${pair.helper.sha256.slice(0, 12)}… ${pair.helper.channels} × ${pair.helper.frames.toLocaleString('en-US')} at ${pair.helper.sampleRate} Hz${pair.same ? '' : ` (app window: ${pair.here.sha256.slice(0, 12)}…, ${pair.here.frames.toLocaleString('en-US')} frames)`}`
+      line(`| ${run.titles?.[result.recordId] ?? result.title} | ${result.format} | ${result.decode.same ? 'yes' : '**NO**'} | ${side(result.decode)} | ${result.prepare.same ? 'yes' : '**NO**'} | ${side(result.prepare)} | ${result.stages.join(' → ')} |`)
     }
     line()
   }

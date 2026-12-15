@@ -262,7 +262,15 @@ export class DeckBuilder<R> {
         finish(cancelled())
         return
       }
-      helper.onGone((reason) => finish({ ok: false, error: `The decoder stopped while reading "${job.title ?? job.recordId}" (${reason}).`, pid: helper.pid() }))
+      let given = false
+      helper.onGone((reason) =>
+        // Gone before it had its job: it never started (its page or preload failed), which is not the file's fault.
+        finish(
+          given
+            ? { ok: false, error: `The decoder stopped while reading "${job.title ?? job.recordId}" (${reason}).`, pid: helper.pid() }
+            : { ok: false, error: `The decoder could not start: ${reason}`, unavailable: true },
+        ),
+      )
       helper.onDone(() => finish({ ok: true, pid: helper.pid() }))
       timer = setTimeout(() => {
         // Either the page never loaded or the job hangs: both end the helper.
@@ -277,6 +285,7 @@ export class DeckBuilder<R> {
           if (settled) return
           try {
             helper.start(entry.jobId, job, entry.requester)
+            given = true
             const pid = helper.pid()
             if (pid !== null) this.rememberPid(pid)
             if (entry.crashForTest) helper.crash?.()

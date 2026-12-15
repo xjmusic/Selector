@@ -26,14 +26,16 @@
 // (src/renderer/src/diagnostics/memoryProbe.ts); it is driven over the DevTools protocol like verify-formats.mjs.
 // The renderer figure is private bytes on Windows and the working set elsewhere (Electron reports private bytes on
 // Windows only). Exit code 0 when the session ran and a report was written; the #16 targets are reported, not gated
-// (that is step 9 of the issue).
+// (that is step 9 of the issue). Since step 4b it also checks the decode helper: before the session every record is
+// decoded and prepared in the helper and in the app window and compared by SHA-256, and the session's samples must
+// show the helper in processes other than the app window's; either failing gives exit code 1.
 import { execFileSync, spawn } from 'node:child_process'
 import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { cpus, platform, release, tmpdir, totalmem } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { preparationEvents, renderReport, summarize } from './memory-report.mjs'
+import { helperIsolation, preparationEvents, renderReport, summarize } from './memory-report.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const args = process.argv.slice(2)
@@ -203,6 +205,7 @@ let broken
 const rerolls = { ok: 0, refused: new Map() }
 let sessionLog = []
 let cueLabel = null
+let golden = null
 
 try {
   for (let i = 0; i < 150 && !(await page(`!!document.querySelector('[data-testid="app-root"]') && typeof window.__selectorMemoryProbe === 'object'`)); i++) await sleep(200)
@@ -239,6 +242,15 @@ try {
   if (problems.length > 0) throw new Error(`the structure could not be confirmed: ${problems.join('; ')}`)
   const confirmed = (await page(`window.selector.library.get()`)).records.filter((record) => record.prep.confirmed && record.analysisKey)
   if (confirmed.length !== truth.tracks.length) throw new Error(`${confirmed.length} of ${truth.tracks.length} records are confirmed after accepting the structure`)
+
+  // The decode helper against the app window, on every format of the crate (issue #16, step 4b): the same decode and
+  // the same deck, byte for byte. Before the idle figure, which the collection below then starts clean from.
+  if (await page(`typeof window.__selectorMemoryProbe.golden === 'function' && !!window.selector.decoder`)) {
+    log('comparing the decode helper with the app window on every record (golden check)…')
+    golden = { targetBpm: TARGET_BPM, ...(await probe(`golden(${JSON.stringify(structures.map((structure) => structure.recordId))}, ${TARGET_BPM})`)) }
+    const bad = golden.results.filter((result) => result.error || !result.decode.same || !result.prepare.same)
+    log(bad.length === 0 ? `golden check: all ${golden.results.length} records identical` : `golden check: ${bad.length} of ${golden.results.length} records differ or failed`)
+  }
 
   await page(`window.selector.settings.set({ targetBpm: ${TARGET_BPM}, masterGain: ${flag('--audible') ? 0.9 : 0} })`)
   const outputs = await probe('outputs()')
@@ -368,6 +380,17 @@ if (memoryLines.length > 0) {
 }
 const warnings = sessionLog.filter((entry) => entry.startsWith('warning:'))
 if (warnings.length > 0) notes.push(`Warnings in the session log: ${warnings.slice(0, 8).map((entry) => `"${entry}"`).join('; ')}${warnings.length > 8 ? '; …' : ''}`)
+// The decode helper (issue #16, step 4b): in processes of its own, and byte for byte the app window's output.
+const isolation = helperIsolation(samples)
+const goldenFailures = golden ? golden.results.filter((result) => result.error || !result.decode.same || !result.prepare.same) : []
+if (golden && !isolation.ok) {
+  notes.unshift(
+    isolation.helperSamples === 0
+      ? '**Decode helper not seen:** no sample showed a helper process, so its isolation from the app window is not shown.'
+      : `**Decode helper not isolated:** in ${isolation.sharedSamples} samples a helper shared the app window's process.`,
+  )
+}
+if (goldenFailures.length > 0) notes.unshift(`**Golden check failed** for ${goldenFailures.map((result) => titles[result.recordId] ?? result.recordId).join(', ')}.`)
 const refused = [...rerolls.refused].map(([reason, count]) => `${count} × "${reason}"`).join(', ')
 
 const run = {
@@ -389,6 +412,7 @@ const run = {
   notes,
   titles,
   idle: idleStats?.median,
+  ...(golden ? { golden } : {}),
 }
 // What --rerender needs besides the samples.
 if (rawPath) writeFileSync(`${rawPath}.run.json`, JSON.stringify(run, null, 1))
@@ -401,3 +425,7 @@ console.log('')
 console.log(report)
 log(`report written to ${relative(root, outPath) || outPath}${rawPath ? `; raw samples in ${rawPath}` : ''}`)
 if (broken) process.exitCode = 1
+if (golden && (!isolation.ok || goldenFailures.length > 0)) {
+  log(`the decode helper check failed: ${!isolation.ok ? 'isolation not shown; ' : ''}${goldenFailures.length} golden mismatches`)
+  process.exitCode = 1
+}

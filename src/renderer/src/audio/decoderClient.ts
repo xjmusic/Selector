@@ -58,9 +58,8 @@ const abortError = (): DOMException => new DOMException('The decode was cancelle
 let jobSeq = 0
 
 export class DecoderClient {
+  /** Jobs waiting for their port. A job waits before it is sent, so a port for any other id is stale. */
   private readonly waiting = new Map<string, (port: PortLike) => void>()
-  /** Ports that arrived before anyone waited for them (the main process can be quicker than this page's await). */
-  private readonly early = new Map<string, PortLike>()
 
   constructor(private readonly bridge: () => DecoderBridge | null) {}
 
@@ -69,15 +68,18 @@ export class DecoderClient {
     return this.bridge() !== null
   }
 
-  /** Called with each job's port as it arrives (see `installDecoderPorts`). */
+  /**
+   * Called with each job's port as it arrives (see `installDecoderPorts`). A port for a job that is over (cancelled
+   * while the main process was handing it out) is closed, which lets its helper's result go with it.
+   */
   receivePort(jobId: string, port: PortLike): void {
     const waiter = this.waiting.get(jobId)
-    if (waiter) {
-      this.waiting.delete(jobId)
-      waiter(port)
-    } else {
-      this.early.set(jobId, port)
+    if (!waiter) {
+      port.close()
+      return
     }
+    this.waiting.delete(jobId)
+    waiter(port)
   }
 
   /** Runs a job in a helper. Rejects with the helper's message, an AbortError, or `DecoderUnavailableError`. */
@@ -93,7 +95,6 @@ export class DecoderClient {
         if (settled) return
         settled = true
         this.waiting.delete(jobId)
-        this.early.delete(jobId)
         options.signal?.removeEventListener('abort', onAbort)
         if (error) {
           // A result that arrived anyway (cancelled at the last moment) is dropped with the port.
@@ -128,13 +129,7 @@ export class DecoderClient {
         }
         received.start()
       }
-      const early = this.early.get(jobId)
-      if (early) {
-        this.early.delete(jobId)
-        attach(early)
-      } else {
-        this.waiting.set(jobId, attach)
-      }
+      this.waiting.set(jobId, attach)
 
       bridge.run(jobId, job, options.crashForTest ? { crash: true } : undefined).then(
         (result) => {
