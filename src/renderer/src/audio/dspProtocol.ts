@@ -1,5 +1,6 @@
 /** Messages between dspClient.ts and dsp.worker.ts. */
 import type { AnalysisStage, AnalyzeResult } from '@dsp/analyze'
+import type { DeckSource, DeckSourceFormat } from '@dsp/deckSource'
 import type { SynthOptions, SynthTrack } from '@dsp/synth'
 import type { BeatGrid, GridSuggestion, RecordAnalysis, RecordId } from '@shared/types'
 
@@ -13,6 +14,11 @@ export type DspJob =
    * starts); `frames`: how many frames from there on are (the rest, after the window end, is never heard).
    */
   | { op: 'stretch'; channels: Float32Array[]; sampleRate: number; ratio: number; skipFrames?: number; frames?: number }
+  /**
+   * A deck source (#16 step 6b): the stretch plan of the span and the span itself (Int16 unless `format` says
+   * 'float32'), cut out of `channels` exactly as `stretch` cuts it.
+   */
+  | { op: 'deckSource'; channels: Float32Array[]; sampleRate: number; ratio: number; skipFrames?: number; frames?: number; format: DeckSourceFormat }
   | { op: 'synth'; options: SynthOptions; wav: boolean }
   | { op: 'decode'; bytes: ArrayBuffer; format: 'wav' | 'aiff' }
   /**
@@ -49,6 +55,7 @@ export interface DspResults {
   refresh: RecordAnalysis
   phase: GridSuggestion
   stretch: Float32Array[]
+  deckSource: DeckSource
   synth: SynthResult
 }
 

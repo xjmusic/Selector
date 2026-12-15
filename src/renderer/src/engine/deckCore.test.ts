@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { stretchedDeckSource } from '@dsp/deckSource'
 import { DECK_FADE_SEC, DeckCore } from './deckCore'
 
 const RATE = 48000
@@ -30,7 +31,7 @@ function maxStep(signal: Float32Array, from = 1, to = signal.length): number {
 
 function deckWith(buffer: Float32Array, bufferRate = RATE, beatFrames = 23000): DeckCore {
   const deck = new DeckCore(RATE)
-  deck.load([buffer, buffer], bufferRate, beatFrames)
+  deck.load(stretchedDeckSource([buffer, buffer]), bufferRate, beatFrames)
   return deck
 }
 
@@ -227,5 +228,33 @@ describe('DeckCore effects slip back to the nominal position', () => {
     deck.start(1000, 0)
     const out = render(deck, 128 * 40)
     for (let f = 1000; f < out.length; f++) expect(out[f]).toBe(buffer[f - 1000])
+  })
+})
+
+describe('DeckCore.seek (Prepare audition moving while it plays)', () => {
+  it('fades the old place out and the new one in, never jumping, and lands on the new frame exactly', () => {
+    const buffer = sine(200000, 220, RATE)
+    const deck = deckWith(buffer)
+    deck.start(0, 1000)
+    const seekAt = BLOCK * 40
+    // As the audition does: the new place starts a little ahead, so the message reaches the worklet in time.
+    const to = seekAt + BLOCK * 10
+    const out = render(deck, BLOCK * 100, { [seekAt]: () => deck.seek(to, 90000) })
+    for (let f = FADE; f < seekAt; f++) expect(out[f]).toBe(buffer[1000 + f])
+    // A hard jump from one phase of the sine to another would step by up to 1; the fades keep it to the sine's own.
+    expect(maxStep(out, seekAt - 1, to + FADE)).toBeLessThan(0.03)
+    for (let f = seekAt + FADE; f < to - FADE; f++) expect(out[f]).toBe(0)
+    for (let f = to; f < out.length; f++) expect(out[f]).toBe(buffer[90000 + f - to])
+  })
+
+  it('is `start` on a deck that is not sounding', () => {
+    const buffer = sine(60000, 220, RATE)
+    const seeking = deckWith(buffer)
+    const starting = deckWith(buffer)
+    seeking.seek(3000, 500)
+    starting.start(3000, 500)
+    const a = render(seeking, BLOCK * 60)
+    const b = render(starting, BLOCK * 60)
+    expect(Array.from(a)).toEqual(Array.from(b))
   })
 })

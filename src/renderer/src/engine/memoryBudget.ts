@@ -24,6 +24,7 @@
  *
  * Pure apart from timers: no AudioContext, no DOM, so it is unit-tested like preparedCache.ts. "MB" is 10^6 bytes.
  */
+import { INT16_BLOCK } from '@dsp/pcm16'
 
 export const MB = 1_000_000
 
@@ -42,12 +43,14 @@ export const LOW_TIER_MAX_SYSTEM_BYTES = 8 * 1024 ** 3
  *    whole at the context rate, every channel: file bytes + decoded record. WAV and AIFF (`windowed`, step 4) are
  *    read by range in the deck worker and only the span is decoded, at the file's rate, at most two channels: the
  *    decoded window alone (the file's bytes pass through a piece at a time).
- * 2. **Stretch.** The deck worker holds the decoded record (it is handed the whole of it and reads a view from the
- *    span's start), a mono mix of the span (dropped before the output is allocated, see `timeStretch`) and the
- *    output, two Float32 channels of `span × ratio` frames.
+ * 2. **Plan** (#16 step 6b; it was the stretch). The worker holds the decoded record (it is handed the whole of it and
+ *    cuts the span out), the planner's mono mix of the span and its decimated copy (dropped when the plan is made,
+ *    see `planStretch`), then the deck source: the span as Int16 (`int16PcmBytes`) and the plan (4 bytes per hop).
+ *    No stretched audio is ever made: the deck synthesises it as it plays.
  *
  * The peak is the larger of the two stages. Chromium's own working memory during a platform decode is NOT included
- * (see the module comment).
+ * (see the module comment). In the decode helper (step 4b) none of this is in the app renderer except the deck
+ * source that comes back (`outputBytes`); the rest is the estimate for the in-renderer fallback.
  */
 export interface PreparationEstimateInput {
   /** Size of the audio file. */
@@ -79,16 +82,35 @@ export interface PreparationEstimate {
   decodedBytes: number
   /** File bytes + decoded record. */
   decodeStageBytes: number
-  /** Decoded record + the larger of the mono mix and the output. */
+  /** Decoded record + the larger of the planner's mono copies and the deck source. */
   stretchStageBytes: number
-  /** The stretched record that is left at the end: what the deck will hold. */
+  /** The deck source that is left at the end, Int16 window and plan: what the deck will hold. */
   outputBytes: number
   peakBytes: number
 }
 
 const F32 = 4
+const I16 = 2
 /** Assumed for a record whose length is not known yet: the reference crate's ten minutes. */
 const UNKNOWN_DURATION_SEC = 600
+/** The planner's mono mix of the span and its decimated copy (1/8 of it), Float32. */
+const PLANNING_BYTES_PER_FRAME = F32 * 1.125
+/** The stretch plan's hop at 44.1–48 kHz (stretch.ts `hopFor`); one Int32 per hop. Higher rates have longer hops. */
+const PLAN_HOP = 1024
+/** Frames per Int16 scale; one Float32 each. */
+const SCALE_BLOCK = INT16_BLOCK
+
+/** Bytes of a deck source: `frames` source frames of `channels` (at most 2) as Int16, their scales, and the plan. */
+export function deckSourceEstimateBytes(frames: number, channels: number, ratio: number): number {
+  if (!(frames > 0)) return 0
+  const outFrames = Math.round(frames * ratio)
+  return frames * Math.min(2, channels) * I16 + Math.ceil(frames / SCALE_BLOCK) * F32 + (Math.ceil(outFrames / PLAN_HOP) + 1) * 4
+}
+
+/** What the planner holds next to its input for a span of `frames` (the in-renderer fallback resizes to it). */
+export function planningBytes(frames: number): number {
+  return Math.ceil(frames * PLANNING_BYTES_PER_FRAME)
+}
 
 export function estimatePreparationBytes(input: PreparationEstimateInput): PreparationEstimate {
   const rate = input.decodedRate > 0 ? input.decodedRate : 48000
@@ -100,16 +122,16 @@ export function estimatePreparationBytes(input: PreparationEstimateInput): Prepa
   const spanFrames = spanEnd - spanStart
   const decodedBytes = input.windowed ? spanFrames * Math.min(2, channels) * F32 : frames * channels * F32
   const ratio = input.ratio > 0 && Number.isFinite(input.ratio) ? input.ratio : 1
-  const outputBytes = Math.round(spanFrames * ratio) * Math.min(2, channels) * F32
-  const monoBytes = spanFrames * F32
+  const outputBytes = deckSourceEstimateBytes(spanFrames, channels, ratio)
   const decodeStageBytes = (input.windowed ? 0 : Math.max(0, input.fileBytes)) + decodedBytes
-  const stretchStageBytes = decodedBytes + Math.max(monoBytes, outputBytes)
+  const stretchStageBytes = decodedBytes + Math.max(planningBytes(spanFrames), outputBytes)
   return { decodedBytes, decodeStageBytes, stretchStageBytes, outputBytes, peakBytes: Math.max(decodeStageBytes, stretchStageBytes) }
 }
 
 /**
- * The reference record of step 1's crate at its worst: ten minutes, decoded at a 48 kHz context, stretched from the
- * Preprime Break at 1:30 to the end of the audio, from 128 to 126 BPM. Its estimate is P in the budget's formula.
+ * The reference record of step 1's crate at its worst: ten minutes, decoded at a 48 kHz context, from the Preprime
+ * Break at 1:30 to its window end (step 3: the end of the mix-out at 6:45 plus the late runway of 128 beats, about a
+ * minute at 128 BPM, and the lead-out beat), from 128 to 126 BPM.
  */
 export const REFERENCE_PREPARATION: PreparationEstimateInput = {
   fileBytes: 106 * MB,
@@ -117,34 +139,45 @@ export const REFERENCE_PREPARATION: PreparationEstimateInput = {
   decodedRate: 48000,
   channels: 2,
   spanStartSec: 90,
+  spanEndSec: 466,
   ratio: 128 / 126,
 }
 
 /**
- * D: the largest deck step 1 measured on the reference crate, 199 MB (Float32 at 48 kHz, Preprime Break to the end
- * of the audio). Steps 3 (window end) and 6 (Int16) shrink it to about 72 MB; re-derive it from their measurement.
+ * D: the largest deck measured on the reference crate since decks hold an Int16 source window and a stretch plan
+ * (#16 step 6b, benchmarks/memory/2026-12-15-windows-step6b-after.md): 73 MB, rounded up to 80 MB. (Step 1 measured
+ * 199 MB of stretched Float32 to the end of the audio; step 3's window end brought that to 147 MB.)
  */
-export const REFERENCE_DECK_BYTES = 199 * MB
+export const REFERENCE_DECK_BYTES = 80 * MB
 
 /**
- * A: what Prepare's audition holds for the reference record: its own copy of the whole record, Float32 at 48 kHz
- * (230 MB). Step 8 shares it with the analysis and stores it as Int16.
+ * P: what one preparation brings into the app renderer. It runs in the decode helper (step 4b), which hands back
+ * only the deck source, so P is the reference deck source itself (~73 MB); the decode, the planner and Chromium's
+ * working memory are in the helper's process. (The in-renderer fallback, used only when no helper can start, holds
+ * the whole `peakBytes` and goes over the budget, logged.)
  */
-export const REFERENCE_AUDITION_BYTES = 600 * 48000 * 2 * F32
+export const REFERENCE_PREPARATION_BYTES = estimatePreparationBytes(REFERENCE_PREPARATION).outputBytes
 
 /**
- * The limit, from the issue's formula with step 1's measured sizes rather than its estimates:
+ * A: what Prepare's audition holds for the reference record (#16 step 6b): the whole record as stereo Int16 on its
+ * worklet and a mono Int16 copy for the waveform, at 48 kHz (173 MB; it was a 230 MB Float32 AudioBuffer, with the
+ * decoded record next to it while it was copied).
+ */
+export const REFERENCE_AUDITION_BYTES = 600 * 48000 * 3 * I16
+
+/**
+ * The limit, from the issue's formula with measured sizes:
  *
  * - low tier: 2·D + P. The two decks of a set and one preparation; no spare, no audition during a set.
- * - standard tier: 2·D + max(D, A) + P. One more deck's worth for a spare kept for a reroll back, or for Prepare's
- *   audition opened during a set (step 1's worst case), whichever is larger.
+ * - standard tier: 2·D + max(D, A) + P. One more deck's worth for the next record's deck (or a spare kept for a
+ *   reroll back), or for Prepare's audition opened during a set (step 1's worst case), whichever is larger.
  *
- * With today's decks that is 827 MB and 1,058 MB. Both are above the renderer targets (700 MB peak) because today's
- * decks are: the budget can only bound what the plan itself needs at once, and steps 3 and 6 make that smaller.
+ * With step 6b's decks that is 233 MB and 405 MB (827 and 1,058 MB with step 1's Float32 decks and an in-renderer
+ * preparation). The renderer's other memory (~150 MB measured) comes on top, so both stay under the 700 MB peak target.
  */
 export function limitFor(tier: MemoryTier): number {
   const deck = REFERENCE_DECK_BYTES
-  const preparation = estimatePreparationBytes(REFERENCE_PREPARATION).peakBytes
+  const preparation = REFERENCE_PREPARATION_BYTES
   return tier === 'low' ? 2 * deck + preparation : 2 * deck + Math.max(deck, REFERENCE_AUDITION_BYTES) + preparation
 }
 

@@ -3,8 +3,11 @@ import {
   AudioMemoryLedger,
   LOW_TIER_MAX_SYSTEM_BYTES,
   MB,
+  REFERENCE_AUDITION_BYTES,
   REFERENCE_DECK_BYTES,
   REFERENCE_PREPARATION,
+  REFERENCE_PREPARATION_BYTES,
+  deckSourceEstimateBytes,
   budgetFor,
   estimatePreparationBytes,
   limitFor,
@@ -52,25 +55,31 @@ const request = (id: string, bytes: number, extra: Partial<AdmissionRequest> = {
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('estimatePreparationBytes', () => {
-  it('sizes the reference record from step 1: a 199 MB deck, the decoded record, the larger stage', () => {
+  it('sizes the reference record: a ~72 MB deck source (Int16 window + plan), the decoded record, the larger stage', () => {
     const estimate = estimatePreparationBytes(REFERENCE_PREPARATION)
     // Ten minutes, stereo Float32 at 48 kHz.
     expect(estimate.decodedBytes).toBe(600 * 48000 * 2 * 4)
-    // Step 1 measured the decks of the reference crate at 193–199 MB (Preprime Break at 1:30 to the end).
-    expect(estimate.outputBytes / MB).toBeCloseTo(199, 0)
+    // 1:30 to the window end at 7:46, stereo Int16 at 48 kHz, its scales and the plan (#16 step 6b).
+    const spanFrames = Math.ceil(466 * 48000) - Math.floor(90 * 48000)
+    const plan = (Math.ceil(Math.round(spanFrames * REFERENCE_PREPARATION.ratio) / 1024) + 1) * 4
+    expect(estimate.outputBytes).toBe(spanFrames * 2 * 2 + Math.ceil(spanFrames / 256) * 4 + plan)
+    expect(estimate.outputBytes / MB).toBeCloseTo(72.5, 1)
     expect(estimate.outputBytes).toBeLessThanOrEqual(REFERENCE_DECK_BYTES)
+    expect(REFERENCE_PREPARATION_BYTES).toBe(estimate.outputBytes)
     expect(estimate.decodeStageBytes).toBe(106 * MB + estimate.decodedBytes)
-    expect(estimate.stretchStageBytes).toBe(estimate.decodedBytes + estimate.outputBytes)
+    // The planner's mono mix and its decimated copy (Float32, 1.125 x 4 bytes a frame) are larger than the source.
+    expect(estimate.stretchStageBytes).toBe(estimate.decodedBytes + Math.ceil(spanFrames * 4.5))
     expect(estimate.peakBytes).toBe(Math.max(estimate.decodeStageBytes, estimate.stretchStageBytes))
   })
 
-  it('is at or above what step 1 measured for the formats the ledger can see, and not wildly so', () => {
-    // WAV and AIFF (the app's own decoders; no Chromium working memory): 372 MB median, 410 MB largest, added by one
-    // preparation of the reference crate's 10-minute 44.1 kHz files (benchmarks/memory/2026-12-15-windows.md). The
-    // engine estimates at the larger of the file and context rates, as it does for real.
-    const wav = estimatePreparationBytes({ ...REFERENCE_PREPARATION, fileBytes: 105.8 * MB, ratio: 124 / 126 })
-    expect(wav.peakBytes).toBeGreaterThanOrEqual(410 * MB)
-    expect(wav.peakBytes).toBeLessThan(1.25 * 372 * MB)
+  it('a deck source is about half the stretched Float32 buffer it replaces', () => {
+    const frames = 376 * 48000
+    const stretchedFloat32 = Math.round(frames * (128 / 126)) * 2 * 4
+    const source = deckSourceEstimateBytes(frames, 2, 128 / 126)
+    expect(source / stretchedFloat32).toBeGreaterThan(0.49)
+    expect(source / stretchedFloat32).toBeLessThan(0.5)
+    expect(deckSourceEstimateBytes(0, 2, 1)).toBe(0)
+    expect(deckSourceEstimateBytes(frames, 6, 1)).toBe(deckSourceEstimateBytes(frames, 2, 1))
   })
 
   it('holds only the span up to the window end, and for a windowed decode neither the file nor the rest of the record', () => {
@@ -79,15 +88,15 @@ describe('estimatePreparationBytes', () => {
     const whole = estimatePreparationBytes(input)
     const windowed = estimatePreparationBytes({ ...input, windowed: true })
     const spanFrames = Math.ceil(input.spanEndSec * 44100) - Math.floor(90 * 44100)
-    // The output is the span alone, either way (step 3).
-    expect(whole.outputBytes).toBe(Math.round(spanFrames * REFERENCE_PREPARATION.ratio) * 2 * 4)
+    // The output is the span alone, either way (step 3), as a deck source (step 6b).
+    expect(whole.outputBytes).toBe(deckSourceEstimateBytes(spanFrames, 2, REFERENCE_PREPARATION.ratio))
     expect(windowed.outputBytes).toBe(whole.outputBytes)
     // The platform path decodes the whole record after reading the whole file; the windowed one decodes the span only.
     expect(whole.decodedBytes).toBe(600 * 44100 * 2 * 4)
     expect(whole.decodeStageBytes).toBe(REFERENCE_PREPARATION.fileBytes + whole.decodedBytes)
     expect(windowed.decodedBytes).toBe(spanFrames * 2 * 4)
     expect(windowed.decodeStageBytes).toBe(windowed.decodedBytes)
-    expect(windowed.stretchStageBytes).toBe(windowed.decodedBytes + windowed.outputBytes)
+    expect(windowed.stretchStageBytes).toBe(windowed.decodedBytes + Math.max(windowed.outputBytes, Math.ceil(spanFrames * 4.5)))
     expect(windowed.peakBytes).toBeLessThan(0.8 * whole.peakBytes)
     // A windowed decode keeps at most two channels; an end past the audio, or Infinity, is the end of the audio.
     expect(estimatePreparationBytes({ ...input, windowed: true, channels: 6 }).decodedBytes).toBe(windowed.decodedBytes)
@@ -114,11 +123,15 @@ describe('estimatePreparationBytes', () => {
 
 describe('budget tiers', () => {
   it('derives the limits from the measured deck and the reference preparation', () => {
-    const preparation = estimatePreparationBytes(REFERENCE_PREPARATION).peakBytes
+    const preparation = REFERENCE_PREPARATION_BYTES
     expect(limitFor('low')).toBe(2 * REFERENCE_DECK_BYTES + preparation)
+    expect(limitFor('standard')).toBe(2 * REFERENCE_DECK_BYTES + REFERENCE_AUDITION_BYTES + preparation)
     expect(limitFor('standard')).toBeGreaterThan(3 * REFERENCE_DECK_BYTES + preparation)
-    expect(Math.round(limitFor('low') / MB)).toBe(827)
-    expect(Math.round(limitFor('standard') / MB)).toBe(1058)
+    // Room for three of the largest decks at once on the low tier (outgoing, incoming and the next one), and for
+    // those plus Prepare's audition on the standard tier.
+    expect(limitFor('low')).toBeGreaterThanOrEqual(3 * 74 * MB)
+    expect(Math.round(limitFor('low') / MB)).toBe(233)
+    expect(Math.round(limitFor('standard') / MB)).toBe(405)
   })
 
   it('puts an "8 GB" machine on the low tier and anything larger on the standard one', () => {

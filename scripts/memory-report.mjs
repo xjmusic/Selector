@@ -227,7 +227,7 @@ export function peakBetween(samples, fromMs, toMs) {
 }
 
 /**
- * What the renderer held at one sample, by owner: decks on the AudioWorklet, stretched records waiting or kept for a
+ * What the renderer held at one sample, by owner: decks on the AudioWorklet, prepared deck sources waiting or kept for a
  * reroll back, preparations in flight (file bytes, then the decoded record), the analysis service's decoded record,
  * the Prepare audition, and the rest, which is everything the probe cannot see: Chromium, V8 and the UI, and the
  * transient working memory of the platform decoder and of the stretcher.
@@ -252,7 +252,7 @@ export function breakdownOf(sample) {
 
 /**
  * The steady state: samples in which nothing is being decoded or prepared. Medians of the renderer, of the audio on
- * decks, of stretched records waiting or kept as spares, and of the rest (the renderer minus all audio the app holds).
+ * decks, of prepared deck sources waiting or kept as spares, and of the rest (the renderer minus all audio the app holds).
  */
 export function steadyState(samples) {
   const quiet = samples.filter((sample) => metricOf(sample) !== undefined && (sample.engine?.preparing ?? []).length === 0 && !sample.decodingElsewhere?.audition && !sample.decodingElsewhere?.analysis)
@@ -412,7 +412,7 @@ export function renderReport(run) {
   if (steady) {
     line('## Steady state')
     line()
-    line(`Over the ${steady.count.toLocaleString('en-US')} samples in which nothing was being decoded or prepared: renderer ${mb(steady.renderer)} (median), of which audio on the decks ${mb(steady.deckBytes)} (median ${steady.deckCount} decks; at most ${mb(steady.maxDeckBytes)}), stretched records waiting off the decks ${mb(steady.preparedBytes)} (at most ${mb(steady.maxPreparedBytes)}), and everything else ${mb(steady.rest)}.`)
+    line(`Over the ${steady.count.toLocaleString('en-US')} samples in which nothing was being decoded or prepared: renderer ${mb(steady.renderer)} (median), of which audio on the decks ${mb(steady.deckBytes)} (median ${steady.deckCount} decks; at most ${mb(steady.maxDeckBytes)}), prepared deck sources waiting off the decks ${mb(steady.preparedBytes)} (at most ${mb(steady.maxPreparedBytes)}), and everything else ${mb(steady.rest)}.`)
     line()
   }
 

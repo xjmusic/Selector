@@ -19,6 +19,7 @@ import type { AudioMemorySnapshot } from '../engine/memoryBudget'
 import type { EngineMemorySnapshot } from '../engine/MixEngine'
 import { compareHelperWithRenderer, type GoldenResult } from '../audio/decoderGolden'
 import { auditionBytes, isAuditionDecoding } from '../prepare/audition'
+import { runWorkletBench, type WorkletBenchOptions, type WorkletBenchResult } from './workletBench'
 import { engineMemorySnapshot, getSessionController, sessionActions, useSession } from '../session/store'
 import { useLibrary } from '../state/library'
 import { useNav, type Screen } from '../state/nav'
@@ -97,6 +98,10 @@ export interface MemoryProbe {
    * this window at the output device's rate, compared by SHA-256.
    */
   golden(recordIds: RecordId[], targetBpm: number): Promise<{ contextRate: number; results: (GoldenResult | { recordId: RecordId; error: string })[] }>
+  /** The deck worklet's CPU bench (#16 step 6b; scripts/bench-worklet.mjs records the trace around it). */
+  workletBench(options: WorkletBenchOptions): Promise<WorkletBenchResult>
+  /** The spare-deck experiment (#16 step 6b): decks after the current one prepared this close to their transition. */
+  setPrepareAhead(beats: number | null): void
 }
 
 declare global {
@@ -258,6 +263,8 @@ export function installMemoryProbe(): void {
     go(screen, recordId) {
       useNav.getState().go(screen, recordId ? { recordId } : undefined)
     },
+    workletBench: runWorkletBench,
+    setPrepareAhead: (beats) => getSessionController().setPrepareAhead(beats),
     async golden(recordIds, targetBpm) {
       // The rate the engine will decode at: the output device's, as a session's context opens on it.
       const context = new AudioContext()

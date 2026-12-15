@@ -10,7 +10,7 @@ import type { AuditionAudio } from './audition'
 import { formatBarBeat, formatTime } from './gridMath'
 import { FLAG_H, FLAG_PAD_X, RULER_H, WAVE_TOP, layoutFlags, type FlagBox } from './hitTest'
 import { gridLod, visibleBeats, xOfSec, type View } from './view'
-import { RAW_MAX_SAMPLES_PER_PX, sampleEnvelope, sampleMinMax, type BandPyramid } from './waveformLod'
+import { RAW_MAX_SAMPLES_PER_PX, sampleEnvelope, sampleMinMaxInt16, type BandPyramid } from './waveformLod'
 
 export interface Palette {
   surface0: string
@@ -274,7 +274,7 @@ export function drawDetail(ctx: CanvasRenderingContext2D, scene: DetailScene, pa
     scratch(columns)
     const min = rawMin.subarray(0, columns)
     const max = rawMax.subarray(0, columns)
-    sampleMinMax(scene.raw.channels, scene.raw.sampleRate, view.startSec + (x0 / dpr) * view.secPerPx, view.secPerPx / dpr, min, max)
+    sampleMinMaxInt16(scene.raw.mono, scene.raw.scales, scene.raw.sampleRate, view.startSec + (x0 / dpr) * view.secPerPx, view.secPerPx / dpr, min, max)
     let loudest = 0
     for (let x = 0; x < columns; x++) loudest = Math.max(loudest, max[x], -min[x])
     // A quiet passage is magnified so its transients can be seen, in steps of two so the scale does not

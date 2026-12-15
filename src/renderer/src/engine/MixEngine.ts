@@ -11,6 +11,7 @@
  *   prepareDeck → scheduleDeck → applyTransition (in) → … → applyTransition (out)
  *   → setPlayEnd → (ends by itself) or releaseDeck
  */
+import { cloneDeckSource, deckSourceArrays } from '@dsp/deckSource'
 import { discardBuffers } from '../audio/discard'
 import { sparesToDrop, sparesToEvict } from './preparedCache'
 import { masterBeatOf, recordBeatOf } from '@core/timeline'
@@ -38,6 +39,8 @@ import {
 import { engineMemoryTotals, type EngineMemorySnapshot, type PreparationMemory } from './memorySnapshot'
 import {
   AudioMemoryLedger,
+  deckSourceEstimateBytes,
+  planningBytes,
   estimatePreparationBytes,
   megabytesText,
   secondsText,
@@ -825,7 +828,7 @@ export class MixEngine {
         })
         if (remote) {
           if (abort.signal.aborted) {
-            discardBuffers(remote.channels)
+            discardBuffers(deckSourceArrays(remote.source))
             throw new DOMException('Preparation was cancelled.', 'AbortError')
           }
           this.memory.release(entryId)
@@ -856,15 +859,16 @@ export class MixEngine {
           discardBuffers(cut.channels)
           throw new DOMException('Preparation was cancelled.', 'AbortError')
         }
-        // From the estimate to what the stretch will really hold: the decoded record (or window), plus its output.
+        // From the estimate to what the plan will really hold: the decoded record (or window), the planner's mono
+        // mix and decimated copy (about half the span), then the Int16 source next to the span.
         const spanFrames = cut.frames
         // (Audio that is not owned stays with whoever loaded it; this preparation holds only its own copy.)
         const kept = cut.channels.reduce((total, channel) => total + channel.byteLength, 0)
-        this.memory.resize(entryId, kept + Math.max(spanFrames * 4, Math.round(spanFrames * cut.span.ratio) * cut.channels.length * 4))
+        this.memory.resize(entryId, kept + Math.max(planningBytes(spanFrames), deckSourceEstimateBytes(spanFrames, cut.channels.length, cut.span.ratio)))
         for (const listener of progress) listener(LOAD_SHARE)
         memory.stage = 'stretching'
-        const channels = await this.dsp.stretch(
-          { channels: cut.channels, sampleRate: cut.sampleRate, ratio: cut.span.ratio, skipFrames: cut.skipFrames, frames: cut.frames },
+        const source = await this.dsp.deckSource(
+          { channels: cut.channels, sampleRate: cut.sampleRate, ratio: cut.span.ratio, skipFrames: cut.skipFrames, frames: cut.frames, format: 'int16' },
           {
             signal: abort.signal,
             onProgress: (fraction) => {
@@ -872,10 +876,10 @@ export class MixEngine {
             },
           },
         )
-        const prepared = finishPreparedDeck(record, play, targetBpm, cut, channels)
+        const prepared = finishPreparedDeck(record, play, targetBpm, cut, source)
         // Finished for nobody (every play that wanted it was rerolled away while the last message was in flight).
         if (abort.signal.aborted) {
-          discardBuffers(prepared.channels)
+          discardBuffers(deckSourceArrays(prepared.source))
           throw new DOMException('Preparation was cancelled.', 'AbortError')
         }
         // The reservation becomes the stretched record: one entry goes as the other comes, never both at once.
@@ -985,7 +989,7 @@ export class MixEngine {
           },
         },
       )
-      return finishPreparedDeck(record, play, targetBpm, { span: result.span, sampleRate: result.sampleRate }, result.channels)
+      return finishPreparedDeck(record, play, targetBpm, { span: result.span, sampleRate: result.sampleRate }, result.source)
     } catch (error) {
       if (!isDecoderUnavailable(error)) throw error
       memory.inHelper = false
@@ -1146,7 +1150,7 @@ export class MixEngine {
     this.preparedTitles.delete(key)
     const held = [...this.slots.values()].some((slot) => slot.prepared === entry && slot.status !== 'scheduled')
     if (!held) {
-      discardBuffers(entry.channels)
+      discardBuffers(deckSourceArrays(entry.source))
       this.memory.release(this.preparedEntryId(key))
     }
   }
@@ -1239,7 +1243,7 @@ export class MixEngine {
       onReport: (report) => this.onDeckReport(play.id, slot, report),
     })
     try {
-      void channel.load(shared ? prepared.channels.map((samples) => samples.slice()) : prepared.channels)
+      void channel.load(shared ? cloneDeckSource(prepared.source) : prepared.source)
     } catch (error) {
       // No audio reached the worklet: this deck must not be reported as scheduled.
       channel.dispose()
@@ -1552,7 +1556,7 @@ export class MixEngine {
    */
   memorySnapshot(): EngineMemorySnapshot {
     const waiting = this.preparedInUse()
-    const prepared = [...this.prepared.values()].map((entry) => ({ recordId: entry.recordId, bytes: entry.bytes, waiting: waiting.has(entry.key) }))
+    const prepared = [...this.prepared.values()].map((entry) => ({ recordId: entry.recordId, bytes: entry.bytes, waiting: waiting.has(entry.key), format: entry.source.format }))
     const decks: EngineMemorySnapshot['decks'] = []
     let audible = 0
     for (const slot of this.slots.values()) {
@@ -1560,7 +1564,12 @@ export class MixEngine {
       if (!channel) continue
       const sounding = this.getDeckState(slot.play.id)?.audible === true
       if (sounding) audible++
-      decks.push({ recordId: slot.record.id, bytes: channel.audioBytes, state: slot.status === 'ended' ? 'ended' : sounding ? 'audible' : 'scheduled' })
+      decks.push({
+        recordId: slot.record.id,
+        bytes: channel.audioBytes,
+        state: slot.status === 'ended' ? 'ended' : sounding ? 'audible' : 'scheduled',
+        ...(channel.sourceFormat ? { format: channel.sourceFormat } : {}),
+      })
     }
     for (const channel of this.draining) decks.push({ recordId: channel.prepared.recordId, bytes: channel.audioBytes, state: 'releasing' })
     const preparing = [...new Set([...this.preparing.values()])].map((job) => ({ ...job.memory }))
