@@ -77,16 +77,25 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # ffmpeg encodes the reference crate (MP3, AAC, FLAC, Ogg, Opus, AIFF, WAV); the app itself never uses it.
+      # ffmpeg encodes the reference crate (MP3 with libmp3lame, AAC, FLAC, Vorbis with libvorbis, Opus with libopus,
+      # AIFF, WAV); the app itself never uses it. Homebrew's plain ffmpeg formula has no libvorbis since 2025, so on
+      # macOS the keg-only ffmpeg-full goes first on PATH.
       - name: Install ffmpeg
         shell: bash
         run: |
           case "$RUNNER_OS" in
             Linux) sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg ;;
-            macOS) command -v ffmpeg || brew install ffmpeg ;;
+            macOS)
+              brew install ffmpeg-full
+              echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
+              export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
+              ;;
             Windows) command -v ffmpeg || choco install ffmpeg --no-progress -y ;;
           esac
           ffmpeg -hide_banner -version | head -n 1
+          for encoder in libmp3lame aac flac libvorbis libopus pcm_s16le pcm_s16be pcm_s24le pcm_s24be; do
+            ffmpeg -hide_banner -encoders 2>/dev/null | grep -q " $encoder " || { echo "::error::ffmpeg has no $encoder encoder"; exit 1; }
+          done
 
       # Linux: a virtual display, and a PulseAudio null sink so the session's audio clock runs in real time (as in the
       # CI smoke job). Windows and macOS runners have no sound card; Chromium plays into a fake output there, whose

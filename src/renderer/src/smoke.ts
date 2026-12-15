@@ -61,6 +61,8 @@ function withTimeout(check: SmokeCheck): Promise<void> {
 
 /** The run's memory figures (issue #16, step 9), sampled from the first check to the last; see 'memory-run' below. */
 let runMemory: MemoryWatch | null = null
+/** The check running now, so the memory gate can say during which one the renderer peaked. */
+let runningCheck: string | null = null
 /** Often enough to see a decode helper (it lives for a second or two per job), rarely enough to cost nothing. */
 const MEMORY_SAMPLE_MS = 100
 
@@ -74,11 +76,25 @@ function sampleMemory(watch: MemoryWatch): () => void {
     busy = true
     bridge
       .getMemory()
-      .then((processes) => watch.add(processes))
+      .then((processes) => watch.add(processes, runningCheck))
       .catch(() => undefined)
       .finally(() => (busy = false))
   }, MEMORY_SAMPLE_MS)
   return () => clearInterval(timer)
+}
+
+/**
+ * Collects the page's garbage where the smoke run allows it (scripts/smoke.mjs starts Electron with
+ * --js-flags=--expose-gc; without it, as in a packaged app's smoke run, this does nothing). Twice, with a pause for the
+ * workers' and worklets' transferred buffers to come back, as their owners let go of them asynchronously.
+ */
+async function collectGarbage(): Promise<boolean> {
+  const gc = (globalThis as { gc?: () => void }).gc
+  if (typeof gc !== 'function') return false
+  gc()
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  gc()
+  return true
 }
 
 /** Sequential, because checks share one library and must not see each other's half-done changes. */
@@ -90,6 +106,8 @@ export async function runSmokeChecks(): Promise<SmokeResult> {
   try {
     // Registration order, except that the checks about the whole run come after all the others.
     for (const check of [...checks.filter((c) => !c.last), ...checks.filter((c) => c.last)]) {
+      await collectGarbage()
+      runningCheck = check.name
       try {
         await withTimeout(check)
         passed.push(check.name)
@@ -268,8 +286,8 @@ registerSmokeCheck(
 
 /**
  * Issue #16, step 9: over the whole smoke run (with or without SELECTOR_SMOKE_NO_AUDIO), the app window's renderer
- * stayed within the #16 peak target and no decode helper ever shared its process (src/renderer/src/diagnostics/
- * memoryWatch.ts says why each matters). Sampled from the page's main thread, so a spike shorter than a check's
+ * stayed under the smoke run's tripwire and no decode helper ever shared its process (src/renderer/src/diagnostics/
+ * memoryWatch.ts says why each matters, and why the smoke run's limit is not the 700 MB target of a set). Sampled from the page's main thread, so a spike shorter than a check's
  * longest synchronous stretch can be missed; scripts/verify-memory.mjs is the measurement, this is the tripwire.
  */
 registerSmokeCheck(
@@ -287,6 +305,8 @@ registerSmokeCheck(
         metric: summary.metric,
         rendererPeakMB: mb(summary.rendererPeakBytes),
         rendererMedianMB: mb(summary.rendererMedianBytes),
+        peakDuring: summary.rendererPeakDuring,
+        peakByCheckMB: Object.fromEntries(summary.rendererPeakBy.map(([check, bytes]) => [check, mb(bytes)])),
         helperPeakMB: mb(summary.helperPeakBytes),
         wholeAppPeakMB: mb(summary.wholeAppPeakBytes),
         helperPids: summary.helperPids.length,

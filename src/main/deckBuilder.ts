@@ -10,9 +10,9 @@
  *   measured; across processes they would be just as bad for the machine.
  * - **The next helper is started ahead** (after a job, when nothing is queued) so a deck does not wait the
  *   ~100 ms a window takes to load. An idle helper that is not used within `idleMs` is let go.
- * - **Free memory gates each launch**: the job's predicted spike against `os.freemem()`. A launch that does not fit
- *   waits a little (a deck hardly at all: a late deck is worse than paging) and then goes anyway. Every launch is
- *   logged with the figures it was decided on.
+ * - **Free memory gates each launch**: the job's predicted spike against the available memory (`os.freemem()`, or
+ *   on macOS what can be reclaimed at once: availableMemory.ts). A launch that does not fit waits a little (a deck
+ *   hardly at all: a late deck is worse than paging) and then goes anyway. Every launch is logged with the figures it was decided on.
  * - **Timeout and crash**: a job that runs too long has its helper ended; a helper that crashes ends its job. Either
  *   way the caller gets an error, and the app carries on. A file that breaks the decoder is never retried in the
  *   app's renderer.

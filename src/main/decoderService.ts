@@ -6,6 +6,7 @@ import { freemem } from 'node:os'
 import { ipcMain, type WebContents } from 'electron'
 import { DECODER_JOB_ID } from '@shared/decoder'
 import { channelOf } from '@shared/ipc'
+import { availableMemoryBytes } from './availableMemory'
 import { DeckBuilder } from './deckBuilder'
 import { createDecoderHelper, installDecoderSession } from './decoderWindow'
 import { isTrustedSender } from './ipc'
@@ -18,7 +19,7 @@ export function installDecoder(library: AudioLocator, options: { smoke: boolean 
   installDecoderSession(library)
   const builder = new DeckBuilder<WebContents>({
     spawn: createDecoderHelper,
-    freemem,
+    freemem: () => availableMemoryBytes(process.platform, freemem(), () => process.getSystemMemoryInfo()),
     log: (message) => console.log(message),
   })
   const watched = new WeakSet<WebContents>()

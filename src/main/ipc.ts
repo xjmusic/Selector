@@ -2,7 +2,7 @@ import { totalmem } from 'node:os'
 import { app, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import { API_SHAPE, EVENT_CHANNEL, channelOf, type AppEvent, type AppInfo } from '@shared/ipc'
 import type { HandleFn, InvokeNamespace, MainContext, NamespaceHandlers } from './context'
-import { memorySamplesOf } from './diagnostics'
+import { linuxPrivateBytes, memorySamplesOf } from './diagnostics'
 import { createLibraryHandlers } from './libraryHandlers'
 import { asHttpUrl, asObject } from './validate'
 
@@ -109,7 +109,7 @@ export function registerHandlers(
     getMemory: () => {
       const window = ctx.getMainWindow()
       const pid = window && !window.isDestroyed() && !window.webContents.isDestroyed() ? window.webContents.getOSProcessId() : null
-      return memorySamplesOf(app.getAppMetrics(), Date.now(), pid, options.decoderPids?.() ?? [])
+      return memorySamplesOf(app.getAppMetrics(), Date.now(), pid, options.decoderPids?.() ?? [], process.platform === 'linux' ? linuxPrivateBytes : undefined)
     },
   })
 

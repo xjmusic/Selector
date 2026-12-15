@@ -11,8 +11,8 @@ export const MB = 1_000_000
 export const TARGETS = { peakBytes: 700 * MB, medianBytes: 400 * MB, above500Share: 0.01 }
 
 /**
- * The figure the targets are about: the renderer's private bytes where the OS reports them (Windows), else its
- * working set (macOS, Linux). Undefined for a sample without the app window's renderer.
+ * The figure the targets are about: the renderer's private bytes where they are known (Windows; on Linux the main
+ * process reads RssAnon from /proc since #16 step 9), else its working set (macOS, and Linux reports from before). Undefined for a sample without the app window's renderer.
  */
 export function metricOf(sample) {
   const renderer = sample.renderer
@@ -76,7 +76,8 @@ export function helperIsolation(samples) {
   return { helperSamples, helperPids: [...helperPids], appPids: [...appPids], sharedSamples: shared, ok: helperSamples > 0 && shared === 0 }
 }
 
-export const metricName = (samples) => (samples.some((sample) => sample.renderer?.privateBytes !== undefined) ? 'private bytes' : 'working set')
+export const metricName = (samples, osName) =>
+  samples.some((sample) => sample.renderer?.privateBytes !== undefined) ? (osName === 'linux' ? 'private memory (RssAnon)' : 'private bytes') : 'working set'
 
 /** The value below which `share` of the sorted values lie (nearest rank). */
 export function quantile(sorted, share) {
@@ -335,7 +336,7 @@ export function renderReport(run) {
   const { samples, sessionStartMs, sessionEndMs } = run
   const inSession = samples.filter((sample) => sample.atMs >= sessionStartMs && sample.atMs <= sessionEndMs)
   const stats = summarize(inSession)
-  const name = metricName(samples)
+  const name = metricName(samples, run.osName)
   // Only the session's own: after Stop the Perform screen's pre-flight loads the next session's first two records.
   const preparations = preparationEvents(samples).filter((event) => event.startMs >= sessionStartMs - 1000 && event.startMs <= sessionEndMs)
   const lines = []
@@ -563,7 +564,7 @@ export function gateOf(run) {
   }
   const figures = (value) => (value ? { median: value.median, p95: value.p95, peak: value.peak } : null)
   return {
-    metric: metricName(samples),
+    metric: metricName(samples, run.osName),
     renderer: stats ? { median: stats.median, p95: stats.p95, peak: stats.peak, aboveShare: stats.aboveShare, samples: stats.count, maxGapMs: stats.maxGapMs } : null,
     steadyRenderer: steady?.renderer ?? null,
     helper: figures(side.helper),
