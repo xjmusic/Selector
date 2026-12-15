@@ -17,6 +17,7 @@ import { masterBeatOf, recordBeatOf } from '@core/timeline'
 import { BANDS } from '@shared/types'
 import type { Band, Play, PlayId, RecordAnalysis, SelectorRecord, Transition } from '@shared/types'
 import { loadRecordAudio, setDecodeSampleRate, type LoadedAudio } from '../audio/decode'
+import { decoderFactsOf, getDecoderClient, isDecoderUnavailable, type DecoderClient } from '../audio/decoderClient'
 import { getDeckDspClient, isDspCancelled, type DspClient } from '../audio/dspClient'
 import { contextOptionsFor, factsOf, moveContextTo, sinkIdOf, type OutputFacts } from '../audio/outputDevices'
 import { clockAdvances, createClock, simulatedTime, type ClockFallback, type MixClock, type TimeSource } from './clock'
@@ -149,6 +150,12 @@ export interface PrepareOptions {
 export interface MixEngineOptions {
   /** Where decoded audio comes from; defaults to the library (custom protocol). */
   loadAudio?: (record: SelectorRecord) => Promise<LoadedAudio>
+  /**
+   * The decode helper (issue #16, step 4b) that prepares decks in a process of its own: decode, cut and stretch, with
+   * only the stretched deck coming back. Defaults to the app's when `loadAudio` is the default too; null (or a custom
+   * `loadAudio` without one) prepares here. When no helper can be started the deck is prepared here, logged.
+   */
+  decoder?: DecoderClient | null
   dsp?: DspClient
   /** Initial master gain, linear. */
   masterGain?: number
@@ -259,6 +266,7 @@ export class MixEngine {
   private clock: MixClock | null = null
   private masterGain: number
   private readonly loadAudio: (record: SelectorRecord) => Promise<LoadedAudio>
+  private readonly decoder: DecoderClient | null
   private readonly dsp: DspClient
   private readonly contextOptions: AudioContextOptions
 
@@ -301,7 +309,9 @@ export class MixEngine {
 
   constructor(options: MixEngineOptions = {}) {
     this.clockFallback = options.clockFallback ?? (() => 'none')
-    this.loadAudio = options.loadAudio ?? ((record) => loadRecordAudio(record.id, record.audio?.importedAt, record.title))
+    this.loadAudio = options.loadAudio ?? ((record) => loadRecordAudio(record.id, record.audio?.importedAt, record.title, { priority: 'deck', ...decoderFactsOf(record.audio) }))
+    // A custom source of audio (the tests, the smoke checks' synthesized records) is used as given, here.
+    this.decoder = options.decoder !== undefined ? options.decoder : options.loadAudio ? null : getDecoderClient()
     // A worker of their own: a deck that waits behind a two-second background analysis is a late deck.
     this.dsp = options.dsp ?? getDeckDspClient()
     this.outputSinkId = options.outputSinkId ?? (() => '')
@@ -793,6 +803,19 @@ export class MixEngine {
       // actual sizes as they become known. The stretched record that comes out of it is an entry of its own.
       const entryId = `${this.ledgerPrefix}preparing:${++this.ledgerSeq}`
       const build = async (): Promise<PreparedDeck> => {
+        // In the decode helper when there is one: only the stretched deck ever reaches this renderer.
+        const remote = await this.prepareInHelper(record, play, targetBpm, memory, abort.signal, (fraction) => {
+          for (const listener of progress) listener(fraction)
+        })
+        if (remote) {
+          if (abort.signal.aborted) {
+            discardBuffers(remote.channels)
+            throw new DOMException('Preparation was cancelled.', 'AbortError')
+          }
+          this.memory.release(entryId)
+          this.remember(remote, record.title)
+          return remote
+        }
         // The decoded record (about 160 MB for seven minutes) is only needed as the stretcher's input. It is handed
         // to the worker itself, never copied here, and goes when that worker is replaced after the job.
         memory.stage = 'decoding'
@@ -895,6 +918,64 @@ export class MixEngine {
     return shared.promise
   }
 
+  /** Decks are prepared in the decode helper (issue #16, step 4b) unless there is none to ask. */
+  private preparesInHelper(): boolean {
+    return this.decoder?.available === true
+  }
+
+  /**
+   * Decodes, cuts and stretches the play's span in the decode helper (issue #16, step 4b): the same functions as
+   * below, in a process of its own, so neither Chromium's decoder working memory nor the decoded record nor the
+   * stretcher's scratch arrays ever land in this renderer; only the stretched deck comes back, transferred.
+   * Null when no helper can be started (the caller then prepares here, and the session log says so).
+   */
+  private async prepareInHelper(
+    record: SelectorRecord,
+    play: Play,
+    targetBpm: number,
+    memory: PreparationMemory,
+    signal: AbortSignal,
+    report: (fraction: number) => void,
+  ): Promise<PreparedDeck | null> {
+    const decoder = this.decoder
+    const context = this.context
+    if (!decoder?.available || !context) return null
+    memory.stage = 'decoding'
+    memory.inHelper = true
+    memory.fileBytes = 0
+    memory.decodedBytes = 0
+    try {
+      const result = await decoder.run(
+        {
+          kind: 'prepare',
+          recordId: record.id,
+          ...(record.audio?.importedAt ? { cacheBust: record.audio.importedAt } : {}),
+          title: record.title,
+          // The deck plays at the context's rate: the job says which, whatever the device does meanwhile.
+          contextRate: context.sampleRate,
+          priority: 'deck',
+          ...decoderFactsOf(record.audio),
+          record,
+          play: { startRecordBeat: play.startRecordBeat, prime: play.prime },
+          targetBpm,
+        },
+        {
+          signal,
+          onProgress: (stage, fraction) => {
+            memory.stage = stage
+            report(stage === 'decoding' ? LOAD_SHARE * fraction : LOAD_SHARE + (1 - LOAD_SHARE) * fraction)
+          },
+        },
+      )
+      return finishPreparedDeck(record, play, targetBpm, { span: result.span, sampleRate: result.sampleRate }, result.channels)
+    } catch (error) {
+      if (!isDecoderUnavailable(error)) throw error
+      memory.inHelper = false
+      this.memory.log(`Loading "${record.title}" in the app window: no decode helper could be started (${error.message}).`)
+      return null
+    }
+  }
+
   /**
    * Waits for the preparation's turn at the heavy-audio slot and for room in the budget, then reserves what it is
    * estimated to hold. Says in the session log what it waited for, and when it went over the budget.
@@ -907,7 +988,9 @@ export class MixEngine {
     const platformDecode = format !== 'wav' && format !== 'aiff'
     const startBeat = masterBeatOf(play, play.startRecordBeat)
     const admission = await this.memory.admit({
-      entry: { id: entryId, kind: 'preparing', bytes: estimate.peakBytes, recordId: record.id, title: record.title },
+      // In the decode helper this renderer only ever receives the stretched deck; here it holds the decode and the
+      // stretch's input as well (see `estimatePreparationBytes`).
+      entry: { id: entryId, kind: 'preparing', bytes: this.preparesInHelper() ? estimate.outputBytes : estimate.peakBytes, recordId: record.id, title: record.title },
       priority: 'deck',
       platformDecode,
       signal,

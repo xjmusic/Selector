@@ -12,7 +12,14 @@ export default defineConfig({
   main: {
     resolve: { alias },
     build: {
-      rollupOptions: { input: { index: resolve(__dirname, 'src/main/index.ts') } },
+      rollupOptions: {
+        input: {
+          index: resolve(__dirname, 'src/main/index.ts'),
+          // The decode helper's preload (issue #16, step 4b). Here rather than in the preload build, which must stay
+          // one file (below); it imports only 'electron', so it comes out as one file of its own.
+          decoderPreload: resolve(__dirname, 'src/preload/decoder.ts'),
+        },
+      },
     },
   },
   preload: {
@@ -31,7 +38,13 @@ export default defineConfig({
     resolve: { alias: { ...alias, '@renderer': resolve(__dirname, 'src/renderer/src') } },
     plugins: [react()],
     build: {
-      rollupOptions: { input: { index: resolve(__dirname, 'src/renderer/index.html') } },
+      rollupOptions: {
+        input: {
+          index: resolve(__dirname, 'src/renderer/index.html'),
+          // The decode helper's page (issue #16, step 4b): a hidden window that decodes and stretches, then goes.
+          decoder: resolve(__dirname, 'src/renderer/decoder/index.html'),
+        },
+      },
     },
     worker: { format: 'es' },
   },

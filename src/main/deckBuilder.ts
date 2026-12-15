@@ -1,0 +1,331 @@
+/**
+ * The decode helper's scheduler in the main process (issue #16, step 4b; the protocol is in src/shared/decoder.ts).
+ *
+ * Every `decodeAudioData` of the app runs in a hidden window of its own that lives for one job: Chromium's decoder
+ * working memory (540–1,110 MB for a ten-minute record, benchmarks/memory/) then lands in a process that is ended
+ * right after, so the OS has it back at once, and the renderer that plays the set never holds it. Rules:
+ *
+ * - **One helper at a time**, jobs in priority order (deck, then Prepare's audition, then the analysis; first come
+ *   first served within one), as at the renderer's heavy-audio slot. Two decodes at once were the worst moment step 1
+ *   measured; across processes they would be just as bad for the machine.
+ * - **The next helper is started ahead** (after a job, when nothing is queued) so a deck does not wait the
+ *   ~100 ms a window takes to load. An idle helper that is not used within `idleMs` is let go.
+ * - **Free memory gates each launch**: the job's predicted spike against `os.freemem()`. A launch that does not fit
+ *   waits a little (a deck hardly at all: a late deck is worse than paging) and then goes anyway. Every launch is
+ *   logged with the figures it was decided on.
+ * - **Timeout and crash**: a job that runs too long has its helper ended; a helper that crashes ends its job. Either
+ *   way the caller gets an error, and the app carries on. A file that breaks the decoder is never retried in the
+ *   app's renderer.
+ * - A helper that cannot start at all is reported as `unavailable`: the caller then decodes in its own renderer, as
+ *   before this step (logged there).
+ *
+ * No Electron here (src/main/decoderWindow.ts makes the windows), so the rules are unit-tested with fake helpers.
+ */
+import type { DecoderJob, DecoderJobFacts, DecoderPriority, DecoderRunResult } from '@shared/decoder'
+
+/** One helper process, as the scheduler sees it. `R` is whoever asked (the app window's webContents). */
+export interface HelperProcess<R> {
+  /** Resolves once the helper's page listens for its job; rejects if it could not be started. */
+  readonly ready: Promise<void>
+  /** The helper's OS process id, once it has one. */
+  pid(): number | null
+  /** Hands the job to the helper and its result port to `requester`. Throws if either is gone. */
+  start(jobId: string, job: DecoderJob, requester: R): void
+  /** The helper says its job is over (the result was acknowledged, or it reported an error to the requester). */
+  onDone(listener: () => void): void
+  /** The helper went away by itself (crashed, killed, failed to load). */
+  onGone(listener: (reason: string) => void): void
+  destroy(): void
+  /** Smoke runs only: crashes the helper's renderer, to show a crash ends the job and not the app. */
+  crash?(): void
+}
+
+export interface DeckBuilderOptions<R> {
+  spawn(): HelperProcess<R>
+  /** Free physical memory now, bytes (`os.freemem()`). */
+  freemem(): number
+  log(message: string): void
+  /** How long an idle helper started ahead is kept. Default 60 s. */
+  idleMs?: number
+  /** How long a helper may take to load its page. Default 15 s. */
+  startTimeoutMs?: number
+  /** How often the free-memory gate looks again. Default 250 ms. */
+  gatePollMs?: number
+}
+
+const MB = 1_000_000
+/** The reference crate's length, assumed for a record whose length is not known yet. */
+const UNKNOWN_DURATION_SEC = 600
+/** An empty helper page: the renderer process and V8 before any audio (measured about 40–60 MB). */
+const HELPER_BASE_BYTES = 60 * MB
+
+/**
+ * What decoding a record costs the helper per minute of audio at its worst, from the per-format peaks step 1–3
+ * measured in the renderer (ten-minute records: M4A ~1,125 MB, FLAC/MP3/Ogg ~540–560 MB, WAV/AIFF ~300 MB) and the
+ * research's helper prototype (M4A 1,180 MB, MP3 589 MB). AAC in MP4 decodes through a path that keeps far more
+ * working memory than the others; WAV and AIFF are read by the app's own decoders.
+ */
+const SPIKE_BYTES_PER_MINUTE: Record<string, number> = {
+  m4a: 120 * MB,
+  mp4: 120 * MB,
+  aac: 120 * MB,
+  wav: 35 * MB,
+  aiff: 35 * MB,
+  aif: 35 * MB,
+}
+const DEFAULT_SPIKE_BYTES_PER_MINUTE = 60 * MB
+
+/** The most a helper is predicted to hold for a job: the gate's figure. */
+export function predictSpikeBytes(facts: DecoderJobFacts | undefined): number {
+  const minutes = (facts?.durationSec && facts.durationSec > 0 ? facts.durationSec : UNKNOWN_DURATION_SEC) / 60
+  const perMinute = SPIKE_BYTES_PER_MINUTE[(facts?.format ?? '').toLowerCase()] ?? DEFAULT_SPIKE_BYTES_PER_MINUTE
+  return HELPER_BASE_BYTES + Math.round(minutes * perMinute) + Math.max(0, facts?.sizeBytes ?? 0)
+}
+
+/** How long a launch may wait for free memory before it goes anyway. A deck is needed for the set: it hardly waits. */
+export const GATE_MAX_WAIT_MS: Record<DecoderPriority, number> = { deck: 1_000, audition: 10_000, analysis: 30_000 }
+
+/**
+ * How long a job may run before its helper is ended. Generous: a ten-minute record takes 1–4 s on the bench, and a
+ * slow laptop or an hour-long mix many times that; this only catches a decoder that hangs.
+ */
+export function jobTimeoutMs(job: Pick<DecoderJob, 'facts'>): number {
+  const durationSec = job.facts?.durationSec && job.facts.durationSec > 0 ? job.facts.durationSec : UNKNOWN_DURATION_SEC
+  return 60_000 + Math.round(durationSec * 200)
+}
+
+const PRIORITY_RANK: Record<DecoderPriority, number> = { deck: 0, audition: 1, analysis: 2 }
+
+interface Queued<R> {
+  jobId: string
+  job: DecoderJob
+  requester: R
+  seq: number
+  resolve: (result: DecoderRunResult) => void
+  cancelled: boolean
+  crashForTest: boolean
+}
+
+const megabytes = (bytes: number): string => `${Math.round(bytes / MB).toLocaleString('en-US')} MB`
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+export class DeckBuilder<R> {
+  private readonly queue: Queued<R>[] = []
+  private active: { entry: Queued<R>; helper: HelperProcess<R> | null } | null = null
+  private idle: HelperProcess<R> | null = null
+  private idleTimer: ReturnType<typeof setTimeout> | undefined
+  private seq = 0
+  private disposed = false
+  /** Pids that were helpers, newest last (a few dozen): memory samples mark them, a helper's exit lags its destroy. */
+  private readonly pids: number[] = []
+  private readonly idleMs: number
+  private readonly startTimeoutMs: number
+  private readonly gatePollMs: number
+
+  constructor(private readonly options: DeckBuilderOptions<R>) {
+    this.idleMs = options.idleMs ?? 60_000
+    this.startTimeoutMs = options.startTimeoutMs ?? 15_000
+    this.gatePollMs = options.gatePollMs ?? 250
+  }
+
+  /** Queues a job; resolves once its helper is gone (see `DecoderRunResult`). */
+  run(jobId: string, job: DecoderJob, requester: R, options: { crashForTest?: boolean } = {}): Promise<DecoderRunResult> {
+    if (this.disposed) return Promise.resolve({ ok: false, error: 'The app is closing.', unavailable: true })
+    if (this.isKnown(jobId)) return Promise.resolve({ ok: false, error: `A decode job ${jobId} is already running.` })
+    return new Promise<DecoderRunResult>((resolve) => {
+      this.queue.push({ jobId, job, requester, seq: ++this.seq, resolve, cancelled: false, crashForTest: options.crashForTest === true })
+      this.pump()
+    })
+  }
+
+  /** Stops a job: out of the queue, or its helper ended. Unknown ids are ignored (the job may just have finished). */
+  cancel(jobId: string): void {
+    const index = this.queue.findIndex((entry) => entry.jobId === jobId)
+    if (index >= 0) {
+      const [entry] = this.queue.splice(index, 1)
+      entry.resolve({ ok: false, error: 'The decode was cancelled.', cancelled: true })
+      return
+    }
+    if (this.active?.entry.jobId !== jobId) return
+    // A job still at the memory gate sees the flag there; one with a helper ends now, and `pump` destroys the helper.
+    this.active.entry.cancelled = true
+    this.activeCancel?.()
+  }
+
+  /** Every job of a requester that went away (the app window reloaded or closed). */
+  cancelAll(requester: R): void {
+    for (const entry of [...this.queue]) if (entry.requester === requester) this.cancel(entry.jobId)
+    if (this.active?.entry.requester === requester) this.cancel(this.active.entry.jobId)
+  }
+
+  /** Starts a helper ahead of the first job (app start), so the first deck does not wait for one. */
+  warm(): void {
+    if (this.disposed || this.active || this.idle || this.queue.length > 0) return
+    this.idle = this.spawnTracked()
+    this.armIdleTimer()
+  }
+
+  /** Pids of helper processes (running, idle, and recently ended), for the memory samples. */
+  helperPids(): readonly number[] {
+    const current = [this.active?.helper?.pid(), this.idle?.pid()].filter((pid): pid is number => typeof pid === 'number')
+    for (const pid of current) this.rememberPid(pid)
+    return this.pids
+  }
+
+  /** Jobs waiting, plus the one running: for tests and diagnostics. */
+  get pending(): number {
+    return this.queue.length + (this.active ? 1 : 0)
+  }
+
+  dispose(): void {
+    this.disposed = true
+    for (const entry of this.queue.splice(0)) entry.resolve({ ok: false, error: 'The app is closing.', cancelled: true })
+    if (this.active) this.cancel(this.active.entry.jobId)
+    this.dropIdle()
+  }
+
+  private activeCancel: (() => void) | null = null
+
+  private isKnown(jobId: string): boolean {
+    return this.active?.entry.jobId === jobId || this.queue.some((entry) => entry.jobId === jobId)
+  }
+
+  private next(): Queued<R> | undefined {
+    if (this.queue.length === 0) return undefined
+    let best = 0
+    for (let i = 1; i < this.queue.length; i++) {
+      const a = this.queue[i]
+      const b = this.queue[best]
+      if (PRIORITY_RANK[a.job.priority] < PRIORITY_RANK[b.job.priority] || (PRIORITY_RANK[a.job.priority] === PRIORITY_RANK[b.job.priority] && a.seq < b.seq)) best = i
+    }
+    return this.queue.splice(best, 1)[0]
+  }
+
+  private pump(): void {
+    if (this.active || this.disposed) return
+    const entry = this.next()
+    if (!entry) return
+    this.active = { entry, helper: null }
+    void this.execute(entry).then((result) => {
+      const helper = this.active?.helper
+      this.active = null
+      this.activeCancel = null
+      helper?.destroy()
+      entry.resolve(result)
+      if (this.disposed) return
+      // The next helper starts now, while nothing decodes: one helper process at a time, and none waits for a window.
+      if (this.queue.length === 0) this.warm()
+      this.pump()
+    })
+  }
+
+  private async execute(entry: Queued<R>): Promise<DecoderRunResult> {
+    const { job } = entry
+    const what = `${job.kind} ${job.facts?.format ?? 'audio'} "${job.title ?? job.recordId}" (${job.priority})`
+    const cancelled = (): DecoderRunResult => ({ ok: false, error: 'The decode was cancelled.', cancelled: true })
+
+    // The gate: the predicted spike against free memory, looked at again for a while if it does not fit.
+    const predicted = predictSpikeBytes(job.facts)
+    const waitUntil = Date.now() + GATE_MAX_WAIT_MS[job.priority]
+    let free = this.options.freemem()
+    const firstFree = free
+    while (free < predicted && Date.now() < waitUntil && !entry.cancelled && !this.disposed) {
+      await sleep(this.gatePollMs)
+      free = this.options.freemem()
+    }
+    if (entry.cancelled || this.disposed) return cancelled()
+    const waited = free !== firstFree || free < predicted
+    this.options.log(
+      `[decoder] ${what}: predicted ${megabytes(predicted)}, free ${megabytes(free)}${
+        free >= predicted ? (waited ? ` (was ${megabytes(firstFree)}; waited for it)` : '') : `, starting anyway after waiting ${GATE_MAX_WAIT_MS[job.priority] / 1000} s`
+      }`,
+    )
+
+    const helper = this.idle ?? this.spawnTracked()
+    this.idle = null
+    if (this.idleTimer !== undefined) clearTimeout(this.idleTimer)
+    this.idleTimer = undefined
+    if (this.active) this.active.helper = helper
+
+    return new Promise<DecoderRunResult>((resolve) => {
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const finish = (result: DecoderRunResult): void => {
+        if (settled) return
+        settled = true
+        if (timer !== undefined) clearTimeout(timer)
+        resolve(result)
+      }
+      this.activeCancel = () => finish({ ...cancelled(), pid: helper.pid() })
+      if (entry.cancelled) {
+        finish(cancelled())
+        return
+      }
+      helper.onGone((reason) => finish({ ok: false, error: `The decoder stopped while reading "${job.title ?? job.recordId}" (${reason}).`, pid: helper.pid() }))
+      helper.onDone(() => finish({ ok: true, pid: helper.pid() }))
+      timer = setTimeout(() => {
+        // Either the page never loaded or the job hangs: both end the helper.
+        finish({ ok: false, error: `Reading "${job.title ?? job.recordId}" took longer than ${Math.round(jobTimeoutMs(job) / 1000)} s and was stopped.`, pid: helper.pid() })
+      }, jobTimeoutMs(job))
+      const startTimer = setTimeout(() => {
+        finish({ ok: false, error: `The decoder did not start within ${this.startTimeoutMs / 1000} s.`, unavailable: true })
+      }, this.startTimeoutMs)
+      helper.ready.then(
+        () => {
+          clearTimeout(startTimer)
+          if (settled) return
+          try {
+            helper.start(entry.jobId, job, entry.requester)
+            const pid = helper.pid()
+            if (pid !== null) this.rememberPid(pid)
+            if (entry.crashForTest) helper.crash?.()
+          } catch (error) {
+            finish({ ok: false, error: `The decoder could not be given its job: ${messageOf(error)}`, pid: helper.pid() })
+          }
+        },
+        (error: unknown) => {
+          clearTimeout(startTimer)
+          finish({ ok: false, error: `The decoder could not start: ${messageOf(error)}`, unavailable: true })
+        },
+      )
+    })
+  }
+
+  private spawnTracked(): HelperProcess<R> {
+    const helper = this.options.spawn()
+    // An idle helper that dies is simply not used; an active one ends its job (see `execute`).
+    helper.onGone(() => {
+      if (this.idle === helper) this.dropIdle()
+    })
+    void helper.ready.then(
+      () => {
+        const pid = helper.pid()
+        if (pid !== null) this.rememberPid(pid)
+      },
+      () => {
+        if (this.idle === helper) this.dropIdle()
+      },
+    )
+    return helper
+  }
+
+  private armIdleTimer(): void {
+    if (this.idleTimer !== undefined) clearTimeout(this.idleTimer)
+    this.idleTimer = setTimeout(() => this.dropIdle(), this.idleMs)
+  }
+
+  private dropIdle(): void {
+    if (this.idleTimer !== undefined) clearTimeout(this.idleTimer)
+    this.idleTimer = undefined
+    const idle = this.idle
+    this.idle = null
+    idle?.destroy()
+  }
+
+  private rememberPid(pid: number): void {
+    if (this.pids.includes(pid)) return
+    this.pids.push(pid)
+    if (this.pids.length > 64) this.pids.shift()
+  }
+}

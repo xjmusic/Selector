@@ -18,6 +18,7 @@ import type { AnalysisStage } from '@dsp/analyze'
 import { useLibrary } from '../state/library'
 import { TaggedLru, analysisAttemptKey, analysisNeedOf } from './analysisCache'
 import { getDecodeSampleRate, loadRecordAudio, type LoadedAudio } from './decode'
+import { decoderFactsOf } from './decoderClient'
 import { sharedAudioMemory } from '../engine/audioMemory'
 import { estimatePreparationBytes } from '../engine/memoryBudget'
 import { getDspClient } from './dspClient'
@@ -270,7 +271,7 @@ async function decodeForAnalysis(record: SelectorRecord): Promise<LoadedAudio> {
     mayExceed: () => ledger.bytesOfKind('deck') === 0,
   })
   try {
-    return await loadRecordAudio(record.id, record.audio?.importedAt, record.title)
+    return await loadRecordAudio(record.id, record.audio?.importedAt, record.title, { priority: 'analysis', ...decoderFactsOf(facts) })
   } finally {
     admission.done()
     ledger.release(id)
