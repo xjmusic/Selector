@@ -79,6 +79,7 @@ function playingSession(library: LibrarySnapshot, a: SelectorRecord, b: Selector
             playId: 'pb',
             transitionId: 't1',
             locked: beat >= lockedFromBeat,
+            choiceClosed: beat >= lockedFromBeat,
             lockMasterBeat: lockedFromBeat,
             startMasterBeat: 64,
             beatsUntilLock: Math.max(0, lockedFromBeat - beat),

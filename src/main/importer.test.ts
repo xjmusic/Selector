@@ -183,6 +183,28 @@ describe('Importer', () => {
     }
   })
 
+  it('keeps the first copy in folder order when a file between them is skipped early', async () => {
+    // The smoke test's crate (scripts/smoke.mjs), which failed now and then on Windows: a damaged file between the
+    // first copy and the later one gives up before it ever waits for its turn. It must still not let the files after it
+    // claim content ahead of the files before it.
+    put('Crate/01 - Smoke Artist - First Tune.wav', wav(5))
+    put('Crate/really a web page.mp3', '<html><body>403 Forbidden</body></html>'.repeat(50))
+    put('Crate/tagged.wav', wav(6, 'Title From The Tag'))
+    put('Crate/sub/the same file again.wav', wav(5))
+    slowSniff.set('First Tune.wav', 80)
+    try {
+      const result = await importer.run([join(root, 'music', 'Crate')], { importId: 'a' })
+      expect(result.imported).toHaveLength(2)
+      expect(reasons(result.skipped)).toEqual({ damaged: 1, duplicate: 1 })
+      expect(result.skipped.find((skip) => skip.reason === 'duplicate')?.name).toBe('the same file again.wav')
+      const playlist = library.snapshot().playlists[0]
+      const titles = playlist.recordIds.map((id) => library.snapshot().records.find((r) => r.id === id)?.title)
+      expect(titles).toEqual(['First Tune', 'Title From The Tag'])
+    } finally {
+      slowSniff.clear()
+    }
+  })
+
   it('recognises a file imported before content keys were stored', async () => {
     const playlist = await library.createLocalPlaylist('Old')
     const source = put('old.wav', wav(3))

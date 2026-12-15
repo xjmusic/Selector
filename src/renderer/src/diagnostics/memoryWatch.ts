@@ -9,7 +9,16 @@
  *
  * - the renderer's peak stays under a tripwire (`SMOKE_RENDERER_PEAK_LIMIT_BYTES`), about 20% above the highest
  *   smoke run measured: a change that makes a check hold or decode far more than it did (a deck kept twice, a whole
- *   record decoded where a window was, a leak across checks) fails here, on every pull request;
+ *   record decoded where a window was, a leak across checks) fails here, on every pull request. The 700 MB target
+ *   itself is gated where a set is played: by 'memory-budget' over its own live session (engine/smokeChecks.ts).
+ *   Which checks go above 700 MB, and why the run-wide figure stays at 1,200 MB (#16 step 10a; per-check peaks of
+ *   four Windows runs, audio and SELECTOR_SMOKE_NO_AUDIO=1): 'prepare' (747-752 MB) and 'quick-accept' (810-881 MB)
+ *   synthesise demo records in the app window's DSP worker, encode them and analyse them in its workers (a worker's
+ *   memory is the app window's process), with Prepare's audition loaded on top; 'decoder-helper' (590-648 MB) decodes
+ *   every test record in the app window on purpose, to compare it with the helper. On top of that the renderer keeps
+ *   what earlier checks made (its median over the run is ~480-500 MB against 40 MB at boot): V8 and Chromium do not
+ *   hand freed memory back to the OS at once, so a check's peak includes the checks before it. 'memory-budget' runs
+ *   after 'engine-live' and peaked at 470-493 MB;
  * - no decode helper may ever have shared the app window's process. Chromium may put two renderers in one process
  *   (a process limit, a low-memory machine); the decoder's working memory would then land in the app window after
  *   all, and every figure of #16 would be wrong without anything failing. The 'decoder-helper' check asserts it at one

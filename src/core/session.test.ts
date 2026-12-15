@@ -417,6 +417,63 @@ describe('lock-in (README 10)', () => {
     expect(planner.getState().log.length).toBeGreaterThan(lockedState.log.length)
   })
 
+  it('closes the choice loadLeadBeats before the lock-in, so a new choice has time to load (#16)', () => {
+    const lib = randomLibrary(20, 10)
+    const planner = new SessionPlanner({
+      settings: { ...DEFAULT_SETTINGS, lockLeadBeats: 32 },
+      rng: seededRng(3),
+      getLibrary: () => lib,
+      getAnalysis: (id) => lib.analyses.get(id),
+      loadLeadBeats: 16,
+    })
+    planner.start('pl-1')
+    const transition = planner.getUpcomingTransition()
+    if (!transition) throw new Error('no transition')
+    const lockBeat = transition.startMasterBeat - 32
+    const closeBeat = lockBeat - 16
+    expect(planner.choiceClosed(closeBeat - 0.001)).toBe(false)
+    expect(planner.choiceClosed(closeBeat)).toBe(true)
+    // Closed but not locked: the lock-in itself (and its log line) does not move.
+    expect(planner.isLocked(closeBeat)).toBe(false)
+    expect(planner.reroll(closeBeat - 1)).toEqual({ ok: true })
+    const chosen = planner.getUpcomingPlay()
+    const before = planner.getState().plays
+    const refused = planner.reroll(closeBeat + 2)
+    expect(refused).toEqual({ ok: false, reason: 'Reroll refused: the next record locks in within 14 beats, too soon to load another record before it.' })
+    const other = lib.playlist.recordIds.find((id) => !before.some((p) => p.recordId === id))
+    if (!other) throw new Error('no record to force')
+    expect(planner.overrideNext(other, closeBeat + 2)).toMatchObject({ ok: false, reason: expect.stringContaining('too soon to load') })
+    expect(planner.getUpcomingPlay()).toEqual(chosen)
+    expect(planner.getState().plays).toEqual(before)
+    expect(planner.getState().log.filter((e) => e.kind === 'lock').map((e) => e.message)).toContain(refused.ok ? '' : refused.reason)
+    // Inside the lock window the message is still the lock's own.
+    expect(planner.reroll(lockBeat)).toMatchObject({ ok: false, reason: expect.stringContaining('locked in') })
+    // Without a load lead the choice stays open to the lock-in, as before.
+    planner.setLoadLeadBeats(0)
+    expect(planner.choiceClosed(lockBeat - 1)).toBe(false)
+    expect(planner.reroll(lockBeat - 1)).toEqual({ ok: true })
+  })
+
+  it('a playlist switch while the choice is closed applies from the selection after the next record', () => {
+    const lib = randomLibrary(20, 10)
+    const second = { id: 'pl-2', provider: 'local' as const, name: 'Second', recordIds: lib.playlist.recordIds.slice(0, 5), syncEnabled: false }
+    const planner = new SessionPlanner({
+      settings: { ...DEFAULT_SETTINGS, lockLeadBeats: 32 },
+      rng: seededRng(5),
+      getLibrary: () => ({ records: lib.records, playlists: [lib.playlist, second] }),
+      getAnalysis: (id) => lib.analyses.get(id),
+      loadLeadBeats: 16,
+    })
+    planner.start('pl-1')
+    const transition = planner.getUpcomingTransition()
+    if (!transition) throw new Error('no transition')
+    const upcoming = planner.getUpcomingPlay()
+    const now = transition.startMasterBeat - 32 - 8
+    expect(planner.switchPlaylist('pl-2', now)).toEqual({ ok: true })
+    expect(planner.getUpcomingPlay()).toEqual(upcoming)
+    expect(planner.getState().log.at(-1)?.message).toContain('locks in too soon to load another in its place')
+  })
+
   it('successive rerolls offer distinct records until the candidates run out', () => {
     const { planner, lib } = started(7)
     const offered = new Set<RecordId>([planner.getUpcomingPlay()?.recordId ?? ''])

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppEvent } from '@shared/ipc'
 import type { RemoteTrack, SyncProgress, SyncProvider } from '@shared/types'
 import { LibraryStore } from '../store/LibraryStore'
@@ -18,6 +18,8 @@ class FakeSource implements SyncSource {
   /** When set, listTracks waits for it; lets a test overlap two syncs. */
   gate: Promise<void> | null = null
   failTracks: Error | null = null
+  /** Who is waiting for listTracks to have been called so many times; see whenTrackCalls. */
+  private trackCallWaiters: { count: number; resolve: () => void }[] = []
 
   constructor(
     readonly provider: SyncProvider,
@@ -34,8 +36,19 @@ class FakeSource implements SyncSource {
     return this.playlists
   }
 
+  /**
+   * Resolves once listTracks has been entered `count` times in all. A test that needs a sync to have reached the
+   * network waits on this rather than on the wall clock: how long the library write before it takes is up to the disk
+   * (and on Windows, the virus scanner), so any fixed wait is a guess that a slow machine eventually loses.
+   */
+  whenTrackCalls(count: number): Promise<void> {
+    if (this.trackCalls.length >= count) return Promise.resolve()
+    return new Promise((resolve) => this.trackCallWaiters.push({ count, resolve }))
+  }
+
   async listTracks(remoteId: string): Promise<RemoteTrack[]> {
     this.trackCalls.push(remoteId)
+    this.trackCallWaiters = this.trackCallWaiters.filter((waiter) => (this.trackCalls.length >= waiter.count ? (waiter.resolve(), false) : true))
     if (this.gate) await this.gate
     if (!this.connected) throw new ProviderError('not-connected', `${this.label} is not connected.`)
     if (this.failTracks) throw this.failTracks
@@ -59,6 +72,12 @@ let events: AppEvent[]
 let logs: string[]
 let sync: PlaylistSync
 let clock: number
+/** Checked after every broadcast; see whenEvents. */
+let eventWaiters: { done: () => boolean; resolve: () => void }[]
+
+/** Resolves once the broadcast events satisfy `done`: the sync's own word that it got there, not a guess at how long it takes. */
+const whenEvents = (done: () => boolean): Promise<void> =>
+  done() ? Promise.resolve() : new Promise((resolve) => eventWaiters.push({ done, resolve }))
 
 const progress = (): SyncProgress[] => events.flatMap((event) => (event.type === 'sync-progress' ? [event.progress] : []))
 const stages = (): string[] => progress().map((p) => p.stage)
@@ -69,12 +88,16 @@ beforeEach(async () => {
   spotify = new FakeSource('spotify', 'Spotify')
   youtube = new FakeSource('youtube', 'YouTube')
   events = []
+  eventWaiters = []
   logs = []
   clock = Date.parse('2026-12-13T10:00:00Z')
   sync = new PlaylistSync({
     library,
     sources: { spotify, youtube },
-    broadcast: (event) => void events.push(event),
+    broadcast: (event) => {
+      events.push(event)
+      eventWaiters = eventWaiters.filter((waiter) => (waiter.done() ? (waiter.resolve(), false) : true))
+    },
     log: (m) => void logs.push(m),
     now: () => clock,
   })
@@ -92,6 +115,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.useRealTimers()
   sync.cancelStartupSync()
   await library.flush()
   rmSync(root, { recursive: true, force: true })
@@ -234,7 +258,8 @@ describe('syncNow', () => {
     const a = sync.syncNow(id)
     const b = sync.syncNow(id)
     const c = sync.syncPlaylist(id)
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    // Held at the gate inside the first fetch; the other two requests have joined it by then or never will.
+    await spotify.whenTrackCalls(1)
     expect(spotify.trackCalls).toEqual(['sp1'])
     release()
     await Promise.all([a, b, c])
@@ -269,7 +294,8 @@ describe('syncNow', () => {
     let release: () => void = () => undefined
     spotify.gate = new Promise<void>((resolve) => (release = resolve))
     const running = sync.syncNow(id)
-    await new Promise((resolve) => setTimeout(resolve, 5))
+    // Deleted while the fetch is held at the gate, which is the case this test is about.
+    await spotify.whenTrackCalls(1)
     await library.deletePlaylist(id)
     release()
     await expect(running).rejects.toThrow()
@@ -324,11 +350,23 @@ describe('syncing every enabled playlist', () => {
   })
 
   it('runs the scheduled startup sync in the background', async () => {
-    sync.scheduleStartupSync(5)
+    // Only the timer is faked: the sync itself writes library.json through real file I/O, which fake timers must not stall.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    sync.scheduleStartupSync(5000)
+    vi.advanceTimersByTime(4999)
     expect(spotify.trackCalls).toEqual([])
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(stages()).toEqual([])
+    // Both enabled playlists finished (sp2 is disabled): the sync says so itself, however long the disk takes.
+    const finished = whenEvents(() => stages().filter((s) => s === 'done' || s === 'error').length >= 2)
+    vi.advanceTimersByTime(1)
+    // The startup timer has fired, so the sync is under way: give the real clock back before waiting on it. The library
+    // write retries a rename Windows refused (antivirus, indexer) after a setTimeout, which a still-faked clock would never run.
+    vi.useRealTimers()
+    await finished
+    expect(stages().filter((s) => s === 'done')).toHaveLength(2)
     expect(spotify.trackCalls).toEqual(['sp1'])
     expect(youtube.trackCalls).toEqual(['yt1'])
+    expect(logs).toEqual([])
   })
 
   it('stops asking a provider that says rate-limited and marks the playlists it did not reach', async () => {

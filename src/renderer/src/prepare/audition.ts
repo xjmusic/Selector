@@ -233,6 +233,13 @@ export class Audition {
     // is all this renderer ever holds; decoded here, the file and the Float32 record come first.
     const keptBytes = auditionBytesFor(estimate.decodedBytes / 4 / Math.max(1, facts.channels ?? 2), Math.min(2, facts.channels ?? 2))
     const inHelper = getDecoderClient().available
+    // A deck the set needs soon takes the slot back (memoryBudget.ts `onPreempt`): the decode is cancelled and this
+    // load asks again, behind the deck. Its own controller, so that being taken back is not mistaken for being
+    // overtaken by a newer load (which aborts `abort` and makes the load stale).
+    const decodeAbort = new AbortController()
+    const forward = (): void => decodeAbort.abort()
+    abort.signal.addEventListener('abort', forward, { once: true })
+    let preempted = false
     const admission = await ledger
       .admit({
         entry: {
@@ -245,6 +252,10 @@ export class Audition {
         priority: 'audition',
         platformDecode: facts.format !== 'wav' && facts.format !== 'aiff',
         signal: abort.signal,
+        onPreempt: () => {
+          preempted = true
+          decodeAbort.abort()
+        },
         ...(options.onWait ? { onWait: options.onWait } : {}),
         ...(options.mayExceed ? { mayExceed: options.mayExceed } : {}),
       })
@@ -255,33 +266,36 @@ export class Audition {
     if (!admission) return null
     if (admission.reasons.length > 0) ledger.log(`Prepare waited ${(admission.waitedMs / 1000).toFixed(1)} s to load "${title ?? 'a record'}" while the set needed the memory.`)
     this.memoryId = ledgerId
-    let decoded: Awaited<ReturnType<typeof loadRecordAudioInt16>>
+    let decoded: Awaited<ReturnType<typeof loadRecordAudioInt16>> | null = null
     let mono: Int16Array | null = null
     let ok = false
     decoding++
     try {
       try {
-        decoded = await loadRecordAudioInt16(recordId, cacheBust, title, { priority: 'audition', ...decoderFactsOf(facts), signal: abort.signal })
+        decoded = await loadRecordAudioInt16(recordId, cacheBust, title, { priority: 'audition', ...decoderFactsOf(facts), signal: decodeAbort.signal })
       } catch (error) {
         // Overtaken by a newer load or dispose, which cancelled this one's decode.
         if (stale()) return null
-        throw error
+        // Taken back for a deck: asked again below, once the slot is given back.
+        if (!preempted) throw error
       }
-      if (!stale()) mono = await monoOf(decoded.pcm, stale)
-      if (!mono || stale()) {
+      if (decoded && !stale()) mono = await monoOf(decoded.pcm, stale)
+      if (decoded && (!mono || stale())) {
         discardBuffers([...decoded.pcm, decoded.scales])
         return null
       }
-      ok = true
+      ok = decoded !== null && mono !== null
     } finally {
       decoding--
+      abort.signal.removeEventListener('abort', forward)
       admission.done()
-      // Overtaken, or failed: whatever was reserved for this load goes with it.
+      // Overtaken, taken back, or failed: whatever was reserved for this load goes with it.
       if (!ok) {
         ledger.release(ledgerId)
         if (this.memoryId === ledgerId) this.memoryId = null
       }
     }
+    if (!decoded || !mono) return stale() ? null : this.load(recordId, cacheBust, title, options)
     // From here on the audition holds the record: stereo for the worklet, mono for the waveform.
     // The scales are tiny (4 bytes per INT16_BLOCK frames): the worklet gets its own, as handing it over detaches them.
     this.pending = int16DeckSource(decoded.pcm, decoded.scales.slice())

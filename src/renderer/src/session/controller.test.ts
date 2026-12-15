@@ -6,7 +6,7 @@ import { buildRecord, libraryOf, makePlaylist, randomLibrary, seededRng, standar
 import type { TestLibrary } from '@core/testing/fixtures'
 import { BANDS, DEFAULT_SETTINGS } from '@shared/types'
 import type { Play, PlayId, RecordId, Settings, Transition } from '@shared/types'
-import { SessionController, type SessionView } from './controller'
+import { CHOICE_LOAD_LEAD_SEC, SessionController, type SessionView } from './controller'
 import { HOLD_MARGIN_BEATS } from './plan'
 import { FakeEngine } from './testing/fakeEngine'
 
@@ -1323,5 +1323,68 @@ describe('SessionController.setPrepareAhead (#16 step 6b: the spare-deck experim
     expect(waited).toBeGreaterThan(0)
     // ... and no deck was ever late.
     expect(lateEver).toBe(false)
+  })
+})
+
+describe('the next deck at its lock-in (#16: a reroll made seconds before the lock-in)', () => {
+  /**
+   * Rerolls as often as the controller takes them (every beat), with every preparation taking `prepareSec` of the
+   * session's time, through three lock-ins; returns the status of the upcoming deck at each lock-in. This is what the
+   * memory benchmark found: a reroll 1.9–4.4 s before the lock-in, whose preparation took 2.0–4.8 s, left the deck
+   * still loading when it locked in.
+   */
+  async function lockInsUnderRerolls(prepareSec: number): Promise<{ statuses: string[]; refusals: string[]; closedSeen: boolean }> {
+    const r = rig(standardLibrary(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']))
+    expect((await r.controller.start(r.lib.playlist.id)).ok).toBe(true)
+    await settle()
+    r.engine.autoPrepare = false
+    const bpm = r.view().targetBpm
+    const prepareBeats = (prepareSec * bpm) / 60
+    const askedAt = new Map<PlayId, number>()
+    const statuses: string[] = []
+    const refusals: string[] = []
+    const seenLock = new Set<PlayId>()
+    let closedSeen = false
+    let nextReroll = 0
+    await run(r, 900, () => {
+      const beat = r.engine.beat
+      for (const id of r.engine.calls.prepare) if (!askedAt.has(id)) askedAt.set(id, beat)
+      for (const [id, at] of askedAt) {
+        if (beat >= at + prepareBeats && r.engine.decks.get(id)?.status === 'preparing') r.engine.finishPrepare(id)
+      }
+      const view = r.view()
+      const lock = view.lock
+      if (lock && !lock.locked && lock.choiceClosed) closedSeen = true
+      if (lock?.locked && !seenLock.has(lock.playId)) {
+        seenLock.add(lock.playId)
+        statuses.push(view.decks[lock.playId]?.status ?? 'none')
+      }
+      if (beat >= nextReroll) {
+        nextReroll = beat + 1
+        const result = r.controller.reroll()
+        if (!result.ok) refusals.push(result.reason)
+      }
+    })
+    await settle()
+    return { statuses, refusals, closedSeen }
+  }
+
+  it('has the deck of the last choice ready at every lock-in, however late the human rerolls', async () => {
+    // The slowest preparation any benchmark machine took (4.8 s), well inside the choice's load lead.
+    expect(CHOICE_LOAD_LEAD_SEC).toBeGreaterThan(4.8)
+    const { statuses, refusals, closedSeen } = await lockInsUnderRerolls(4.8)
+    expect(statuses.length).toBeGreaterThanOrEqual(3)
+    for (const status of statuses) expect(['ready', 'scheduled']).toContain(status)
+    expect(closedSeen).toBe(true)
+    // Refused in the last seconds before the lock-in, with the reason, and not only once locked.
+    expect(refusals.some((reason) => reason.includes('too soon to load another record'))).toBe(true)
+    expect(refusals.some((reason) => reason.includes('locked in'))).toBe(true)
+  })
+
+  it('reproduces the miss when a preparation takes longer than the load lead', async () => {
+    // The same rerolls with a preparation slower than the load lead: the deck the last reroll asked for is still
+    // loading at the lock-in, as every miss in the benchmarks was (the lead must cover the slowest preparation).
+    const { statuses } = await lockInsUnderRerolls(CHOICE_LOAD_LEAD_SEC + 2)
+    expect(statuses.some((status) => status === 'preparing')).toBe(true)
   })
 })

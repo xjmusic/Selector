@@ -197,7 +197,7 @@ let decoded: { key: string; audio: LoadedAudio } | null = null
 let decodedTimer: ReturnType<typeof setTimeout> | undefined
 
 /** The kept record's entry in the audio-memory ledger (engine/memoryBudget.ts). */
-const KEPT_ENTRY = 'analysis:kept'
+export const KEPT_ENTRY = 'analysis:kept'
 
 /**
  * Lets go of the decoded record kept for grid nudges (about 160 MB for seven
