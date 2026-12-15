@@ -165,20 +165,31 @@ export const REFERENCE_PREPARATION_BYTES = estimatePreparationBytes(REFERENCE_PR
  */
 export const REFERENCE_AUDITION_BYTES = 600 * 48000 * 3 * I16
 
+/** Bytes Prepare's audition keeps for a record of `frames` frames: the stereo Int16, its mono copy and their scales. */
+export function auditionBytesFor(frames: number, channels: number): number {
+  return frames * (channels + 1) * I16 + Math.ceil(frames / SCALE_BLOCK) * F32 * 2
+}
+
 /**
  * The limit, from the issue's formula with measured sizes:
  *
- * - low tier: 2·D + P. The two decks of a set and one preparation; no spare, no audition during a set.
+ * - low tier: 2·D + A + P. The two decks of a set, Prepare's audition and one preparation; no spare kept for a
+ *   reroll back (MixEngine lets every spare go on this tier).
  * - standard tier: 2·D + max(D, A) + P. One more deck's worth for the next record's deck (or a spare kept for a
  *   reroll back), or for Prepare's audition opened during a set (step 1's worst case), whichever is larger.
  *
- * With step 6b's decks that is 233 MB and 405 MB (827 and 1,058 MB with step 1's Float32 decks and an in-renderer
- * preparation). The renderer's other memory (~150 MB measured) comes on top, so both stay under the 700 MB peak target.
+ * Why the low tier holds the audition (#16 step 6c): with step 6b's decks its old 2·D + P (233 MB) left no room for
+ * A, and Prepare's audition must not go over the budget while a set plays (`mayExceed`), so it never loaded during a
+ * set on an 8 GB machine: a regression from v0.1.1 for a DJ preparing the next records on a cue output. The renderer
+ * target (peak ≤ 700 MB) has the room: the renderer's other memory (~150 MB measured) on top of 405 MB is ~555 MB.
+ * With A > D the two tiers now have the same limit (405 MB); they differ in the spare, which the low tier never
+ * keeps, so a reroll back there prepares the record again instead of holding a third deck's worth for it.
+ * (827 and 1,058 MB with step 1's Float32 decks and an in-renderer preparation.)
  */
 export function limitFor(tier: MemoryTier): number {
   const deck = REFERENCE_DECK_BYTES
   const preparation = REFERENCE_PREPARATION_BYTES
-  return tier === 'low' ? 2 * deck + preparation : 2 * deck + Math.max(deck, REFERENCE_AUDITION_BYTES) + preparation
+  return tier === 'low' ? 2 * deck + REFERENCE_AUDITION_BYTES + preparation : 2 * deck + Math.max(deck, REFERENCE_AUDITION_BYTES) + preparation
 }
 
 export interface AudioMemoryBudget {

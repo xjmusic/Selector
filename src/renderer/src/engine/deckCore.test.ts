@@ -232,7 +232,7 @@ describe('DeckCore effects slip back to the nominal position', () => {
 })
 
 describe('DeckCore.seek (Prepare audition moving while it plays)', () => {
-  it('fades the old place out and the new one in, never jumping, and lands on the new frame exactly', () => {
+  it('plays the old place until one fade before the new start, cross-fades, and lands on the new frame exactly', () => {
     const buffer = sine(200000, 220, RATE)
     const deck = deckWith(buffer)
     deck.start(0, 1000)
@@ -240,11 +240,65 @@ describe('DeckCore.seek (Prepare audition moving while it plays)', () => {
     // As the audition does: the new place starts a little ahead, so the message reaches the worklet in time.
     const to = seekAt + BLOCK * 10
     const out = render(deck, BLOCK * 100, { [seekAt]: () => deck.seek(to, 90000) })
-    for (let f = FADE; f < seekAt; f++) expect(out[f]).toBe(buffer[1000 + f])
-    // A hard jump from one phase of the sine to another would step by up to 1; the fades keep it to the sine's own.
-    expect(maxStep(out, seekAt - 1, to + FADE)).toBeLessThan(0.03)
-    for (let f = seekAt + FADE; f < to - FADE; f++) expect(out[f]).toBe(0)
-    for (let f = to; f < out.length; f++) expect(out[f]).toBe(buffer[90000 + f - to])
+    // The old place goes on untouched until the cross-fade (no silence while the new start is ahead).
+    for (let f = FADE; f < to - FADE; f++) expect(out[f]).toBe(buffer[1000 + f])
+    // A hard jump from one phase of the sine to another would step by up to 1; the cross-fade keeps it to the sine's own.
+    expect(maxStep(out, to - FADE - 1, to + 1)).toBeLessThan(0.03)
+    for (let f = to; f < out.length; f++) expect(out[f]).toBeCloseTo(buffer[90000 + f - to], 6)
+    expect(deck.getState().nominalFrame).toBe(90000 + out.length - to)
+  })
+
+  it('never leaves a steady tone more than a few ms below -60 dBFS, whatever the phase or the lead', () => {
+    // 1 kHz at -6 dBFS: a 1 ms window holds one whole period, so its RMS is the level, not where the sine crosses zero.
+    const hz = 1000
+    const buffer = sine(400000, hz, RATE)
+    const window = RATE / hz
+    const floor = 10 ** (-60 / 20)
+    const offsets = [0, 7, 12, 24, 37]
+    const leads = [0, 1, 37, BLOCK * 3 + 5, Math.round(0.03 * RATE)]
+    for (const phase of offsets) {
+      for (const lead of leads) {
+        const deck = deckWith(buffer)
+        deck.start(0, 500)
+        const seekAt = BLOCK * 30
+        const to = seekAt + lead
+        const frames = BLOCK * 80
+        // Mid-period targets on purpose: half a period away is the worst case for a cross-fade (the two cancel).
+        const out = render(deck, frames, { [seekAt]: () => deck.seek(to, 200000 + phase) })
+        let quiet = 0
+        for (let f = FADE + window; f <= frames; f++) {
+          let sum = 0
+          for (let k = f - window; k < f; k++) sum += out[k] * out[k]
+          if (Math.sqrt(sum / window) < floor) quiet++
+        }
+        // Before #16 step 6c a seek 30 ms ahead left ~20 ms of silence; a linear cross-fade of two opposite phases
+        // dips through zero for well under a millisecond.
+        expect(quiet / RATE, `phase ${phase}, lead ${lead}`).toBeLessThan(0.002)
+      }
+    }
+  })
+
+  it('lets a later seek replace one still waiting, fading from the place that is still playing', () => {
+    const buffer = sine(200000, 220, RATE)
+    const deck = deckWith(buffer)
+    deck.start(0, 1000)
+    const out = render(deck, BLOCK * 100, {
+      [BLOCK * 40]: () => deck.seek(BLOCK * 50, 90000),
+      [BLOCK * 42]: () => deck.seek(BLOCK * 52, 120000),
+    })
+    for (let f = FADE; f < BLOCK * 52 - FADE; f++) expect(out[f]).toBe(buffer[1000 + f])
+    for (let f = BLOCK * 52; f < out.length; f++) expect(out[f]).toBeCloseTo(buffer[120000 + f - BLOCK * 52], 6)
+  })
+
+  it('does not bring back a deck that was stopped while its seek waited', () => {
+    const buffer = sine(200000, 220, RATE)
+    const deck = deckWith(buffer)
+    deck.start(0, 1000)
+    const out = render(deck, BLOCK * 100, {
+      [BLOCK * 40]: () => deck.seek(BLOCK * 50, 90000),
+      [BLOCK * 42]: () => deck.stopNow(),
+    })
+    for (let f = BLOCK * 42 + FADE; f < out.length; f++) expect(out[f]).toBe(0)
   })
 
   it('is `start` on a deck that is not sounding', () => {

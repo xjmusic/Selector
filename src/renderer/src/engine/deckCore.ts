@@ -70,6 +70,13 @@ export class DeckCore {
 
   private startCtx = Number.NaN
   private startBuf = 0
+  /**
+   * A seek of an audible deck waiting for its moment (`seek`): from context frame `seekAt` on the read head moves to
+   * the pin (`seekCtx`, `seekBuf`). Infinity when none is pending, so `process` pays one comparison per frame.
+   */
+  private seekAt = Number.POSITIVE_INFINITY
+  private seekCtx = 0
+  private seekBuf = 0
   private stopCtx = Number.POSITIVE_INFINITY
   /** Start/stop envelope, 0..1. */
   private gate = 0
@@ -120,6 +127,7 @@ export class DeckCore {
   load(source: DeckSource | null, bufferRate: number, beatFrames: number): void {
     if (source && source.pcm.length === 0) throw new Error('DeckCore.load: no channels')
     if (!(bufferRate > 0)) throw new Error(`DeckCore.load: invalid sample rate ${bufferRate}`)
+    this.seekAt = Number.POSITIVE_INFINITY
     this.reader.load(source)
     this.length = this.reader.length
     this.step = bufferRate / this.outputRate
@@ -130,24 +138,42 @@ export class DeckCore {
 
   /** Pins buffer frame `bufferFrame` (may be fractional) to context frame `contextFrame`. */
   start(contextFrame: number, bufferFrame: number): void {
+    this.seekAt = Number.POSITIVE_INFINITY
     this.startCtx = contextFrame
     this.startBuf = bufferFrame
     this.ended = false
   }
 
   /**
-   * `start` for a deck that may be audible (Prepare's audition seeking while it plays): the read head as it was fades
-   * out over one fade instead of jumping, and the new one fades in over the fade before `contextFrame` (a cross-fade
-   * when that is now, silence between the two when it is further ahead). The mix engine never re-pins an audible
-   * deck, so it keeps using `start`.
+   * `start` for a deck that may be audible (Prepare's audition seeking while it plays): a true cross-fade. The read
+   * head keeps playing where it is until one fade before `contextFrame`, then fades out over that fade while the new
+   * place fades in, so the new pin is at full level on `contextFrame` exactly (as with `start`) and the level never
+   * drops in between. (Until #16 step 6c the old place faded out at once and the new one in only before
+   * `contextFrame`: with the audition's 30 ms start-ahead that left about 20 ms of silence at every seek.) A deck that
+   * is not sounding just starts. The mix engine never re-pins an audible deck, so it keeps using `start`.
+   *
+   * Real-time safe: the seek is three numbers that `process` checks with one comparison per frame.
    */
   seek(contextFrame: number, bufferFrame: number): void {
     if (this.gate > 0 && this.length > 0 && Number.isFinite(this.startCtx)) {
-      // `pos` is where the last frame read; with no effect engaged the head moves at the plain step.
+      // A later seek before an earlier one's moment replaces it: the place still playing is the one to fade from.
+      this.seekCtx = contextFrame
+      this.seekBuf = bufferFrame
+      this.seekAt = contextFrame - this.fadeFrames
+      this.ended = false
+      return
+    }
+    this.start(contextFrame, bufferFrame)
+  }
+
+  /** The pending seek's moment has come (frame about to be rendered): cross-fade from the read head to the new pin. */
+  private applySeek(): void {
+    // `pos` is where the last frame read (the old pin); with no effect engaged the head moves at the plain step.
+    if (this.gate > 0) {
       if (this.effect === 'none') this.vel = this.step
       this.jump()
     }
-    this.start(contextFrame, bufferFrame)
+    this.start(this.seekCtx, this.seekBuf)
   }
 
   /** The deck is silent from `contextFrame` on (the fade-out ends there); null cancels a scheduled stop. */
@@ -291,7 +317,7 @@ export class DeckCore {
     if (this.effectDirty) this.switchEffect(contextFrame)
 
     const { step, fadeInc, fadeFrames, reader } = this
-    const opensAt = this.startCtx - fadeFrames
+    let opensAt = this.startCtx - fadeFrames
     const closesAt = this.stopCtx - fadeFrames
     const pitchK = 1 - Math.exp(-1 / (PITCH_SMOOTH_SEC * this.outputRate))
     const brakeDec = 1 / (this.brakeSec * this.outputRate)
@@ -304,6 +330,10 @@ export class DeckCore {
 
     for (let i = 0; i < n; i++) {
       const frame = contextFrame + i
+      if (frame >= this.seekAt) {
+        this.applySeek()
+        opensAt = this.startCtx - fadeFrames
+      }
       const open = frame >= opensAt && frame < closesAt
       if (open) {
         if (this.gate < 1) this.gate = Math.min(1, this.gate + fadeInc)
