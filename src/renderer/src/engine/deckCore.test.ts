@@ -301,6 +301,19 @@ describe('DeckCore.seek (Prepare audition moving while it plays)', () => {
     for (let f = BLOCK * 42 + FADE; f < out.length; f++) expect(out[f]).toBe(0)
   })
 
+  it('forgets a waiting seek when another record is loaded (the seek belonged to the old one)', () => {
+    const buffer = sine(200000, 220, RATE)
+    const other = sine(200000, 330, RATE)
+    const deck = deckWith(buffer)
+    deck.start(0, 1000)
+    const out = render(deck, BLOCK * 100, {
+      [BLOCK * 40]: () => deck.seek(BLOCK * 50, 90000),
+      [BLOCK * 42]: () => deck.load(stretchedDeckSource([other, other]), RATE, 23000),
+    })
+    // The new record plays from the pin that was in force; nothing jumps to the old record's seek target.
+    for (let f = BLOCK * 42; f < out.length; f++) expect(out[f]).toBe(other[1000 + f])
+  })
+
   it('is `start` on a deck that is not sounding', () => {
     const buffer = sine(60000, 220, RATE)
     const seeking = deckWith(buffer)
