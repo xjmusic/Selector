@@ -8,8 +8,11 @@ export type DspJob =
   /** The phase of a known tempo: where the beats fall when the BPM is what the human says. */
   | { op: 'phase'; channels: Float32Array[]; sampleRate: number; bpm: number }
   | { op: 'refresh'; analysis: RecordAnalysis; channels: Float32Array[]; sampleRate: number; grid: BeatGrid }
-  /** `skipFrames`: leading frames of `channels` that are not part of what is stretched (the record before the play starts). */
-  | { op: 'stretch'; channels: Float32Array[]; sampleRate: number; ratio: number; skipFrames?: number }
+  /**
+   * `skipFrames`: leading frames of `channels` that are not part of what is stretched (the record before the play
+   * starts); `frames`: how many frames from there on are (the rest, after the window end, is never heard).
+   */
+  | { op: 'stretch'; channels: Float32Array[]; sampleRate: number; ratio: number; skipFrames?: number; frames?: number }
   | { op: 'synth'; options: SynthOptions; wav: boolean }
   | { op: 'decode'; bytes: ArrayBuffer; format: 'wav' | 'aiff' }
 
@@ -37,3 +40,8 @@ export type DspResponse =
   | { id: number; type: 'progress'; fraction: number; stage?: AnalysisStage }
   | { id: number; type: 'result'; result: DspResults[keyof DspResults] }
   | { id: number; type: 'error'; message: string }
+  /**
+   * Buffers the worker is finished with before its job is (the decoded record outside a stretch's span), handed to
+   * the page so that its buffer bin frees them now: detached in the worker they stay held until the worker ends.
+   */
+  | { id: number; type: 'discard'; buffers: ArrayBuffer[] }

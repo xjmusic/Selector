@@ -64,3 +64,32 @@ before the ledger, the plain file is the ledger on the standard tier (limit 1,05
   (longest 6.5 s). No alert, no late deck in any run.
 - **Low tier:** the ledger went over its 827 MB limit twice (a deck whose play was near, with two decks and
   Prepare's audition held), and logged it. One of the three lock-ins the probe saw found its deck still preparing.
+
+## Step 3: decks hold only the playable window (`2026-12-15-windows-step3-*.md`)
+
+A deck now holds a record from just before its start to `LATE_RUNWAY_BEATS` (128) past its planned mix-out, when a
+Drop is labelled after the Postprime Break, instead of to the end of the audio. The reference crate has such a Drop
+at 6:45, so each deck ends about 7:47 instead of 10:00. Same machine, same 15-minute session, both runs on the same
+day: `-before` is main (commit 49eb8fc), `-after` is the change.
+
+| | before (main) | after | |
+|---|---|---|---|
+| median | 532 MB | 440 MB | −92 MB, still above 400 |
+| 95th percentile | 850 MB | 660 MB | |
+| peak | 2,058 MB | 1,798 MB | both: Prepare's audition decoding during a preparation (not this step's) |
+| time above 500 MB | 86.5% | 25.1% | |
+| steady state | 522 MB, decks 378 MB | 439 MB, decks 281 MB | one 10-minute deck 181–199 → 132–147 MB |
+| AIFF / WAV preparation, median added | 388 / 382 MB | 296 / 328 MB | the deck worker frees the decoded record outside the window before stretching |
+| FLAC / MP3 / Ogg / M4A, median added | 562 / 542 / 514 / 1,125 MB | 554 / 540 / 520 / — | Chromium's decoder dominates; unchanged (one M4A ran, with another decode) |
+
+How to read it:
+
+- **The steady-state saving is real but specific to this crate.** It comes from the labelled Drop after the
+  Postprime Break plus a long outro. A record without such a Drop, or with less than 128 beats of audio after it,
+  is prepared exactly as before; on many real crates the saving is therefore small or zero (as #16 predicted).
+- **The peaks are not comparable run to run.** Which formats are prepared during a blend or alongside Prepare's
+  audition is random (rerolls), and the peak is always a platform decode. The step-1 baseline had 1,698 MB; this
+  morning's main run 2,058 MB. Steps 2, 4 and 5 are what bound the peak.
+- **A first attempt freed the cut-away record with `ArrayBuffer.prototype.transfer(0)` inside the worker.** That
+  frees at once in Node but not in the built app: AIFF/WAV preparations added 465 / 461 MB (median) in that run,
+  more than before. The worker now hands those buffers to the page's buffer bin (`discard.ts`) instead.
