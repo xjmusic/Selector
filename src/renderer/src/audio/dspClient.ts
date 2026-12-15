@@ -10,6 +10,7 @@
 import type { AnalysisStage, AnalyzeResult } from '@dsp/analyze'
 import type { SynthOptions } from '@dsp/synth'
 import type { BeatGrid, GridSuggestion, RecordAnalysis, RecordId } from '@shared/types'
+import { discardBuffers } from './discard'
 import type { DecodeResult, DspJob, DspRequest, DspResponse, DspResults, SynthResult } from './dspProtocol'
 
 export class DspCancelledError extends Error {
@@ -105,10 +106,11 @@ export class DspClient {
    * Pitch-preserving time-stretch; output length is exactly round(length * ratio).
    * With `transfer` (default) the input arrays are handed to the worker and
    * become unusable here, so pass copies you own. `skipFrames` leading frames
-   * are left out of the stretch, which saves cutting them off (a copy) first.
+   * are left out of the stretch, and so is everything after `frames` more,
+   * which saves cutting them off (a copy) here; the worker frees them.
    */
   stretch(
-    input: { channels: Float32Array[]; sampleRate: number; ratio: number; skipFrames?: number },
+    input: { channels: Float32Array[]; sampleRate: number; ratio: number; skipFrames?: number; frames?: number },
     options: DspJobOptions & { transfer?: boolean } = {},
   ): Promise<Float32Array[]> {
     return this.enqueue({ op: 'stretch', ...input }, options.transfer === false ? [] : buffersOf(input.channels), options)
@@ -234,6 +236,12 @@ export class DspClient {
   }
 
   private receive(message: DspResponse): void {
+    if (message.type === 'discard') {
+      // What the worker cut away from a stretch's input, also for a job given up meanwhile: only the page's buffer
+      // bin frees it at once (discard.ts).
+      discardBuffers(message.buffers)
+      return
+    }
     const pending = this.running
     if (!pending || message.id !== pending.id) return
     if (message.type === 'progress') {

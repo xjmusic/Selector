@@ -636,7 +636,7 @@ export class MixEngine {
     if (targetBpm === undefined || !(targetBpm > 0)) {
       return Promise.reject(new Error('prepareDeck needs a target tempo: pass targetBpm or start the engine first.'))
     }
-    const key = prepareKey(record, play.startRecordBeat, targetBpm)
+    const key = prepareKey(record, play, targetBpm)
     const existing = this.slots.get(play.id)
     if (existing && existing.key === key && existing.status !== 'failed') {
       existing.play = play
@@ -750,7 +750,7 @@ export class MixEngine {
         for (const listener of progress) listener(LOAD_SHARE)
         memory.stage = 'stretching'
         const channels = await this.dsp.stretch(
-          { channels: cut.channels, sampleRate: cut.sampleRate, ratio: cut.span.ratio, ...(cut.skipFrames > 0 ? { skipFrames: cut.skipFrames } : {}) },
+          { channels: cut.channels, sampleRate: cut.sampleRate, ratio: cut.span.ratio, skipFrames: cut.skipFrames, frames: cut.frames },
           {
             signal: abort.signal,
             onProgress: (fraction) => {

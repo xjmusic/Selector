@@ -58,6 +58,30 @@ export function mixOutEndMasterBeat(play: Anchored): number {
   return masterBeatOf(play, mixOutEndRecordBeat(play))
 }
 
+/**
+ * How far past its planned mix-out a record can keep playing when the next one is late (issue #16, Q2): 32 bars,
+ * about a minute at 126 BPM. Preparations take seconds (0.8–3.9 s for a 10-minute record, measured in
+ * benchmarks/memory), so a record that needs more than this is a failed record, which the controller already
+ * passes over. It also outlasts every slip effect's read-ahead: a pitch push at MAX_PITCH_RATE (2) reads one extra
+ * beat per beat, so a full push held for two minutes before the mix-out still stays inside it.
+ */
+export const LATE_RUNWAY_BEATS = 128
+
+/**
+ * Record beat after which a play has no audio on its deck: the planned mix-out plus the late runway, or the end of
+ * the audio if that comes first. The deck is prepared only up to here, which is what keeps an extended mix's long
+ * outro (minutes nobody hears) out of memory. It depends only on the play's prime structure, which is fixed for the
+ * life of the play, so it never moves while the play is on a deck.
+ */
+export function playableEndRecordBeat(play: Pick<Play, 'prime'>): number {
+  return Math.min(audioEndRecordBeat(play), mixOutEndRecordBeat(play) + LATE_RUNWAY_BEATS)
+}
+
+/** Master beat of `playableEndRecordBeat`. */
+export function playableEndMasterBeat(play: Anchored): number {
+  return masterBeatOf(play, playableEndRecordBeat(play))
+}
+
 /** Where the following record's Preprime Break must land (README 9f). */
 export function nextAnchorMasterBeat(play: Anchored): number {
   return play.anchorMasterBeat + (play.prime.postprimeBreakBeat - play.prime.preprimeBreakBeat)

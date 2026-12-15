@@ -18,7 +18,7 @@
 import { SessionPlanner } from '@core/session'
 import { playabilityOf } from '@core/structure'
 import type { CommandResult, SessionLibrary } from '@core/session'
-import { audioEndMasterBeat, audioEndRecordBeat, masterBeatOf, mixOutEndMasterBeat, playStartMasterBeat, recordBeatOf } from '@core/timeline'
+import { masterBeatOf, mixOutEndMasterBeat, playStartMasterBeat, playableEndMasterBeat, playableEndRecordBeat, recordBeatOf } from '@core/timeline'
 import type {
   Band,
   BandMove,
@@ -1764,7 +1764,8 @@ export class SessionController {
       return { severity: 'error', code: 'prepare-failed', message: `"${upcomingTrack.record.title}" could not be prepared (${upcomingTrack.failed}) and no other record could take its place.` }
     }
     if (!upcoming && current) {
-      const left = audioEndMasterBeat(current) - now
+      // The deck holds the record only up to its late runway past the mix-out (#16), so that is where it runs out.
+      const left = playableEndMasterBeat(current) - now
       if (left <= RUNNING_OUT_BEATS * 2) {
         return {
           severity: 'error',
@@ -1840,11 +1841,14 @@ export class SessionController {
   }
 }
 
-/** Record beat on which a play falls silent, given the transition the engine takes it out with (if any). */
+/**
+ * Record beat on which a play falls silent, given the transition the engine takes it out with (if any). A withheld
+ * transition leaves the record playing to the end of what its deck holds: the late runway past its mix-out (#16).
+ */
 function effectiveEnd(play: Play, outgoing: AppliedTransition | undefined): number {
   if (!outgoing) return play.endRecordBeat
-  if (outgoing.effective === null) return audioEndRecordBeat(play)
-  return Math.min(audioEndRecordBeat(play), recordBeatOf(play, outgoing.effective.endMasterBeat))
+  if (outgoing.effective === null) return playableEndRecordBeat(play)
+  return Math.min(playableEndRecordBeat(play), recordBeatOf(play, outgoing.effective.endMasterBeat))
 }
 
 /** Identity of the audio a preparation failure was seen on; a new file or a new analysis is worth another try. */
