@@ -2,6 +2,7 @@ import { join, resolve } from 'node:path'
 import { app, dialog, safeStorage, shell, type BrowserWindow } from 'electron'
 import type { MainContext } from './context'
 import type { ProviderWindows } from './providers'
+import { appWindowIcon, installAppIcon } from './appIcon'
 import { broadcast, handle, registerHandlers, trustWindow } from './ipc'
 import { installMediaProtocol, registerMediaScheme } from './media'
 import { PRODUCT_NAME, installAppMenu, setTipsVisibleInMenu } from './menu'
@@ -39,6 +40,9 @@ const smoke = isSmoke ? new SmokeRun(Number.isFinite(smokeBudgetMs) ? smokeBudge
 
 registerMediaScheme()
 
+// Before any window: Windows reads the app's ID when a window first appears on the taskbar.
+installAppIcon()
+
 let mainWindow: BrowserWindow | null = null
 /** Set once `start` has registered the handlers and providers; a window opened earlier would find none of them. */
 let started = false
@@ -53,6 +57,8 @@ function openMainWindow(): BrowserWindow {
   mainWindow = win
   trustWindow(win)
   smoke?.watch(win)
+  // An icon file the build failed to ship loads as an empty image, and the window silently falls back to Electron's.
+  smoke?.expect(!appWindowIcon().isEmpty(), 'the XJ window icon did not load (build/icon.* missing from out/main?)')
   win.on('close', (event) => {
     // Closing the window (or quitting, which closes it) tears down the audio engine and with it a playing session,
     // its log and its plan. Sound coming out of the window is the sign that something would be cut off.
