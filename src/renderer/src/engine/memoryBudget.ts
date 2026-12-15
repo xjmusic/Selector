@@ -193,6 +193,12 @@ export interface AdmissionRequest {
    * of a blend). When it cannot, a deck goes ahead over the budget at once; Prepare and the analysis keep waiting.
    */
   canFreeBytes?: (shortfall: number) => boolean
+  /**
+   * Prepare and the analysis: whether they too may go over the budget when waiting cannot free the room (asked on
+   * every check). Prepare may when no set is playing: the decks loaded ahead of Start are not worth more than the
+   * record the human is preparing. A deck always may.
+   */
+  mayExceed?: () => boolean
   /** Told when the request starts or stops waiting (`null` once admitted), for a screen that wants to say so. */
   onWait?: (reason: WaitReason | null) => void
 }
@@ -534,7 +540,7 @@ export class AudioMemoryLedger {
     if (this.fits(bytes)) return { go: true, overBudget: false }
     const shortfall = this.used + bytes - this.budgetValue.limitBytes
     const canFree = request.canFreeBytes?.(shortfall) ?? true
-    if (request.priority === 'deck' && (urgent || !canFree)) return { go: true, overBudget: true }
+    if ((urgent || !canFree) && (request.priority === 'deck' || request.mayExceed?.() === true)) return { go: true, overBudget: true }
     return { go: false, reason: 'memory' }
   }
 

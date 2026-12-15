@@ -35,6 +35,11 @@ export interface AuditionLoadOptions {
    * goes first, and a platform decode waits for a transition to end (see engine/memoryBudget.ts).
    */
   onWait?: (reason: WaitReason | null) => void
+  /**
+   * Whether the load may go over the audio-memory budget when waiting cannot free the room: when no set is playing
+   * (see `AdmissionRequest.mayExceed`). Without it, the load waits for room.
+   */
+  mayExceed?: () => boolean
 }
 
 let ledgerIds = 0
@@ -211,6 +216,7 @@ export class Audition {
         platformDecode: facts.format !== 'wav' && facts.format !== 'aiff',
         signal: abort.signal,
         ...(options.onWait ? { onWait: options.onWait } : {}),
+        ...(options.mayExceed ? { mayExceed: options.mayExceed } : {}),
       })
       .catch((error: unknown) => {
         if (stale()) return null

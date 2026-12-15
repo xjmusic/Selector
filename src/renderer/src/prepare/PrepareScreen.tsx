@@ -174,6 +174,11 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
         onWait: (reason) => {
           if (current) setAudio(reason ? { status: 'loading', waiting: reason } : { status: 'loading' })
         },
+        // Only a set that plays (or is starting) has a claim on the memory before the record being prepared.
+        mayExceed: () => {
+          const status = useSession.getState().status
+          return status !== 'playing' && status !== 'preparing'
+        },
       })
       .then(
         (loaded) => {

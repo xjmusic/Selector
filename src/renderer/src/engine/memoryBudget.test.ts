@@ -329,6 +329,22 @@ describe('AudioMemoryLedger: admission', () => {
     expect(ledger.peakBytes).toBeLessThanOrEqual(500 * MB)
   })
 
+  it('lets Prepare go over the budget when no set is playing and waiting cannot help', async () => {
+    const { ledger, advance } = harness(500 * MB)
+    ledger.add({ id: 'primed', kind: 'ready', bytes: 400 * MB })
+    let setPlaying = true
+    let admitted: Awaited<ReturnType<typeof ledger.admit>> | null = null
+    void ledger
+      .admit({ entry: { id: 'audition', kind: 'audition', bytes: 300 * MB }, priority: 'audition', platformDecode: false, canFreeBytes: () => false, mayExceed: () => !setPlaying })
+      .then((admission) => (admitted = admission))
+    await flush()
+    expect(admitted).toBeNull()
+    setPlaying = false
+    advance(100)
+    await flush()
+    expect(admitted).toMatchObject({ overBudget: true, reasons: ['memory'] })
+  })
+
   it('checks waiting requests against a new budget at once', async () => {
     const { ledger } = harness(100 * MB)
     let admitted = false
