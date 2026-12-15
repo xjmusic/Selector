@@ -145,7 +145,8 @@ jobs:
         run: |
           mkdir -p memory-report
           $RUN_APP node scripts/verify-memory.mjs --minutes "$MINUTES" --fixture "$RUNNER_TEMP/crate" \
-            --out "memory-report/${{ matrix.os }}.md" --summary memory-report/gate.md --gate
+            --out "memory-report/${{ matrix.os }}.md" --summary memory-report/gate.md --gate \
+            --raw "memory-report/${{ matrix.os }}.samples.jsonl"
 
       - name: Summary
         if: always()

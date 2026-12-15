@@ -7,6 +7,17 @@ const app = (bytes: number, pid = 2): ProcessMemorySample => ({ atMs: 0, type: '
 const helper = (bytes: number, pid: number): ProcessMemorySample => ({ atMs: 0, type: 'Tab', pid, decoderHelper: true, workingSetBytes: bytes + 5 * MB, privateBytes: bytes })
 
 describe('MemoryWatch', () => {
+  it('does not count a sample without the private figure once others have it (a macOS footprint read not answered)', () => {
+    const watch = new MemoryWatch()
+    const workingSetOnly: ProcessMemorySample = { atMs: 0, type: 'Tab', pid: 2, appWindow: true, workingSetBytes: 1400 * MB }
+    watch.add([browser(80 * MB), workingSetOnly], 'boot')
+    watch.add([browser(80 * MB), app(300 * MB)], 'deck-source')
+    watch.add([browser(80 * MB), workingSetOnly], 'session')
+    const summary = watch.summary()
+    expect(summary.rendererPeakBytes).toBe(300 * MB)
+    expect(summary.rendererPeakBy).toEqual([['deck-source', 300 * MB]])
+  })
+
   it('keeps the renderer peak and median, the helpers summed per sample, and the whole app', () => {
     const watch = new MemoryWatch()
     watch.add([browser(80 * MB), app(200 * MB)], 'boot')

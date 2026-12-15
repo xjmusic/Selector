@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   MB,
   breakdownOf,
+  consistentSamples,
   gateOf,
   helperIsolation,
   helperMetricOf,
@@ -305,6 +306,17 @@ describe('gateOf (issue #16, step 9)', () => {
     const text = renderGate(gate, 'windows-latest')
     expect(text).toContain('**Renderer targets met.**')
     expect(text).toContain('| decode helper (while one existed: 25.0% of samples) | 1,100 MB | 1,100 MB | 1,100 MB |  |')
+  })
+
+  it('never counts a sample without the private figure by its working set (the macOS footprint read had not answered)', () => {
+    const workingSetOnly = { atMs: 2000, renderer: { workingSetBytes: 1500 * MB }, all: { workingSetBytes: 3000 * MB } }
+    const samples = [at(0, 200), at(1000, 210), workingSetOnly, at(3000, 220)]
+    const gate = gateOf(run(samples))
+    expect(gate.failures).toEqual([])
+    expect(gate.renderer).toMatchObject({ peak: 220 * MB, samples: 3 })
+    expect(consistentSamples(samples).leftOut).toBe(1)
+    // A run with no private figure at all (reports from before step 9) keeps the working set.
+    expect(consistentSamples([workingSetOnly]).leftOut).toBe(0)
   })
 
   it('names every target a session missed', () => {

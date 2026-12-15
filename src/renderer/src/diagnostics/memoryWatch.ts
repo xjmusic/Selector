@@ -48,10 +48,12 @@ export interface MemoryWatchSummary {
 const bytesOf = (process: ProcessMemorySample): number => process.privateBytes ?? process.workingSetBytes
 
 export class MemoryWatch {
-  private readonly renderer: number[] = []
-  private peak = -1
-  private peakDuring: string | null = null
-  private readonly peakBy = new Map<string, number>()
+  /**
+   * The app window's figure at each sample, and whether it was its private figure. Once any sample has the private
+   * figure, samples without it are not counted (the macOS footprint read may not have answered yet): their working
+   * set is not the same measure, and on macOS it is over 1 GB.
+   */
+  private readonly renderer: Array<{ bytes: number; isPrivate: boolean; during: string | null }> = []
   private helperPeak: number | null = null
   private wholeAppPeak: number | null = null
   private helperSamples = 0
@@ -68,13 +70,7 @@ export class MemoryWatch {
     const app = processes.find((process) => process.appWindow)
     if (app) {
       this.appPids.add(app.pid)
-      const bytes = bytesOf(app)
-      if (during !== null) this.peakBy.set(during, Math.max(this.peakBy.get(during) ?? 0, bytes))
-      if (bytes > this.peak) {
-        this.peak = bytes
-        this.peakDuring = during
-      }
-      this.renderer.push(bytes)
+      this.renderer.push({ bytes: bytesOf(app), isPrivate: app.privateBytes !== undefined, during })
       if (app.privateBytes !== undefined) this.privateBytesSeen = true
     }
     const helpers = processes.filter((process) => process.decoderHelper)
@@ -100,14 +96,25 @@ export class MemoryWatch {
   }
 
   summary(): MemoryWatchSummary {
-    const sorted = [...this.renderer].sort((a, b) => a - b)
+    const counted = this.renderer.filter((entry) => entry.isPrivate || !this.privateBytesSeen)
+    const sorted = counted.map((entry) => entry.bytes).sort((a, b) => a - b)
+    let peakDuring: string | null = null
+    let peak = -1
+    const peakBy = new Map<string, number>()
+    for (const entry of counted) {
+      if (entry.bytes > peak) {
+        peak = entry.bytes
+        peakDuring = entry.during
+      }
+      if (entry.during !== null) peakBy.set(entry.during, Math.max(peakBy.get(entry.during) ?? 0, entry.bytes))
+    }
     return {
       samples: this.count,
       metric: this.privateBytesSeen ? 'private bytes' : 'working set',
       rendererPeakBytes: sorted.length > 0 ? sorted[sorted.length - 1] : null,
       rendererMedianBytes: sorted.length > 0 ? sorted[Math.ceil(sorted.length / 2) - 1] : null,
-      rendererPeakDuring: this.peakDuring,
-      rendererPeakBy: [...this.peakBy],
+      rendererPeakDuring: peakDuring,
+      rendererPeakBy: [...peakBy],
       helperPeakBytes: this.helperPeak,
       wholeAppPeakBytes: this.wholeAppPeak,
       helperSamples: this.helperSamples,

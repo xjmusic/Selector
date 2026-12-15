@@ -22,6 +22,23 @@ export function metricOf(sample) {
 }
 
 /**
+ * The samples with one figure for the renderer throughout. When the run has the renderer's private figure, a sample
+ * that lacks it (the macOS footprint read had not answered yet, or failed) is left without a renderer figure rather
+ * than counted by its working set: on macOS that is 1.1-1.7 GB, and it once passed for a renderer peak (#16 step 9).
+ * Returns the samples and how many were left out.
+ */
+export function consistentSamples(samples) {
+  if (!samples.some((sample) => sample.renderer?.privateBytes !== undefined)) return { samples, leftOut: 0 }
+  let leftOut = 0
+  const consistent = samples.map((sample) => {
+    if (!sample.renderer || sample.renderer.privateBytes !== undefined) return sample
+    leftOut++
+    return { ...sample, renderer: null }
+  })
+  return { samples: consistent, leftOut }
+}
+
+/**
  * The same figure for the decode helpers (issue #16, step 4b): the sum over the helper processes alive at the sample
  * (one runs at a time; an idle one may wait beside it). Undefined when there was none.
  */
@@ -340,7 +357,8 @@ const verdict = (ok) => (ok ? 'met' : '**MISSED**')
 
 /** The Markdown report of one run. `run` carries what the driver knows: setup, timeline, events, samples. */
 export function renderReport(run) {
-  const { samples, sessionStartMs, sessionEndMs } = run
+  const { sessionStartMs, sessionEndMs } = run
+  const { samples, leftOut } = consistentSamples(run.samples)
   const inSession = samples.filter((sample) => sample.atMs >= sessionStartMs && sample.atMs <= sessionEndMs)
   const stats = summarize(inSession)
   const name = metricName(samples, run.osName)
@@ -364,7 +382,11 @@ export function renderReport(run) {
     line('No samples of the app window were taken during the session.')
     return lines.join('\n') + '\n'
   }
-  line(`Renderer of the app window, ${name}, ${stats.count.toLocaleString('en-US')} samples over ${seconds(stats.durationMs)} of session (largest gap between samples: ${stats.maxGapMs} ms).`)
+  line(
+    `Renderer of the app window, ${name}, ${stats.count.toLocaleString('en-US')} samples over ${seconds(stats.durationMs)} of session (largest gap between samples: ${stats.maxGapMs} ms)${
+      leftOut > 0 ? `; ${leftOut.toLocaleString('en-US')} samples without the ${name} were left out` : ''
+    }.`,
+  )
   line()
   line('| | measured | target (#16) | |')
   line('|---|---|---|---|')
@@ -557,7 +579,8 @@ export function renderReport(run) {
  * that measured nothing must not pass.
  */
 export function gateOf(run) {
-  const { samples, sessionStartMs, sessionEndMs } = run
+  const { sessionStartMs, sessionEndMs } = run
+  const { samples } = consistentSamples(run.samples)
   const inSession = samples.filter((sample) => sample.atMs >= sessionStartMs && sample.atMs <= sessionEndMs)
   const stats = summarize(inSession)
   const side = processesSideBySide(inSession)
