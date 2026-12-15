@@ -62,8 +62,8 @@ describe('estimatePreparationBytes', () => {
     // 1:30 to the window end at 7:46, stereo Int16 at 48 kHz, its scales and the plan (#16 step 6b).
     const spanFrames = Math.ceil(466 * 48000) - Math.floor(90 * 48000)
     const plan = (Math.ceil(Math.round(spanFrames * REFERENCE_PREPARATION.ratio) / 1024) + 1) * 4
-    expect(estimate.outputBytes).toBe(spanFrames * 2 * 2 + Math.ceil(spanFrames / 1024) * 4 + plan)
-    expect(estimate.outputBytes / MB).toBeCloseTo(72.3, 1)
+    expect(estimate.outputBytes).toBe(spanFrames * 2 * 2 + Math.ceil(spanFrames / 256) * 4 + plan)
+    expect(estimate.outputBytes / MB).toBeCloseTo(72.5, 1)
     expect(estimate.outputBytes).toBeLessThanOrEqual(REFERENCE_DECK_BYTES)
     expect(REFERENCE_PREPARATION_BYTES).toBe(estimate.outputBytes)
     expect(estimate.decodeStageBytes).toBe(106 * MB + estimate.decodedBytes)
@@ -130,7 +130,7 @@ describe('budget tiers', () => {
     // Room for three of the largest decks at once on the low tier (outgoing, incoming and the next one), and for
     // those plus Prepare's audition on the standard tier.
     expect(limitFor('low')).toBeGreaterThanOrEqual(3 * 74 * MB)
-    expect(Math.round(limitFor('low') / MB)).toBe(232)
+    expect(Math.round(limitFor('low') / MB)).toBe(233)
     expect(Math.round(limitFor('standard') / MB)).toBe(405)
   })
 

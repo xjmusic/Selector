@@ -24,6 +24,7 @@
  *
  * Pure apart from timers: no AudioContext, no DOM, so it is unit-tested like preparedCache.ts. "MB" is 10^6 bytes.
  */
+import { INT16_BLOCK } from '@dsp/pcm16'
 
 export const MB = 1_000_000
 
@@ -96,8 +97,8 @@ const UNKNOWN_DURATION_SEC = 600
 const PLANNING_BYTES_PER_FRAME = F32 * 1.125
 /** The stretch plan's hop at 44.1–48 kHz (stretch.ts `hopFor`); one Int32 per hop. Higher rates have longer hops. */
 const PLAN_HOP = 1024
-/** Frames per Int16 scale (pcm16.ts INT16_BLOCK); one Float32 each. */
-const SCALE_BLOCK = 1024
+/** Frames per Int16 scale; one Float32 each. */
+const SCALE_BLOCK = INT16_BLOCK
 
 /** Bytes of a deck source: `frames` source frames of `channels` (at most 2) as Int16, their scales, and the plan. */
 export function deckSourceEstimateBytes(frames: number, channels: number, ratio: number): number {
@@ -144,7 +145,7 @@ export const REFERENCE_PREPARATION: PreparationEstimateInput = {
 
 /**
  * D: the largest deck measured on the reference crate since decks hold an Int16 source window and a stretch plan
- * (#16 step 6b, benchmarks/memory/2026-12-15-windows-step6b-after.md): 74 MB, rounded up to 80 MB. (Step 1 measured
+ * (#16 step 6b, benchmarks/memory/2026-12-15-windows-step6b-after.md): 73 MB, rounded up to 80 MB. (Step 1 measured
  * 199 MB of stretched Float32 to the end of the audio; step 3's window end brought that to 147 MB.)
  */
 export const REFERENCE_DECK_BYTES = 80 * MB
@@ -171,7 +172,7 @@ export const REFERENCE_AUDITION_BYTES = 600 * 48000 * 3 * I16
  * - standard tier: 2·D + max(D, A) + P. One more deck's worth for the next record's deck (or a spare kept for a
  *   reroll back), or for Prepare's audition opened during a set (step 1's worst case), whichever is larger.
  *
- * With step 6b's decks that is 232 MB and 405 MB (827 and 1,058 MB with step 1's Float32 decks and an in-renderer
+ * With step 6b's decks that is 233 MB and 405 MB (827 and 1,058 MB with step 1's Float32 decks and an in-renderer
  * preparation). The renderer's other memory (~150 MB measured) comes on top, so both stay under the 700 MB peak target.
  */
 export function limitFor(tier: MemoryTier): number {

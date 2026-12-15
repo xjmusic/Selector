@@ -2,12 +2,17 @@
  * Int16 copies of decoded audio (#16): half the memory of Float32, read back as
  * `pcm[i] * scales[i >> INT16_BLOCK_SHIFT]`.
  *
- * Each block of 1,024 frames has its own scale, from the peak of all channels in that block. A single scale for the
+ * Each block of 256 frames has its own scale, from the peak of all channels in that block. A single scale for the
  * whole record would put the 16-bit noise floor ~101 dB under the record's loudest peak everywhere, so the SNR would
  * be 101 dB less the crest factor — measured 85–86 dB on the synthetic records, whose crest is 15–16 dB, below the
  * 88 dB gate of #16. Per-block scales follow the music's envelope: the floor drops with the level in breaks and
  * between hits, and the same records measure ~94 dB (stretchPlan.test.ts; the benchmark compares the two). The cost
- * is 4 bytes per 1,024 frames (0.1% of a stereo Int16 window) and one more multiply per read.
+ * is 4 bytes per 256 frames (0.4% of a stereo Int16 window) and one more multiply per read.
+ *
+ * 256 rather than 1,024 frames (#16 step 6b): the reference crate (benchmarks/stretch/) measured 94.1–94.6 dB overall
+ * with 1,024-frame blocks but 85.4–87.4 dB in its worst second, under the gate; with 256-frame blocks the envelope is
+ * followed closely enough that every record measures 95.7–96.2 dB overall and 88.4–89.9 dB in its worst second, for
+ * 0.4 MB more per ten-minute deck.
  *
  * Channels share the scales, so the stereo image is kept exactly up to the rounding. A block's peak maps to ±32767,
  * so a decoder's overshoot past 1.0 is not clipped. Rounding to nearest, no dither: dither adds noise, and the
@@ -15,7 +20,7 @@
  */
 
 /** log2 of the frames per scale block. */
-export const INT16_BLOCK_SHIFT = 10
+export const INT16_BLOCK_SHIFT = 8
 export const INT16_BLOCK = 1 << INT16_BLOCK_SHIFT
 
 /** One channel of an Int16 copy, as a reader sees it: sample i is `pcm[i] * scales[i >> INT16_BLOCK_SHIFT]`. */
