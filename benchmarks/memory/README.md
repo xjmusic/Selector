@@ -93,3 +93,41 @@ How to read it:
 - **A first attempt freed the cut-away record with `ArrayBuffer.prototype.transfer(0)` inside the worker.** That
   frees at once in Node but not in the built app: AIFF/WAV preparations added 465 / 461 MB (median) in that run,
   more than before. The worker now hands those buffers to the page's buffer bin (`discard.ts`) instead.
+
+## Step 4b: every decode in a disposable helper process (`2026-12-15-windows-step4b-*.md`)
+
+Every `decodeAudioData` (deck preparation, Prepare's audition, the analysis) now runs in a hidden helper window
+started for one job and destroyed after it. Decks are decoded, cut and stretched there; only the stretched deck comes
+back to the app renderer. Same machine, same crate, same 15-minute session, back to back: `-before` is main
+(de4c961), `-after` is the change. The figures are private bytes. Since this step every report shows the app
+renderer, the decode helper and the whole app side by side, and checks that the helper ran in its own process.
+
+| | before (main) | after | |
+|---|---|---|---|
+| renderer median | 434 MB | 424 MB | still above 400: two Float32 decks (278 MB) plus 146 MB of everything else |
+| renderer 95th percentile | 660 MB | 448 MB | |
+| renderer peak | 1,560 MB | 909 MB | both are Prepare's M4A audition during a set (see below) |
+| renderer time above 500 MB | 13.0% | 4.2% | |
+| renderer, highest during a blend | 858 MB | 564 MB | |
+| renderer steady state | 427 MB (decks 287) | 427 MB (decks 278) | unchanged, as expected |
+| added to the renderer by one preparation, median: AIFF / WAV | — / 325 MB | 2 / 1 MB | the stretched deck replaces the one it follows |
+| … FLAC / MP3 / Ogg / M4A | 554 / 543 / 520 / 1,128 MB | 155 / 150 / 151 / 147 MB | the incoming stretched deck (~140–150 MB), nothing else |
+| decode helper peak per preparation, median: AIFF / WAV / FLAC / MP3 / Ogg / M4A | — | 414 / 415 / 619 / 590 / 610 / 1,184 MB | the spike now lands here, then the process ends |
+| decode helper, overall | — | median 26 MB (the idle helper started ahead), peak 1,189 MB | |
+| whole app median / peak | 939 / 2,238 MB | 916 / 2,162 MB | **not improved**: the spike moved, it did not shrink |
+| GPU process median / peak | 389 / 718 MB | 309 / 695 MB | unchanged in kind (follow-up issue) |
+| preparation time, median / longest | 2.0 / 3.3 s | 2.1 / 2.8 s | starting a helper ahead keeps the window's start off the critical path |
+
+How to read it:
+
+- **The renderer peak is now Prepare's audition, not the decoder.** At 7:34 the renderer held two decks (281 MB) and
+  628 MB of everything else: the M4A record decoded in the helper and transferred whole (230 MB, Float32 at 48 kHz),
+  plus the audition's own `AudioBuffer` copy of it (230 MB), plus the cue output's context. The audition still holds
+  a whole Float32 record and briefly two; holding it as Int16 (revised plan, old step 8) is what removes that.
+- **Isolation held**: 57 distinct helper pids, none of them the app window's. One helper at a time; the median
+  "helper" figure is the idle helper waiting for the next job.
+- **Golden check**: before the session all nine records were decoded and prepared once in a helper and once in the
+  app window at 48 kHz: SHA-256 identical for every format, both the whole decode and the prepared deck.
+- **Lock-in:** in the after run one of three lock-ins (8:02, just after Prepare's M4A audition) found its deck still
+  preparing; no alert was shown and no deck was late. The before run had 3 of 3. One run each: not enough to call it
+  a regression or not.

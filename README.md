@@ -192,7 +192,7 @@ v0.1.1 is about the first run of someone who has never seen XJ Selector: a welco
   - **macOS and Linux.** The app has only been run by a person on Windows 11. On macOS and Linux it is built and its package checked on CI runners, and the v0.1.0 release built every package, but nobody has started it there. The Windows installer has not been run through an install and uninstall.
   - **Hardware.** Unplugging a real audio interface mid-set, and the native file and folder pickers on macOS and Linux, were never tried.
 - **Unsigned builds.** No build is signed with a real certificate or notarised; see "Installing" for what that means on first launch.
-- **Known limitations:** Apple Lossless (ALAC) cannot be played; every import is a copy into the library folder (no "keep files where they are"); one tempo per session and per record; no MIDI controller mapping and no headphone pre-listening in Perform (a cue output serves Prepare only); the renderer's memory still peaks around 1.1 GB for under a second when a compressed record is prepared during a transition.
+- **Known limitations:** Apple Lossless (ALAC) cannot be played; every import is a copy into the library folder (no "keep files where they are"); one tempo per session and per record; no MIDI controller mapping and no headphone pre-listening in Perform (a cue output serves Prepare only); decoding now happens in a short-lived helper process (issue #16, step 4b), which still needs 0.4–1.2 GB for a ten-minute record for a second or two, so the whole app's peak is not lower; the app window's own peak (about 0.9 GB) is now Prepare's audition holding a whole record twice for a moment.
 
 ### Checks carried over from v0.1.0
 
