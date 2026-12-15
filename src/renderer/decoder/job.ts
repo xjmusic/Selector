@@ -5,17 +5,27 @@
  *
  * - decode: `loadRecordAudioHere` at the job's context rate (the platform decoder; WAV and AIFF by the pure decoders
  *   at the file's rate).
- * - prepare: the same decode, `cutForStretch` (span-relative, as today), `takeSpan`, `timeStretch`, all Float32.
+ * - prepare: the same decode, `cutForStretch` (span-relative, as today), `takeSpan`, `timeStretch`, all Float32. A WAV
+ *   or AIFF record decodes only the play's window, read by range (step 4, `loadRecordWindow`): exactly the frames
+ *   `cutForStretch` would cut from the whole decode, so the deck is the same to the bit, and the helper never holds
+ *   the file or the whole record. A window that cannot be read that way falls back to the whole decode.
  */
 import { takeSpan } from '@dsp/span'
 import { timeStretch } from '@dsp/stretch'
-import type { DecoderJob, DecoderMessage, DecoderStage } from '@shared/decoder'
-import { decodePcmInline, loadRecordAudioHere, setDecodeSampleRate, type LoadedAudio } from '../src/audio/decode'
-import { cutForStretch } from '../src/engine/prepare'
+import type { DecoderJob, DecoderMessage, DecoderStage, PrepareJob } from '@shared/decoder'
+import { decodePcmInline, loadRecordAudioHere, loadRecordWindow, setDecodeSampleRate, type LoadedAudio, type SecondsWindow } from '../src/audio/decode'
+import { cutForStretch, playSpanSeconds } from '../src/engine/prepare'
 
 export interface JobDeps {
   /** Loads the whole record at the job's rate; the library over `selector-media://` by default. */
   load?: (job: DecoderJob) => Promise<LoadedAudio>
+  /**
+   * Loads a window of a WAV or AIFF record for a prepare job, at the file's rate; the library by range by default.
+   * Null: whole records only.
+   */
+  loadWindow?: ((job: PrepareJob, window: SecondsWindow) => Promise<LoadedAudio>) | null
+  /** Where a window that could not be read is said to fall back to the whole decode; console.warn by default. */
+  warn?: (message: string) => void
   progress?: (stage: DecoderStage, fraction: number) => void
 }
 
@@ -25,11 +35,32 @@ const defaultLoad = (job: DecoderJob): Promise<LoadedAudio> => {
   return loadRecordAudioHere(job.recordId, job.cacheBust, job.title, decodePcmInline)
 }
 
+const defaultLoadWindow = (job: PrepareJob, window: SecondsWindow): Promise<LoadedAudio> => loadRecordWindow(job.recordId, window, job.cacheBust, { inline: true })
+
+/**
+ * The audio a job starts from: for a WAV or AIFF deck only the play's window (as MixEngine does in the app window),
+ * else the whole record.
+ */
+async function loadFor(job: DecoderJob, deps: JobDeps): Promise<LoadedAudio> {
+  const load = deps.load ?? defaultLoad
+  const loadWindow = deps.loadWindow === undefined ? defaultLoadWindow : deps.loadWindow
+  if (job.kind !== 'prepare' || !loadWindow) return load(job)
+  const format = job.record.audio?.format
+  const window = format === 'wav' || format === 'aiff' ? playSpanSeconds(job.record, job.play) : null
+  if (!window) return load(job)
+  try {
+    return await loadWindow(job, window)
+  } catch (error) {
+    ;(deps.warn ?? console.warn)(`[decoder] "${job.title}" reads the whole file: ${error instanceof Error ? error.message : String(error)}`)
+    return load(job)
+  }
+}
+
 /** The message that answers `job`, and the buffers to transfer with it. Throws what the decode or stretch threw. */
 export async function runDecoderJob(job: DecoderJob, deps: JobDeps = {}): Promise<{ message: DecoderMessage; transfer: ArrayBuffer[] }> {
   const progress = deps.progress ?? (() => undefined)
   progress('decoding', 0)
-  const audio = await (deps.load ?? defaultLoad)(job)
+  const audio = await loadFor(job, deps)
   if (job.kind === 'decode') {
     const channels = audio.channels.slice(0, 2)
     return {

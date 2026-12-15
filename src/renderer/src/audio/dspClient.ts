@@ -11,7 +11,7 @@ import type { AnalysisStage, AnalyzeResult } from '@dsp/analyze'
 import type { SynthOptions } from '@dsp/synth'
 import type { BeatGrid, GridSuggestion, RecordAnalysis, RecordId } from '@shared/types'
 import { discardBuffers } from './discard'
-import type { DecodeResult, DspJob, DspRequest, DspResponse, DspResults, SynthResult } from './dspProtocol'
+import type { DecodeResult, DecodeWindowResult, DspJob, DspRequest, DspResponse, DspResults, SynthResult } from './dspProtocol'
 
 export class DspCancelledError extends Error {
   constructor(message = 'The job was cancelled.') {
@@ -122,6 +122,11 @@ export class DspClient {
    */
   decode(input: { bytes: ArrayBuffer; format: 'wav' | 'aiff' }, options: DspJobOptions = {}): Promise<DecodeResult> {
     return this.enqueue({ op: 'decode', ...input }, [input.bytes], options)
+  }
+
+  /** A window of a WAV or AIFF file, read by range by the worker itself; see the `decodeWindow` job. */
+  decodeWindow(input: { url: string; fromSec: number; toSec: number }, options: DspJobOptions = {}): Promise<DecodeWindowResult> {
+    return this.enqueue({ op: 'decodeWindow', ...input }, [], options)
   }
 
   /** Synthesizes a demo track; with `wav` the result also carries its 16-bit WAV encoding. */
@@ -285,6 +290,6 @@ export function getDspClient(): DspClient {
  * gives the memory of a finished stretch back at once.
  */
 export function getDeckDspClient(): DspClient {
-  if (!deckClient) deckClient = new DspClient(() => createDspWorker('selector-dsp-decks'), { recycleAfter: (job) => job.op === 'stretch' || job.op === 'decode' })
+  if (!deckClient) deckClient = new DspClient(() => createDspWorker('selector-dsp-decks'), { recycleAfter: (job) => job.op === 'stretch' || job.op === 'decode' || job.op === 'decodeWindow' })
   return deckClient
 }

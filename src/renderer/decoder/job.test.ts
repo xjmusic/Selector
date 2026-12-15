@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { decodeWav, encodeWav } from '@dsp/decode'
+import { decodePcmWindow, memoryRangeReader } from '@dsp/pcmWindow'
+import { frameSpan } from '@dsp/span'
 import { takeSpan } from '@dsp/span'
 import { timeStretch } from '@dsp/stretch'
 import { synthesizeDemoTrack } from '@dsp/synth'
 import type { DecoderJob, DecoderStage } from '@shared/decoder'
 import type { PrimeStructure, SelectorRecord } from '@shared/types'
 import { decodeAudioBytes, decodePcmInline } from '../src/audio/decode'
-import { cutForStretch, prepareKey } from '../src/engine/prepare'
+import { cutForStretch, playSpanSeconds, prepareKey } from '../src/engine/prepare'
+import type { LoadedAudio, SecondsWindow } from '../src/audio/decode'
 import { runDecoderJob } from './job'
 
 const track = synthesizeDemoTrack({ bpm: 124, bars: 24, keyTonic: 2, mode: 'minor', seed: 5 })
@@ -78,5 +81,61 @@ describe('runDecoderJob (what the decode helper does with a job)', () => {
     )
     const noGrid = { ...record, prep: { markers: [], confirmed: true } }
     await expect(runDecoderJob({ kind: 'prepare', priority: 'deck', ...base, record: noGrid, play, targetBpm: 126 }, { load })).rejects.toThrow('has no beat grid')
+  })
+
+  describe('a WAV or AIFF deck decodes only its window (step 4), the same deck to the bit', () => {
+    const wavRecord: SelectorRecord = {
+      ...record,
+      audio: { fileName: 'a.wav', format: 'wav', sizeBytes: wav.byteLength, importedAt: 't', origin: 'manual' },
+    }
+    const job: DecoderJob = { kind: 'prepare', priority: 'deck', ...base, record: wavRecord, play, targetBpm: 126 }
+    // What `loadRecordWindow` does over `selector-media://`, over the file's bytes in memory.
+    const windows: SecondsWindow[] = []
+    const loadWindow = async (_job: unknown, window: SecondsWindow): Promise<LoadedAudio> => {
+      windows.push(window)
+      const decoded = await decodePcmWindow(memoryRangeReader(wav.slice(0)), (layout) => frameSpan(window.fromSec, window.toSec, layout.sampleRate, layout.frames), { maxChannels: 2 })
+      return { channels: decoded.channels, sampleRate: decoded.sampleRate, durationSec: decoded.totalFrames / decoded.sampleRate, owned: true, startFrame: decoded.startFrame, totalFrames: decoded.totalFrames }
+    }
+    const bytesOf = (channel: Float32Array): Uint8Array => new Uint8Array(channel.buffer, channel.byteOffset, channel.byteLength)
+
+    it('reads the play\'s window, not the file, and prepares the deck the whole decode would', async () => {
+      let wholeLoads = 0
+      const counted = (): ReturnType<typeof load> => {
+        wholeLoads++
+        return load()
+      }
+      const windowed = await runDecoderJob(job, { load: counted, loadWindow })
+      const whole = await runDecoderJob(job, { load, loadWindow: null })
+      expect(wholeLoads).toBe(0)
+      expect(windows).toEqual([playSpanSeconds(wavRecord, play)])
+      if (windowed.message.type !== 'prepared' || whole.message.type !== 'prepared') throw new Error('not prepared')
+      expect(windowed.message.span).toEqual(whole.message.span)
+      expect(windowed.message.sampleRate).toBe(whole.message.sampleRate)
+      // Only the window was decoded.
+      expect(windowed.message.decodedFrames).toBeLessThan(whole.message.decodedFrames)
+      for (let c = 0; c < 2; c++) expect(bytesOf(windowed.message.channels[c])).toEqual(bytesOf(whole.message.channels[c]))
+    })
+
+    it('falls back to the whole decode, and says so, when the window cannot be read', async () => {
+      const warnings: string[] = []
+      const refused = async (): Promise<never> => {
+        throw new Error('compressed WAV')
+      }
+      const { message } = await runDecoderJob(job, { load, loadWindow: refused, warn: (text) => warnings.push(text) })
+      expect(message.type).toBe('prepared')
+      expect(warnings).toEqual(['[decoder] "Low Tide" reads the whole file: compressed WAV'])
+    })
+
+    it('never windows a compressed format, nor a whole-record decode', async () => {
+      const calls: string[] = []
+      const spy = async (): Promise<never> => {
+        calls.push('window')
+        throw new Error('unexpected')
+      }
+      const mp3 = { ...wavRecord, audio: { ...wavRecord.audio!, format: 'mp3' as const } }
+      await runDecoderJob({ ...job, record: mp3 }, { load, loadWindow: spy, warn: () => undefined })
+      await runDecoderJob({ kind: 'decode', priority: 'audition', ...base }, { load, loadWindow: spy })
+      expect(calls).toEqual([])
+    })
   })
 })

@@ -5,6 +5,7 @@
  * on the right sample.
  */
 import { LATE_RUNWAY_BEATS, audioEndRecordBeat, playableEndRecordBeat } from '@core/timeline'
+import { frameSpan } from '@dsp/span'
 import type { BeatGrid, Play, RecordId, SelectorRecord } from '@shared/types'
 
 export { LATE_RUNWAY_BEATS }
@@ -78,11 +79,9 @@ export function stretchSpan(
 ): StretchSpan {
   if (!(grid.bpm > 0) || !(targetBpm > 0)) throw new Error(`Cannot stretch from ${grid.bpm} BPM to ${targetBpm} BPM.`)
   const ratio = grid.bpm / targetBpm
-  const leadSec = grid.firstBeatSec + ((startRecordBeat - LEAD_IN_BEATS) * 60) / grid.bpm
-  const startFrame = Math.max(0, Math.floor(leadSec * sampleRate))
-  const tailSec = endRecordBeat === undefined ? Number.POSITIVE_INFINITY : grid.firstBeatSec + ((endRecordBeat + LEAD_OUT_BEATS) * 60) / grid.bpm
+  const { fromSec, toSec } = spanSeconds(grid, startRecordBeat, endRecordBeat)
   // Never before the start: an end at or before it leaves an empty span, which the caller refuses.
-  const endFrame = Math.max(startFrame, Math.min(frames, Math.ceil(tailSec * sampleRate)))
+  const { start: startFrame, end: endFrame } = frameSpan(fromSec, toSec, sampleRate, frames)
   return {
     startFrame,
     endFrame,
@@ -91,6 +90,25 @@ export function stretchSpan(
     // The stretcher maps source frame i of the span to i * ratio.
     beatZeroFrame: (grid.firstBeatSec * sampleRate - startFrame) * ratio,
   }
+}
+
+/**
+ * The span of `stretchSpan` in seconds of the record, before any sample rate is known: what a windowed decode is
+ * asked for (the deck worker turns it into frames with the file's own rate and `frameSpan`, as `stretchSpan` does).
+ * `toSec` is Infinity when there is no window end.
+ */
+export function spanSeconds(grid: Pick<BeatGrid, 'bpm' | 'firstBeatSec'>, startRecordBeat: number, endRecordBeat?: number): { fromSec: number; toSec: number } {
+  return {
+    fromSec: grid.firstBeatSec + ((startRecordBeat - LEAD_IN_BEATS) * 60) / grid.bpm,
+    toSec: endRecordBeat === undefined ? Number.POSITIVE_INFINITY : grid.firstBeatSec + ((endRecordBeat + LEAD_OUT_BEATS) * 60) / grid.bpm,
+  }
+}
+
+/** The seconds of a record a play needs decoded: its stretch span (see `spanSeconds`), with the window end of step 3. */
+export function playSpanSeconds(record: SelectorRecord, play: PlaySpan): { fromSec: number; toSec: number } | null {
+  const grid = record.prep.grid
+  if (!grid || !(grid.bpm > 0)) return null
+  return spanSeconds(grid, play.startRecordBeat, windowEndRecordBeat(play))
 }
 
 /** Buffer frame (fractional) of a record beat in a prepared deck. */
@@ -116,6 +134,16 @@ export interface PrepareInput {
   audio: { channels: readonly Float32Array[]; sampleRate: number }
   /** The stretcher; it may take ownership of (detach) the arrays it is given. */
   stretch: (channels: Float32Array[], sampleRate: number, ratio: number) => Promise<Float32Array[]>
+}
+
+/** Decoded audio of a record: the whole of it, or (with `startFrame`) a window of it. */
+export interface DecodedForStretch {
+  channels: readonly Float32Array[]
+  sampleRate: number
+  /** The record's frame that `channels[c][0]` is; 0 (the default) for the whole record. */
+  startFrame?: number
+  /** Frames in the whole record; by default `startFrame` + the frames held. */
+  totalFrames?: number
 }
 
 /** The part of a record a play can be heard in, cut out of the decoded audio and ready for the stretcher. */
@@ -145,21 +173,30 @@ export function cutForStretch(
   record: SelectorRecord,
   play: PlaySpan,
   targetBpm: number,
-  audio: { channels: readonly Float32Array[]; sampleRate: number },
+  audio: DecodedForStretch,
   options: { take?: boolean } = {},
 ): CutForStretch {
   const grid = record.prep.grid
   if (!grid) throw new Error(`"${record.title}" has no beat grid, so it cannot be brought to the session tempo.`)
   if (audio.channels.length === 0 || audio.channels[0].length === 0) throw new Error(`"${record.title}" has no audio to play.`)
-  const length = Math.min(...audio.channels.slice(0, 2).map((channel) => channel.length))
+  const held = Math.min(...audio.channels.slice(0, 2).map((channel) => channel.length))
+  // A window decoded on its own (step 4) starts at a frame of the file other than 0; the span is found in the
+  // file's frames, exactly as for the whole record, and then in the window's.
+  const offset = audio.startFrame ?? 0
+  const length = audio.totalFrames ?? offset + held
   const span = stretchSpan(grid, play.startRecordBeat, targetBpm, audio.sampleRate, windowEndRecordBeat(play), length)
   if (span.startFrame >= length || span.endFrame <= span.startFrame) {
     throw new Error(`"${record.title}" starts at beat ${play.startRecordBeat}, which is past the end of its audio.`)
   }
+  if (span.startFrame < offset || span.endFrame > offset + held) {
+    // Never silently shift a record: a window that does not hold its span is refused, not stretched from elsewhere.
+    throw new Error(`The decoded window of "${record.title}" (frames ${offset}–${offset + held}) does not hold its span (frames ${span.startFrame}–${span.endFrame}).`)
+  }
   const frames = span.endFrame - span.startFrame
-  if (options.take) return { span, channels: audio.channels.slice(0, 2), skipFrames: span.startFrame, frames, sampleRate: audio.sampleRate }
+  const skipFrames = span.startFrame - offset
+  if (options.take) return { span, channels: audio.channels.slice(0, 2), skipFrames, frames, sampleRate: audio.sampleRate }
   // Copies: the decoded audio may be shared (and may be a view the decoder owns), while the stretcher takes what it is given.
-  const channels = audio.channels.slice(0, 2).map((channel) => channel.slice(span.startFrame, span.endFrame))
+  const channels = audio.channels.slice(0, 2).map((channel) => channel.slice(skipFrames, skipFrames + frames))
   return { span, channels, skipFrames: 0, frames, sampleRate: audio.sampleRate }
 }
 

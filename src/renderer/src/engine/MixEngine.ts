@@ -16,7 +16,7 @@ import { sparesToDrop, sparesToEvict } from './preparedCache'
 import { masterBeatOf, recordBeatOf } from '@core/timeline'
 import { BANDS } from '@shared/types'
 import type { Band, Play, PlayId, RecordAnalysis, SelectorRecord, Transition } from '@shared/types'
-import { loadRecordAudio, setDecodeSampleRate, type LoadedAudio } from '../audio/decode'
+import { loadRecordAudio, loadRecordWindow, setDecodeSampleRate, type LoadedAudio, type SecondsWindow } from '../audio/decode'
 import { decoderFactsOf, getDecoderClient, isDecoderUnavailable, type DecoderClient } from '../audio/decoderClient'
 import { getDeckDspClient, isDspCancelled, type DspClient } from '../audio/dspClient'
 import { contextOptionsFor, factsOf, moveContextTo, sinkIdOf, type OutputFacts } from '../audio/outputDevices'
@@ -46,7 +46,7 @@ import {
   type LedgerKind,
   type PreparationEstimate,
 } from './memoryBudget'
-import { cutForStretch, finishPreparedDeck, LEAD_IN_BEATS, prepareKey, type CutForStretch, type PreparedDeck } from './prepare'
+import { cutForStretch, finishPreparedDeck, playSpanSeconds, prepareKey, type CutForStretch, type PreparedDeck } from './prepare'
 
 export type { EngineMemorySnapshot, PreparationMemory } from './memorySnapshot'
 
@@ -156,6 +156,13 @@ export interface MixEngineOptions {
    * `loadAudio` without one) prepares here. When no helper can be started the deck is prepared here, logged.
    */
   decoder?: DecoderClient | null
+  /**
+   * Where a window of a WAV or AIFF record comes from (issue #16, step 4): only the seconds a play can be heard in,
+   * decoded on their own. Defaults to the library (ranged reads in the deck worker) when `loadAudio` is the default
+   * too; null, or a custom `loadAudio` without one, decodes whole records only. A failure falls back to `loadAudio`.
+   * Used when a deck is prepared here; the decode helper reads the same window itself (src/renderer/decoder/job.ts).
+   */
+  loadWindow?: ((record: SelectorRecord, window: SecondsWindow, signal: AbortSignal) => Promise<LoadedAudio>) | null
   dsp?: DspClient
   /** Initial master gain, linear. */
   masterGain?: number
@@ -267,6 +274,7 @@ export class MixEngine {
   private masterGain: number
   private readonly loadAudio: (record: SelectorRecord) => Promise<LoadedAudio>
   private readonly decoder: DecoderClient | null
+  private readonly loadWindow: ((record: SelectorRecord, window: SecondsWindow, signal: AbortSignal) => Promise<LoadedAudio>) | null
   private readonly dsp: DspClient
   private readonly contextOptions: AudioContextOptions
 
@@ -312,6 +320,14 @@ export class MixEngine {
     this.loadAudio = options.loadAudio ?? ((record) => loadRecordAudio(record.id, record.audio?.importedAt, record.title, { priority: 'deck', ...decoderFactsOf(record.audio) }))
     // A custom source of audio (the tests, the smoke checks' synthesized records) is used as given, here.
     this.decoder = options.decoder !== undefined ? options.decoder : options.loadAudio ? null : getDecoderClient()
+    // A custom source of whole records (the tests, the smoke checks' synthesized audio) is not second-guessed by
+    // windows read from the library.
+    this.loadWindow =
+      options.loadWindow !== undefined
+        ? options.loadWindow
+        : options.loadAudio
+          ? null
+          : (record, window, signal) => loadRecordWindow(record.id, window, record.audio?.importedAt, { signal })
     // A worker of their own: a deck that waits behind a two-second background analysis is a late deck.
     this.dsp = options.dsp ?? getDeckDspClient()
     this.outputSinkId = options.outputSinkId ?? (() => '')
@@ -819,8 +835,7 @@ export class MixEngine {
         // The decoded record (about 160 MB for seven minutes) is only needed as the stretcher's input. It is handed
         // to the worker itself, never copied here, and goes when that worker is replaced after the job.
         memory.stage = 'decoding'
-        memory.fileBytes = record.audio?.sizeBytes ?? 0
-        const audio = await this.loadAudio(record)
+        const audio = await this.decodeForPreparation(record, play, memory, abort.signal)
         // The file's bytes are gone once decoded (they are handed to the decoder, which consumes them).
         memory.fileBytes = 0
         memory.decodedBytes = audio.channels.reduce((total, channel) => total + channel.byteLength, 0)
@@ -838,8 +853,8 @@ export class MixEngine {
           discardBuffers(cut.channels)
           throw new DOMException('Preparation was cancelled.', 'AbortError')
         }
-        // From the estimate to what the stretch will really hold: the decoded record, plus its output.
-        const spanFrames = Math.max(0, cut.channels[0].length - cut.skipFrames)
+        // From the estimate to what the stretch will really hold: the decoded record (or window), plus its output.
+        const spanFrames = cut.frames
         // (Audio that is not owned stays with whoever loaded it; this preparation holds only its own copy.)
         const kept = cut.channels.reduce((total, channel) => total + channel.byteLength, 0)
         this.memory.resize(entryId, kept + Math.max(spanFrames * 4, Math.round(spanFrames * cut.span.ratio) * cut.channels.length * 4))
@@ -977,6 +992,37 @@ export class MixEngine {
   }
 
   /**
+   * The seconds of a record a play needs decoded, when they can be decoded on their own (WAV and AIFF, step 4);
+   * null when the whole record is decoded.
+   */
+  private windowToDecode(record: SelectorRecord, play: Play): SecondsWindow | null {
+    const format = record.audio?.format
+    if (!this.loadWindow || (format !== 'wav' && format !== 'aiff')) return null
+    return playSpanSeconds(record, play)
+  }
+
+  /**
+   * The audio a preparation stretches: only its window for WAV and AIFF, read by range (step 4), else the whole
+   * record. A window that cannot be read that way (a compressed WAV, a file the header scan refuses) falls back to
+   * the whole-file decode, and the session log says so.
+   */
+  private async decodeForPreparation(record: SelectorRecord, play: Play, memory: PreparationMemory, signal: AbortSignal): Promise<LoadedAudio> {
+    const window = this.windowToDecode(record, play)
+    if (window && this.loadWindow) {
+      // The file is streamed a piece at a time: no file bytes are held.
+      memory.fileBytes = 0
+      try {
+        return await this.loadWindow(record, window, signal)
+      } catch (error) {
+        if (signal.aborted || isDspCancelled(error)) throw error
+        this.memory.log(`Loading "${record.title}" reads the whole file: ${error instanceof Error ? error.message : String(error)}.`)
+      }
+    }
+    memory.fileBytes = record.audio?.sizeBytes ?? 0
+    return this.loadAudio(record)
+  }
+
+  /**
    * Waits for the preparation's turn at the heavy-audio slot and for room in the budget, then reserves what it is
    * estimated to hold. Says in the session log what it waited for, and when it went over the budget.
    */
@@ -1014,15 +1060,20 @@ export class MixEngine {
     const grid = record.prep.grid
     const contextRate = this.context?.sampleRate ?? 48000
     const fileRate = audio?.sampleRate ?? contextRate
-    // The platform decoder works at the context rate, the app's own at the file's: the larger is the safe guess.
-    const decodedRate = Math.max(contextRate, fileRate)
+    const windowed = this.windowToDecode(record, play) !== null
+    // The platform decoder works at the context rate, the app's own at the file's (a windowed decode certainly so);
+    // otherwise the larger is the safe guess.
+    const decodedRate = windowed && audio?.sampleRate ? audio.sampleRate : Math.max(contextRate, fileRate)
+    const span = playSpanSeconds(record, play)
     return estimatePreparationBytes({
       fileBytes: audio?.sizeBytes ?? 0,
       ...(audio?.durationSec ? { durationSec: audio.durationSec } : {}),
       decodedRate,
       channels: audio?.channels ?? 2,
-      spanStartSec: grid ? grid.firstBeatSec + ((play.startRecordBeat - LEAD_IN_BEATS) * 60) / grid.bpm : 0,
+      spanStartSec: span ? span.fromSec : 0,
+      ...(span && Number.isFinite(span.toSec) ? { spanEndSec: span.toSec } : {}),
       ratio: grid && targetBpm > 0 ? grid.bpm / targetBpm : 1,
+      windowed,
     })
   }
 
