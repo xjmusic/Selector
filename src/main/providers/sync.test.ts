@@ -359,6 +359,9 @@ describe('syncing every enabled playlist', () => {
     // Both enabled playlists finished (sp2 is disabled): the sync says so itself, however long the disk takes.
     const finished = whenEvents(() => stages().filter((s) => s === 'done' || s === 'error').length >= 2)
     vi.advanceTimersByTime(1)
+    // The startup timer has fired, so the sync is under way: give the real clock back before waiting on it. The library
+    // write retries a rename Windows refused (antivirus, indexer) after a setTimeout, which a still-faked clock would never run.
+    vi.useRealTimers()
     await finished
     expect(stages().filter((s) => s === 'done')).toHaveLength(2)
     expect(spotify.trackCalls).toEqual(['sp1'])
