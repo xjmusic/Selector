@@ -112,7 +112,7 @@ main (de4c961, steps 1–3), `-after` is the change.
 | steady state | 424 MB, decks 278 MB | 425 MB, decks 278 MB | unchanged, as expected (Int16 decks are step 6) |
 | highest point during a blend | 858 MB (an AIFF preparation) | 755 MB (an AIFF preparation) | |
 | WAV/AIFF decoded for the stretcher | 212 MB (the whole record) | 133–134 MB (the window) | |
-| WAV/AIFF preparation added, no blend playing | 294–404 MB (median 322, n = 9) | 161–176 MB (n = 5) | about half |
+| WAV/AIFF preparation added, no blend and no other decode | 294–404 MB (median 322, n = 9) | 161–176 MB (n = 5) | about half |
 | WAV/AIFF preparation added, during a blend | 355 / 420 MB (n = 2) | 306–326 MB (n = 3) | |
 | FLAC / MP3 / Ogg / M4A median added | 525 / 540 / 530 / 1,128 MB | 558 / 541 / 520 / — | Chromium's decoder; step 5 |
 
@@ -120,7 +120,7 @@ How to read it:
 
 - **What a WAV or AIFF preparation holds** is now the decoded window (Float32 at the file's rate, about 133 MB for
   the crate's 6.25-minute window) plus the stretcher's mono mix and output, never the file (106 MB) or the whole
-  decoded record (212 MB). Its peak, 562–596 MB with two decks held when no blend plays, was 577–712 MB.
+  decoded record (212 MB). Its peak, 562–596 MB with two decks held when no blend plays and nothing else decodes, was 577–712 MB. (One AIFF preparation of the after run, at 7:30, overlapped Prepare's M4A audition decode and peaked at 1,044 MB: the audition is step 8's.)
 - **The preparations during a blend add more** (306–326 MB) than those outside one (161–176 MB), in both runs. The
   floor under them is the highest, with both blend decks held, so less of what the preparation allocates lands
   in memory the renderer had already freed back to the system; not investigated further here.
