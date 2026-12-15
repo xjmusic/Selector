@@ -8,8 +8,8 @@ const GIB = 1024 ** 3
 describe('diagnosticsView', () => {
   it('says how much audio memory is held against the limit, the peak, the tier and the processes', () => {
     const ledger = new AudioMemoryLedger(budgetFor(64 * GIB))
-    ledger.add({ id: 'a', kind: 'deck', bytes: 199 * MB })
-    ledger.add({ id: 'b', kind: 'preparing', bytes: 232 * MB })
+    ledger.add({ id: 'a', kind: 'deck', bytes: 99 * MB })
+    ledger.add({ id: 'b', kind: 'preparing', bytes: 132 * MB })
     ledger.release('b')
     ledger.add({ id: 'c', kind: 'deck', bytes: 13 * MB })
     const processes: ProcessMemorySample[] = [
@@ -17,10 +17,10 @@ describe('diagnosticsView', () => {
       { atMs: 0, type: 'Tab', pid: 2, appWindow: true, workingSetBytes: 400 * MB, privateBytes: 318 * MB },
     ]
     const view = diagnosticsView(ledger.snapshot(), processes)
-    expect(view.headline).toBe('Audio memory 212 of 405 MB · peak 431 MB this session')
+    expect(view.headline).toBe('Audio memory 112 of 405 MB · peak 231 MB this session')
     expect(view.tier).toBe('Standard tier: 64.0 GiB of memory installed')
     expect(view.processes).toBe('This window 318 MB · whole app 398 MB (private bytes)')
-    expect(view.parts).toEqual([{ label: 'Decks (playing, or next up)', value: '212 MB' }])
+    expect(view.parts).toEqual([{ label: 'Decks (playing, or next up)', value: '112 MB' }])
     expect(view.counters).toEqual([
       'Loads that waited: none of 0',
       'Records let go to make room: 0',
