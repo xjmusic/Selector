@@ -1,3 +1,5 @@
+import type { DeckSourceFormat } from '@dsp/deckSource'
+
 /**
  * What the engine's memory snapshot reports (`MixEngine.memorySnapshot`), apart from the engine so the arithmetic can
  * be tested without an AudioContext. Debug only: scripts/verify-memory.mjs reads it through the memory probe.
@@ -8,7 +10,10 @@ export interface PreparationMemory {
   recordId: string
   title: string
   format: string
-  /** Waiting for the one preparation at a time; reading and decoding the file; in the deck worker's stretcher. */
+  /**
+   * Waiting for the one preparation at a time; reading and decoding the file; planning the stretch and quantising the
+   * window (#16 step 6b: 'stretching' is kept as the name of that stage, which no longer makes stretched audio).
+   */
   stage: 'queued' | 'decoding' | 'stretching'
   /** Size of the audio file, all of which is read into the renderer before decoding. */
   fileBytes: number
@@ -23,14 +28,15 @@ export interface PreparationMemory {
 
 /**
  * The audio the engine holds, by owner: a debug-only breakdown for the memory measurements
- * (scripts/verify-memory.mjs). Bytes are of the sample arrays only; Chromium's own working memory (the platform
- * decoder's in particular) and the stretcher's scratch arrays are not visible from here.
+ * (scripts/verify-memory.mjs). Bytes are of the arrays only (since #16 step 6b a deck's source window, its scales and
+ * its stretch plan; the block cache a deck synthesises into is 12 KB and not counted); Chromium's own working memory
+ * (the platform decoder's in particular) and the planner's scratch arrays are not visible from here.
  */
 export interface EngineMemorySnapshot {
-  /** Stretched records on the main thread not yet on a deck: `waiting` = a play waits for it, else a spare kept for a reroll back. */
-  prepared: { recordId: string; bytes: number; waiting: boolean }[]
+  /** Deck sources on the main thread not yet on a deck: `waiting` = a play waits for it, else a spare kept for a reroll back. */
+  prepared: { recordId: string; bytes: number; waiting: boolean; format?: DeckSourceFormat }[]
   /** Audio on the AudioWorklet: decks that play or are scheduled, and released decks whose audio has not come back yet. */
-  decks: { recordId: string; bytes: number; state: 'scheduled' | 'audible' | 'ended' | 'releasing' }[]
+  decks: { recordId: string; bytes: number; state: 'scheduled' | 'audible' | 'ended' | 'releasing'; format?: DeckSourceFormat }[]
   preparing: PreparationMemory[]
   /** Two or more decks audible at once: a transition is being played. */
   blend: boolean

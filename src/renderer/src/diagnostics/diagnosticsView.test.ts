@@ -17,7 +17,7 @@ describe('diagnosticsView', () => {
       { atMs: 0, type: 'Tab', pid: 2, appWindow: true, workingSetBytes: 400 * MB, privateBytes: 318 * MB },
     ]
     const view = diagnosticsView(ledger.snapshot(), processes)
-    expect(view.headline).toBe('Audio memory 212 of 1,058 MB · peak 431 MB this session')
+    expect(view.headline).toBe('Audio memory 212 of 405 MB · peak 431 MB this session')
     expect(view.tier).toBe('Standard tier: 64.0 GiB of memory installed')
     expect(view.processes).toBe('This window 318 MB · whole app 398 MB (private bytes)')
     expect(view.parts).toEqual([{ label: 'Decks (playing, or next up)', value: '212 MB' }])

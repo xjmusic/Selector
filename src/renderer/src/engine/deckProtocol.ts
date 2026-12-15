@@ -14,6 +14,8 @@ export type DeckCommand =
   | { type: 'load'; source: DeckSource; sampleRate: number; beatFrames: number }
   /** Buffer frame `bufferFrame` sounds on context frame `contextFrame`. */
   | { type: 'start'; contextFrame: number; bufferFrame: number }
+  /** `start` with a cross-fade from where an audible deck is (Prepare's audition seeking while it plays). */
+  | { type: 'seek'; contextFrame: number; bufferFrame: number }
   /** Silent from `contextFrame` on; null fades out now. */
   | { type: 'stop'; contextFrame: number | null }
   | { type: 'cancelStop' }

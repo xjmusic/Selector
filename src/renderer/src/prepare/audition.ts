@@ -8,18 +8,35 @@
  *
  * The transport position doubles as the workbench's edit cursor, so it exists
  * (and can be moved) before the audio has finished decoding.
+ *
+ * Memory (#16 step 6b): the record arrives from the decode helper as Int16 and
+ * is played by the deck worklet (a `DeckSource` read at ratio 1), so the
+ * renderer never holds it as Float32. It used to hold the decoded record and
+ * an AudioBuffer copy side by side (460 MB for ten minutes at 48 kHz), then the
+ * copy (230 MB). Now: the stereo Int16 on the worklet and a mono Int16 copy
+ * here for the sample-level waveform (172 MB for the same record).
  */
 import { contextOptionsFor, currentAuditionSinkId, moveContextTo, registerAuditionSink } from '../audio/outputDevices'
 import type { BeatGrid, Meter, RecordAudio, RecordId } from '@shared/types'
-import { getDecodeSampleRate, loadRecordAudio } from '../audio/decode'
+import { deckSourceArrays, deckSourceBuffers, deckSourceBytes, int16DeckSource, type DeckSource } from '@dsp/deckSource'
+import { INT16_BLOCK } from '@dsp/pcm16'
+import { getDecodeSampleRate, loadRecordAudioInt16 } from '../audio/decode'
 import { decoderFactsOf, getDecoderClient } from '../audio/decoderClient'
 import { discardBuffers } from '../audio/discard'
 import { sharedAudioMemory } from '../engine/audioMemory'
+import { loadDeckWorklet } from '../engine/deckChannel'
+import { DECK_FADE_SEC } from '../engine/deckCore'
+import { DECK_PROCESSOR_NAME, type DeckCommand, type DeckReport } from '../engine/deckProtocol'
 import { estimatePreparationBytes, type WaitReason } from '../engine/memoryBudget'
 import { clicksBetween } from './metronome'
 
 export interface AuditionAudio {
-  channels: Float32Array[]
+  /**
+   * The record, left and right averaged, as Int16 read as `mono[i] * scales[i >> INT16_BLOCK_SHIFT]`: what the
+   * sample-level waveform draws (it always drew the channels averaged). The stereo record is on the worklet.
+   */
+  mono: Int16Array
+  scales: Float32Array
   sampleRate: number
   durationSec: number
   /** Largest absolute sample value, for scaling the raw waveform. */
@@ -54,29 +71,29 @@ export interface GridSource {
 /** How far ahead of the playhead clicks are committed to the audio clock. */
 const SCHEDULE_AHEAD_SEC = 0.12
 const SCHEDULER_INTERVAL_MS = 25
-const FADE_SEC = 0.008
 const CLICK_SEC = 0.045
 const CLICK_HZ = 1100
 const CLICK_ACCENT_HZ = 1760
 
 const yieldToUi = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
-/** Peak of the audio, scanned in slices so a seven-minute record never stalls a frame. */
-async function measurePeak(channels: readonly Float32Array[], isCancelled: () => boolean): Promise<number> {
+/**
+ * Left and right averaged, in slices so a seven-minute record never stalls a frame. The channels share their scales,
+ * so the average of the integers is the average of the samples (to half a step). Null if cancelled.
+ */
+async function monoOf(pcm: readonly Int16Array[], isCancelled: () => boolean): Promise<Int16Array | null> {
   const SLICE = 1 << 20
-  let peak = 0
-  for (const channel of channels) {
-    for (let start = 0; start < channel.length; start += SLICE) {
-      const end = Math.min(channel.length, start + SLICE)
-      for (let i = start; i < end; i++) {
-        const v = channel[i] < 0 ? -channel[i] : channel[i]
-        if (v > peak) peak = v
-      }
-      await yieldToUi()
-      if (isCancelled()) return peak
-    }
+  const left = pcm[0]
+  const right = pcm.length > 1 ? pcm[1] : null
+  const mono = new Int16Array(left.length)
+  for (let start = 0; start < left.length; start += SLICE) {
+    const end = Math.min(left.length, start + SLICE)
+    if (right) for (let i = start; i < end; i++) mono[i] = (left[i] + right[i]) >> 1
+    else mono.set(left.subarray(start, end), start)
+    await yieldToUi()
+    if (isCancelled()) return null
   }
-  return peak
+  return mono
 }
 
 /**
@@ -96,16 +113,23 @@ export function isAuditionDecoding(): boolean {
 /** Bytes of decoded audio the Prepare screen's auditions hold (debug only: the memory measurements ask). */
 export function auditionBytes(): number {
   let bytes = 0
-  for (const audition of holding) for (const channel of audition.loaded?.channels ?? []) bytes += channel.byteLength
+  for (const audition of holding) bytes += audition.heldBytes
   return bytes
 }
 
 export class Audition {
   private context: AudioContext | null = null
-  private buffer: AudioBuffer | null = null
   private audio: AuditionAudio | null = null
-  private source: AudioBufferSourceNode | null = null
-  private sourceGain: GainNode | null = null
+  /** The stereo record, until it is handed to the worklet at the first play. */
+  private pending: DeckSource | null = null
+  /** The deck worklet that plays the record, in `context`; null until the first play after a load. */
+  private node: AudioWorkletNode | null = null
+  private nodeLoading: Promise<AudioWorkletNode | null> | null = null
+  /** Context frame the current run reaches the end of the record on. */
+  private runEndFrame = Number.POSITIVE_INFINITY
+  /** Bytes this audition holds (the mono copy, and the stereo record here or on its worklet), for the memory probe. */
+  heldBytes = 0
+  private workletBytes = 0
   private musicBus: GainNode | null = null
   private clickBus: GainNode | null = null
   private timer: ReturnType<typeof setInterval> | undefined
@@ -190,9 +214,7 @@ export class Audition {
     const token = ++this.loadToken
     const stale = (): boolean => token !== this.loadToken || this.disposed
     this.pause()
-    this.buffer = null
-    this.audio = null
-    holding.delete(this)
+    this.dropAudio()
     this.releaseMemory()
     const abort = new AbortController()
     this.loadAbort = abort
@@ -209,15 +231,16 @@ export class Audition {
       ratio: 1,
     })
     const ledgerId = `audition:${++ledgerIds}`
-    // The file and its decoded record, then the buffer's own copy of the record next to it until the first is let go.
-    // Decoded in the helper (issue #16, step 4b), the file never reaches this renderer: the decoded record and the copy.
+    // What is kept: the stereo record as Int16 and its mono copy (#16 step 6b). Decoded in the helper (step 4b) that
+    // is all this renderer ever holds; decoded here, the file and the Float32 record come first.
+    const keptBytes = auditionBytesFor(estimate.decodedBytes / 4 / Math.max(1, facts.channels ?? 2), Math.min(2, facts.channels ?? 2))
     const inHelper = getDecoderClient().available
     const admission = await ledger
       .admit({
         entry: {
           id: ledgerId,
           kind: 'audition',
-          bytes: inHelper ? 2 * estimate.decodedBytes : estimate.decodeStageBytes + estimate.decodedBytes,
+          bytes: inHelper ? keptBytes : estimate.decodeStageBytes + keptBytes,
           recordId,
           ...(title ? { title } : {}),
         },
@@ -234,37 +257,24 @@ export class Audition {
     if (!admission) return null
     if (admission.reasons.length > 0) ledger.log(`Prepare waited ${(admission.waitedMs / 1000).toFixed(1)} s to load "${title ?? 'a record'}" while the set needed the memory.`)
     this.memoryId = ledgerId
-    let buffer: AudioBuffer
-    let channels: Float32Array[]
-    let decoded: Awaited<ReturnType<typeof loadRecordAudio>>
+    let decoded: Awaited<ReturnType<typeof loadRecordAudioInt16>>
+    let mono: Int16Array | null = null
     let ok = false
     decoding++
     try {
       try {
-        decoded = await loadRecordAudio(recordId, cacheBust, title, { priority: 'audition', ...decoderFactsOf(facts), signal: abort.signal })
+        decoded = await loadRecordAudioInt16(recordId, cacheBust, title, { priority: 'audition', ...decoderFactsOf(facts), signal: abort.signal })
       } catch (error) {
         // Overtaken by a newer load or dispose, which cancelled this one's decode.
         if (stale()) return null
         throw error
       }
-      if (stale()) {
-        if (decoded.owned) discardBuffers(decoded.channels)
+      if (!stale()) mono = await monoOf(decoded.pcm, stale)
+      if (!mono || stale()) {
+        discardBuffers([...decoded.pcm, decoded.scales])
         return null
       }
-      const length = decoded.channels[0].length
-      buffer = new AudioBuffer({ length, numberOfChannels: decoded.channels.length, sampleRate: decoded.sampleRate })
-      channels = []
-      for (let c = 0; c < decoded.channels.length; c++) {
-        // The decoder may still own the arrays it returned, so the buffer gets its own copy; that copy is then the
-        // only one kept, for both playback and the sample-level zoom.
-        buffer.copyToChannel(decoded.channels[c] as Float32Array<ArrayBuffer>, c)
-        channels.push(buffer.getChannelData(c))
-        await yieldToUi()
-        if (stale()) break
-      }
-      // Copied: the decoded record is freed now instead of whenever the collector gets to it (a second whole record).
-      if (decoded.owned) discardBuffers(decoded.channels)
-      ok = !stale()
+      ok = true
     } finally {
       decoding--
       admission.done()
@@ -274,17 +284,67 @@ export class Audition {
         if (this.memoryId === ledgerId) this.memoryId = null
       }
     }
-    if (stale()) return null
-    // From here on the audition holds its one copy of the record.
-    ledger.resize(ledgerId, channels.reduce((total, channel) => total + channel.byteLength, 0))
-    const peak = await measurePeak(channels, stale)
-    if (stale()) return null
-    this.buffer = buffer
-    this.audio = { channels, sampleRate: decoded.sampleRate, durationSec: decoded.durationSec, peak }
+    // From here on the audition holds the record: stereo for the worklet, mono for the waveform.
+    // The scales are tiny (4 bytes per 1,024 frames): the worklet gets its own, as handing it over detaches them.
+    this.pending = int16DeckSource(decoded.pcm, decoded.scales.slice())
+    this.heldBytes = deckSourceBytes(this.pending) + mono.byteLength
+    ledger.resize(ledgerId, this.heldBytes)
+    this.audio = { mono, scales: decoded.scales, sampleRate: decoded.sampleRate, durationSec: decoded.durationSec, peak: decoded.peak }
     holding.add(this)
     this.offsetSec = Math.min(this.offsetSec, decoded.durationSec)
     this.emit()
     return this.audio
+  }
+
+  /** Lets go of the record: the copy here, and the worklet's (handed back to be freed at once). */
+  private dropAudio(): void {
+    this.audio = null
+    holding.delete(this)
+    if (this.pending) discardBuffers(deckSourceArrays(this.pending))
+    this.pending = null
+    this.heldBytes = 0
+    const node = this.node
+    this.node = null
+    this.nodeLoading = null
+    this.workletBytes = 0
+    if (node) disposeNode(node)
+  }
+
+  /** The worklet playing the current record, created (and handed the record) on the first play after a load. */
+  private ensureNode(): Promise<AudioWorkletNode | null> {
+    if (this.node) return Promise.resolve(this.node)
+    if (this.nodeLoading) return this.nodeLoading
+    const context = this.ensureContext()
+    const token = this.loadToken
+    const loading = loadDeckWorklet(context).then(() => {
+      // A newer load, or dispose, came first: its record is not this one.
+      if (token !== this.loadToken || this.disposed || this.context !== context || !this.pending || !this.musicBus) return null
+      const node = new AudioWorkletNode(context, DECK_PROCESSOR_NAME, { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] })
+      node.connect(this.musicBus)
+      node.port.onmessage = (event: MessageEvent<DeckReport>) => this.onReport(node, event.data)
+      const source = this.pending
+      this.pending = null
+      this.workletBytes = deckSourceBytes(source)
+      const sampleRate = this.audio?.sampleRate ?? context.sampleRate
+      send(node, { type: 'load', source, sampleRate, beatFrames: sampleRate / 2 }, deckSourceBuffers(source))
+      this.node = node
+      return node
+    })
+    this.nodeLoading = loading
+    return loading.finally(() => {
+      if (this.nodeLoading === loading) this.nodeLoading = null
+    })
+  }
+
+  private onReport(node: AudioWorkletNode, report: DeckReport): void {
+    if (node !== this.node || report.type !== 'ended') return
+    // Ran off the end of the record (a pause's fade-out ends before the end frame of its run).
+    if (!this.isPlaying || report.frame < this.runEndFrame) return
+    this.offsetSec = this.durationSec
+    this.isPlaying = false
+    if (this.timer !== undefined) clearInterval(this.timer)
+    this.timer = undefined
+    this.emit()
   }
 
   /** Ledger id of what this audition holds (or is loading), null when nothing. */
@@ -336,24 +396,21 @@ export class Audition {
   seek(sec: number): void {
     const limit = this.durationSec > 0 ? this.durationSec : Number.MAX_SAFE_INTEGER
     const target = Math.min(limit, Math.max(0, Number.isFinite(sec) ? sec : 0))
-    if (this.isPlaying) {
-      this.stopSource()
-      this.offsetSec = target
-      this.startSource()
-    } else {
-      this.offsetSec = target
-    }
+    this.offsetSec = target
+    // Playing: the worklet cross-fades from where it is to the new place (DeckCore.seek), so a seek never clicks.
+    if (this.isPlaying) this.startSource()
     this.emit()
   }
 
   async play(): Promise<void> {
-    if (this.blockedReason !== null || this.isPlaying || !this.buffer || this.disposed) return
+    if (this.blockedReason !== null || this.isPlaying || !this.audio || this.disposed) return
     const context = this.ensureContext()
     if (context.state !== 'running') await context.resume()
-    // A session may have started while the output was being resumed.
-    if (this.blockedReason !== null || this.isPlaying || !this.buffer || this.disposed) return
+    const node = await this.ensureNode()
+    // A session may have started while the output was being resumed, or another record was loaded.
+    if (this.blockedReason !== null || this.isPlaying || !this.audio || this.disposed || !node) return
     // Pressing play at the very end starts over, like every transport.
-    if (this.offsetSec >= this.buffer.duration - 0.05) this.offsetSec = 0
+    if (this.offsetSec >= this.audio.durationSec - 0.05) this.offsetSec = 0
     this.isPlaying = true
     this.startSource()
     this.timer = setInterval(() => this.scheduleClicks(), SCHEDULER_INTERVAL_MS)
@@ -375,48 +432,30 @@ export class Audition {
     else void this.play()
   }
 
+  /** Pins the record's `offsetSec` to a moment just ahead, and its end to where it will run out. */
   private startSource(): void {
     const context = this.context
-    const buffer = this.buffer
-    if (!context || !buffer || !this.musicBus) return
-    const startAt = context.currentTime + 0.03
-    const gain = new GainNode(context, { gain: 0 })
-    gain.gain.setValueAtTime(0, startAt)
-    gain.gain.linearRampToValueAtTime(1, startAt + FADE_SEC)
-    const source = new AudioBufferSourceNode(context, { buffer })
-    source.connect(gain).connect(this.musicBus)
-    source.onended = () => {
-      if (this.source !== source) return
-      // Ran off the end of the record.
-      this.offsetSec = buffer.duration
-      this.isPlaying = false
-      this.source = null
-      if (this.timer !== undefined) clearInterval(this.timer)
-      this.timer = undefined
-      this.emit()
-    }
-    source.start(startAt, this.offsetSec)
-    this.source = source
-    this.sourceGain = gain
+    const node = this.node
+    const audio = this.audio
+    if (!context || !node || !audio) return
+    const startAt = context.currentTime + START_AHEAD_SEC
+    const contextFrame = Math.round(startAt * context.sampleRate)
+    const bufferFrame = this.offsetSec * audio.sampleRate
+    const remainingSec = Math.max(0, audio.durationSec - this.offsetSec)
+    this.runEndFrame = contextFrame + Math.ceil(remainingSec * context.sampleRate) + Math.round(DECK_FADE_SEC * context.sampleRate)
+    send(node, { type: 'cancelStop' })
+    send(node, { type: 'seek', contextFrame, bufferFrame })
+    send(node, { type: 'stop', contextFrame: this.runEndFrame })
     this.startedAtContext = startAt
     this.clicksUntilSec = this.offsetSec
     this.scheduleClicks()
   }
 
+  /** A short fade instead of a cut, so pausing mid-kick does not click (that click would be mistaken for the metronome). */
   private stopSource(): void {
-    const context = this.context
-    const source = this.source
-    const gain = this.sourceGain
-    this.source = null
-    this.sourceGain = null
-    if (!context || !source || !gain) return
-    source.onended = null
-    const now = context.currentTime
-    // A short fade instead of a cut, so pausing mid-kick does not click (that click would be mistaken for the metronome).
-    gain.gain.cancelScheduledValues(now)
-    gain.gain.setValueAtTime(gain.gain.value, now)
-    gain.gain.linearRampToValueAtTime(0, now + FADE_SEC)
-    source.stop(now + FADE_SEC + 0.005)
+    const node = this.node
+    this.runEndFrame = Number.POSITIVE_INFINITY
+    if (node) send(node, { type: 'stop', contextFrame: null })
   }
 
   private scheduleClicks(): void {
@@ -465,9 +504,7 @@ export class Audition {
     this.pause()
     this.disposed = true
     this.loadToken++
-    this.buffer = null
-    this.audio = null
-    holding.delete(this)
+    this.dropAudio()
     this.releaseMemory()
     this.listeners.clear()
     const context = this.context
@@ -476,4 +513,31 @@ export class Audition {
     this.unregisterSink = null
     if (context) void context.close().catch(() => undefined)
   }
+}
+
+/** How far ahead of now a run starts: room for the messages to reach the worklet before the frame they name. */
+const START_AHEAD_SEC = 0.03
+
+function send(node: AudioWorkletNode, command: DeckCommand, transfer: Transferable[] = []): void {
+  node.port.postMessage(command, transfer)
+}
+
+/** Takes a worklet down; it hands the record back, which is freed at once rather than at its scope's next collection. */
+function disposeNode(node: AudioWorkletNode): void {
+  node.port.onmessage = (event: MessageEvent<DeckReport>) => {
+    if (event.data.type !== 'returned') return
+    node.port.onmessage = null
+    discardBuffers(event.data.arrays)
+  }
+  send(node, { type: 'dispose' })
+  try {
+    node.disconnect()
+  } catch {
+    /* already disconnected */
+  }
+}
+
+/** Bytes an audition keeps for a record of `frames` frames: the stereo Int16 and its mono copy. */
+function auditionBytesFor(frames: number, channels: number): number {
+  return frames * (channels + 1) * 2 + Math.ceil(frames / INT16_BLOCK) * 4 * 2
 }

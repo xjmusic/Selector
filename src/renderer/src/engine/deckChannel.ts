@@ -3,7 +3,7 @@
  * session tempo (from its source window and stretch plan), its node graph and the automation of its band gains. Shared by the
  * live engine and the offline renderer so both run the same code.
  */
-import { deckSourceBuffers, deckSourceBytes, isDeckSourceDetached, type DeckSource } from '@dsp/deckSource'
+import { deckSourceBuffers, deckSourceBytes, isDeckSourceDetached, type DeckSource, type DeckSourceFormat } from '@dsp/deckSource'
 import { discardBuffers } from '../audio/discard'
 import { masterBeatOf } from '@core/timeline'
 import { fadeLawOf } from '@core/transition'
@@ -61,6 +61,8 @@ export class DeckChannel {
   state: DeckCoreState | null = null
   /** Bytes of audio handed to the worklet by `load`; it holds them until `dispose` has them handed back. */
   audioBytes = 0
+  /** Int16 or Float32 source, once loaded (#16 step 6b). */
+  sourceFormat: DeckSourceFormat | null = null
   /** The transition that brings this deck in, and the one that takes it out. */
   incoming: Transition | undefined
   outgoing: Transition | undefined
@@ -146,6 +148,7 @@ export class DeckChannel {
       throw new Error('The prepared audio of this deck is empty (it was already handed to another deck).')
     }
     this.audioBytes = deckSourceBytes(source)
+    this.sourceFormat = source.format
     this.send({ type: 'load', source, sampleRate: this.prepared.sampleRate, beatFrames: this.prepared.beatFrames }, deckSourceBuffers(source))
     return new Promise<void>((resolve) => {
       this.loadedResolve = resolve

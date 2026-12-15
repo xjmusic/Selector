@@ -50,6 +50,10 @@ class DeckProcessor extends AudioWorkletProcessor implements WorkletProcessorBas
         this.core.start(command.contextFrame, command.bufferFrame)
         this.endedSent = false
         break
+      case 'seek':
+        this.core.seek(command.contextFrame, command.bufferFrame)
+        this.endedSent = false
+        break
       case 'stop':
         if (command.contextFrame === null) this.core.stopNow()
         else this.core.stop(command.contextFrame)

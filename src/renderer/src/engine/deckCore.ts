@@ -135,6 +135,20 @@ export class DeckCore {
     this.ended = false
   }
 
+  /**
+   * `start` for a deck that may be audible (Prepare's audition seeking while it plays): the read head as it was fades
+   * out over one fade while the new one fades in, instead of jumping. The mix engine never re-pins an audible deck,
+   * so it keeps using `start`.
+   */
+  seek(contextFrame: number, bufferFrame: number): void {
+    if (this.gate > 0 && this.length > 0 && Number.isFinite(this.startCtx)) {
+      // `pos` is where the last frame read; with no effect engaged the head moves at the plain step.
+      if (this.effect === 'none') this.vel = this.step
+      this.jump()
+    }
+    this.start(contextFrame, bufferFrame)
+  }
+
   /** The deck is silent from `contextFrame` on (the fade-out ends there); null cancels a scheduled stop. */
   stop(contextFrame: number | null): void {
     this.stopCtx = contextFrame === null ? Number.POSITIVE_INFINITY : contextFrame

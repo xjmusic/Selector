@@ -12,7 +12,6 @@
  *   → setPlayEnd → (ends by itself) or releaseDeck
  */
 import { cloneDeckSource, deckSourceArrays } from '@dsp/deckSource'
-import { int16PcmBytes } from '@dsp/pcm16'
 import { discardBuffers } from '../audio/discard'
 import { sparesToDrop, sparesToEvict } from './preparedCache'
 import { masterBeatOf, recordBeatOf } from '@core/timeline'
@@ -40,6 +39,8 @@ import {
 import { engineMemoryTotals, type EngineMemorySnapshot, type PreparationMemory } from './memorySnapshot'
 import {
   AudioMemoryLedger,
+  deckSourceEstimateBytes,
+  planningBytes,
   estimatePreparationBytes,
   megabytesText,
   secondsText,
@@ -863,7 +864,7 @@ export class MixEngine {
         const spanFrames = cut.frames
         // (Audio that is not owned stays with whoever loaded it; this preparation holds only its own copy.)
         const kept = cut.channels.reduce((total, channel) => total + channel.byteLength, 0)
-        this.memory.resize(entryId, kept + Math.max(spanFrames * 4 * 1.25, int16PcmBytes(spanFrames, Math.min(2, cut.channels.length))))
+        this.memory.resize(entryId, kept + Math.max(planningBytes(spanFrames), deckSourceEstimateBytes(spanFrames, cut.channels.length, cut.span.ratio)))
         for (const listener of progress) listener(LOAD_SHARE)
         memory.stage = 'stretching'
         const source = await this.dsp.deckSource(
@@ -1555,7 +1556,7 @@ export class MixEngine {
    */
   memorySnapshot(): EngineMemorySnapshot {
     const waiting = this.preparedInUse()
-    const prepared = [...this.prepared.values()].map((entry) => ({ recordId: entry.recordId, bytes: entry.bytes, waiting: waiting.has(entry.key) }))
+    const prepared = [...this.prepared.values()].map((entry) => ({ recordId: entry.recordId, bytes: entry.bytes, waiting: waiting.has(entry.key), format: entry.source.format }))
     const decks: EngineMemorySnapshot['decks'] = []
     let audible = 0
     for (const slot of this.slots.values()) {
@@ -1563,7 +1564,12 @@ export class MixEngine {
       if (!channel) continue
       const sounding = this.getDeckState(slot.play.id)?.audible === true
       if (sounding) audible++
-      decks.push({ recordId: slot.record.id, bytes: channel.audioBytes, state: slot.status === 'ended' ? 'ended' : sounding ? 'audible' : 'scheduled' })
+      decks.push({
+        recordId: slot.record.id,
+        bytes: channel.audioBytes,
+        state: slot.status === 'ended' ? 'ended' : sounding ? 'audible' : 'scheduled',
+        ...(channel.sourceFormat ? { format: channel.sourceFormat } : {}),
+      })
     }
     for (const channel of this.draining) decks.push({ recordId: channel.prepared.recordId, bytes: channel.audioBytes, state: 'releasing' })
     const preparing = [...new Set([...this.preparing.values()])].map((job) => ({ ...job.memory }))
