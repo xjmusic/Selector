@@ -187,25 +187,38 @@ XJ Selector is an XJ music product. XJ music is the property of Outright Mental 
 
 The app window's renderer now meets every #16 target. A decode no longer happens in it, and its decks hold 16-bit samples plus a stretch plan instead of stretched Float32 audio.
 
-**Measured** with `pnpm verify:memory`: 15 minutes at 126 BPM on the 10-minute reference crate, a Reroll every 15 s, Prepare opened once mid-set with a cue output. Windows 11, private bytes, MB = 10^6 bytes. The v0.1.1 row is the step-1 baseline (`benchmarks/memory/2026-12-15-windows.md`); the other is main at step 9 (this branch at commit 84b6227, `benchmarks/memory/2026-12-15-windows-step9.md`).
+**Measured** with `pnpm verify:memory`: 15 minutes at 126 BPM on the 10-minute reference crate, a Reroll every 15 s, Prepare opened once mid-set with a cue output. Windows 11, private bytes, MB = 10^6 bytes. The v0.1.1 row is the step-1 baseline (`benchmarks/memory/2026-12-15-windows.md`); the other is main at step 9 (this branch at commit a692b47, `benchmarks/memory/2026-12-15-windows-step9.md`).
 
 | | renderer median | p95 | peak | time above 500 MB | decode helper peak | whole app median | whole app peak |
 |---|---|---|---|---|---|---|---|
 | v0.1.1 | 533 MB | 770 MB | 1,698 MB | 75.4% | (decoded in the renderer) | 1,073 MB | 2,308 MB |
-| now | 210 MB | 291 MB | 459 MB | 0.0% | 1,190 MB | 723 MB | 2,141 MB |
+| now | 205 MB | 286 MB | 456 MB | 0.0% | 1,184 MB | 737 MB | 1,760 MB |
 | #16 target | ≤ 400 MB | | ≤ 700 MB | ≤ 1% | not a target | not a target | not a target |
 
-In the steady state, with nothing being decoded or prepared, the renderer holds 210 MB (median): one or two decks of about 72 MB each, plus everything else. A decode now happens in a short-lived helper process. Its spike (about 1.2 GB for an M4A record, about 0.6 GB for MP3, FLAC and Ogg, for a second or two) is the reason the whole app's peak is still about 2 GB. The GPU process holds several hundred MB more. Bringing those down is the follow-up issue #28.
+In the steady state, with nothing being decoded or prepared, the renderer holds 205 MB (median): one or two decks of about 72 MB each, plus everything else. A decode now happens in a short-lived helper process. Its spike (about 1.2 GB for an M4A record, about 0.6 GB for MP3, FLAC and Ogg, for a second or two) is the reason the whole app's peak is still 1.8–2.1 GB on this machine. The GPU process holds several hundred MB more. Bringing those down is the follow-up issue #28.
 
 **Gated:**
 
 - **Every pull request** (`pnpm smoke`, in CI's smoke job on Linux, which is still informational, not required). The self-checks fail when the renderer passes a 1,200 MB tripwire during the smoke run, or when a decode helper ever shares the app window's process. They run both with an audio device and without one (`SELECTOR_SMOKE_NO_AUDIO=1`). The smoke checks render and decode test records in the renderer on purpose, so their peak (841–907 MB) is not a set's. The audio gates also run here: a null test of exactly 0 differing samples on the Float32 path, at least 88 dB SNR on the 16-bit path, and 0 samples of timeline lag. So does the audio-memory ledger's limit.
-- **Every night** (`.github/workflows/nightly-memory.yml`) on Windows, macOS and Linux, and on demand. The job runs the self-checks without an audio device, a deck worklet CPU budget (p99 per render quantum under 25% of the quantum), and the 15-minute `verify:memory`. That last run fails when the renderer misses a target. The helper and whole-app figures are reported next to the renderer's, not gated. The figure gated is private bytes on Windows, resident anonymous memory on Linux, and the working set on macOS, where nothing finer is available.
+- **Every night** (`.github/workflows/nightly-memory.yml`) on Windows, macOS and Linux, and on demand. The job runs the self-checks without an audio device, a deck worklet CPU budget (p99 per render quantum under 25% of the quantum), and the 15-minute `verify:memory`. That last run fails when the renderer misses a target. The helper and whole-app figures are reported next to the renderer's, not gated. The figure gated is private bytes on Windows, resident anonymous memory (`RssAnon`) on Linux, and on macOS the app window's own private footprint, which it reads itself.
+
+**On the CI runners** (the nightly job, run from this branch through a temporary pull-request trigger, 15 minutes, same crate and session):
+
+| runner | renderer median | p95 | peak | time above 500 MB | decode helper peak | whole app median | whole app peak | worklet p99 per quantum |
+|---|---|---|---|---|---|---|---|---|
+| Windows Server (16 GB) | 203 MB | 276 MB | 283 MB | 0.0% | 1,185 MB | 346 MB | 1,435 MB | 0.097 ms (3.3%) |
+| Ubuntu (16 GB) | 179 MB | 313 MB | 407 MB | 0.0% | 675 MB | 350 MB | 1,025 MB | 0.093 ms (3.2%) |
+| macOS (7 GB, low tier) | 281 MB | 358 MB | 1,404 MB | 0.1% | 1,464 MB | 2,012 MB | 2,887 MB | 0.329 ms (12.3%) |
+
+The whole-app figure on macOS is not comparable: only the app window has a private figure there; every other process is counted by its working set. The macOS peak missed the target once and is explained under "found" below.
 
 **Found by the nightly job and fixed:**
 
 - On macOS, `os.freemem()` counts only free pages, about 100 MB on a 7 GB runner with gigabytes reclaimable. Every decode waited out its free-memory gate (up to 30 s) before starting.
-- On the low-memory tier, a ten-minute record decoded for grid nudges was kept even though it alone was larger than the tier's limit.
+- On the low-memory tier, a ten-minute record decoded for grid nudges was kept even though it alone was larger than the tier's limit. The engine's over-budget check now also tells apart an analysis the policy lets go over the limit (a record larger than the whole budget, with no set playing) from a load that should have waited.
+- On macOS, the working set counted shared framework pages: the app window read 1.4 GB the whole time. The window now reports its own private footprint.
+- The measurement scripts could attach to a decode helper's page instead of the app window (both are `index.html`) and wait forever.
+- On macOS one preparation took 17 s and the renderer peaked at 1,404 MB. The main process had stood still for 15 s, the helper's 15 s start time-out came due in the stall, and the record was decoded in the app window instead. That time-out now counts only time the main process was running.
 
 **Not verified:** nobody has listened to these changes. The sound is judged by the gates above.
 
@@ -222,7 +235,7 @@ v0.1.1 is about the first run of someone who has never seen XJ Selector: a welco
   - **macOS and Linux.** The app has only been run by a person on Windows 11. On macOS and Linux it is built and its package checked on CI runners, and the v0.1.0 release built every package, but nobody has started it there. The Windows installer has not been run through an install and uninstall.
   - **Hardware.** Unplugging a real audio interface mid-set, and the native file and folder pickers on macOS and Linux, were never tried.
 - **Unsigned builds.** No build is signed with a real certificate or notarised; see "Installing" for what that means on first launch.
-- **Known limitations:** Apple Lossless (ALAC) cannot be played; every import is a copy into the library folder (no "keep files where they are"); one tempo per session and per record; no MIDI controller mapping and no headphone pre-listening in Perform (a cue output serves Prepare only); decoding happens in a short-lived helper process, which still needs 0.4–1.2 GB for a ten-minute record for a second or two, so the whole app's peak is still about 2 GB (see "Since v0.1.1: memory" above; the app window itself now peaks under 500 MB).
+- **Known limitations:** Apple Lossless (ALAC) cannot be played; every import is a copy into the library folder (no "keep files where they are"); one tempo per session and per record; no MIDI controller mapping and no headphone pre-listening in Perform (a cue output serves Prepare only); decoding happens in a short-lived helper process, which still needs 0.4–1.2 GB for a ten-minute record for a second or two, so the whole app's peak is still up to about 2 GB (see "Since v0.1.1: memory" above; the app window itself now peaks under 500 MB).
 
 ### Checks carried over from v0.1.0
 

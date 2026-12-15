@@ -8,8 +8,9 @@
 # to the renderer's on the run's summary page and in the uploaded report, never gated (the whole-app goal is a
 # follow-up issue).
 #
-# On Windows the figures are private bytes; on macOS and Linux Electron reports only the working set, which also
-# counts pages shared with other processes, so the same target is stricter there.
+# The renderer figure is private bytes on Windows, RssAnon (/proc/<pid>/status) on Linux, and on macOS the app
+# window's own private footprint; on macOS the other processes are counted by their working set, which also counts
+# pages shared with other processes, so the whole-app figure there is not comparable.
 #
 # Triggers: every night, and by hand (Actions → Nightly memory → Run workflow), optionally with a shorter session.
 name: Nightly memory
