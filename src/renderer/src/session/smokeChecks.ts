@@ -334,7 +334,7 @@ registerSmokeCheck(
     const ledger = sharedAudioMemory().snapshot()
     const violation = engineBudgetViolation()
     console.info(
-      `[session-smoke] memory-budget-app ${JSON.stringify({ tier: ledger.tier, limitMB: Math.round(ledger.limitBytes / 1e6), peakMB: +(ledger.peakBytes / 1e6).toFixed(1), usedMB: +(ledger.usedBytes / 1e6).toFixed(1), stats: ledger.stats })}`,
+      `[session-smoke] memory-budget-app ${JSON.stringify({ tier: ledger.tier, limitMB: Math.round(ledger.limitBytes / 1e6), peakMB: +(ledger.peakBytes / 1e6).toFixed(1), usedMB: +(ledger.usedBytes / 1e6).toFixed(1), entries: ledger.entries.map((entry) => ({ id: entry.id, kind: entry.kind, MB: +(entry.bytes / 1e6).toFixed(2), title: entry.title ?? null })), stats: ledger.stats })}`,
     )
     // The engine's assertion sees every excursion over the limit as it starts, and leaves out only the loads the
     // policy lets go over (an analysis of a record larger than the whole budget with no set playing: on the low tier,

@@ -13,7 +13,7 @@ import { analysisKeyFor } from '@shared/grid'
 import { audioUrl } from '@shared/ipc'
 import type { SelectorRecord } from '@shared/types'
 import { statusOf, useLibrary } from '@renderer/state/library'
-import { MB, MemoryWatch, memoryGateFailures } from '@renderer/diagnostics/memoryWatch'
+import { MB, MemoryWatch, memoryGateFailures, type MemoryWatchSummary } from '@renderer/diagnostics/memoryWatch'
 
 export interface SmokeResult {
   ok: boolean
@@ -66,8 +66,25 @@ let runningCheck: string | null = null
 /** Often enough to see a decode helper (it lives for a second or two per job), rarely enough to cost nothing. */
 const MEMORY_SAMPLE_MS = 100
 
+/**
+ * A check's own memory figures: samples `diagnostics.getMemory()` every `intervalMs` from now until `stop()`, which
+ * takes one last sample and returns the summary (issue #16: 'memory-budget' gates its own session's renderer peak).
+ */
+export function watchCheckMemory(intervalMs = 50): { stop(): Promise<MemoryWatchSummary> } {
+  const watch = new MemoryWatch()
+  const stopSampling = sampleMemory(watch, intervalMs)
+  return {
+    async stop() {
+      stopSampling()
+      const bridge = typeof window.selector === 'object' && window.selector !== null ? window.selector.diagnostics : undefined
+      if (bridge) watch.add(await bridge.getMemory().catch(() => []))
+      return watch.summary()
+    },
+  }
+}
+
 /** Samples `diagnostics.getMemory()` into `watch` until the returned function is called. One request at a time. */
-function sampleMemory(watch: MemoryWatch): () => void {
+function sampleMemory(watch: MemoryWatch, intervalMs = MEMORY_SAMPLE_MS): () => void {
   const bridge = typeof window.selector === 'object' && window.selector !== null ? window.selector.diagnostics : undefined
   if (!bridge) return () => undefined
   let busy = false
@@ -79,7 +96,7 @@ function sampleMemory(watch: MemoryWatch): () => void {
       .then((processes) => watch.add(processes, runningCheck))
       .catch(() => undefined)
       .finally(() => (busy = false))
-  }, MEMORY_SAMPLE_MS)
+  }, intervalMs)
   return () => clearInterval(timer)
 }
 
