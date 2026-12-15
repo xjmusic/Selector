@@ -93,3 +93,23 @@ How to read it:
 - **A first attempt freed the cut-away record with `ArrayBuffer.prototype.transfer(0)` inside the worker.** That
   frees at once in Node but not in the built app: AIFF/WAV preparations added 465 / 461 MB (median) in that run,
   more than before. The worker now hands those buffers to the page's buffer bin (`discard.ts`) instead.
+
+## Step 6a: the stretcher split into a plan and an overlap-add (`2026-12-15-windows-step6a-*.md`)
+
+Pure DSP: `timeStretch` is now `planStretch` followed by `synthesizeStretch` and gives the same samples bit for bit
+(`src/dsp/stretchPlan.test.ts`, and 0 mismatching samples over the reference crate in `benchmarks/stretch/`). No
+caller changed, so the app holds exactly what it held; the runs only confirm nothing regressed. Same machine, crate
+and 15-minute session, back to back: `-before` is main (de4c961), `-after` the change.
+
+| | before (main) | after | |
+|---|---|---|---|
+| median | 437 MB | 420 MB | |
+| 95th percentile | 673 MB | 655 MB | |
+| peak | 1,576 MB | 1,416 MB | before: Prepare's M4A audition decode; after: an M4A preparation |
+| time above 500 MB | 15.1% | 10.8% | |
+| steady state | 434 MB, decks 287 MB | 420 MB, decks 275 MB | |
+| median added per preparation: AIFF / WAV / FLAC / MP3 / Ogg / M4A | — / 324 / 568 / 540 / 557 / 1,123 MB | 317 / 332 / 572 / 541 / 549 / 1,121 MB | |
+
+The differences are run-to-run variation (which records the rerolls land on, which one Prepare opens), not this
+step: the per-format preparation figures agree within 10 MB. The saving comes in step 6b, when decks hold an Int16
+copy of the source plus the plan (about 115 KB per ten minutes) instead of the stretched Float32 record.
