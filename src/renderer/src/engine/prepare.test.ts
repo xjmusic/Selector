@@ -367,6 +367,14 @@ describe('takeSpan', () => {
     expect(takeSpan([], 3, 2)).toEqual([])
   })
 
+  it('reads a skip or a length that is not a number as no skip or to the end, and rounds fractions down', () => {
+    expect(takeSpan([ramp(10)], Number.NaN, 3)[0]).toEqual(Float32Array.from([0, 1, 2]))
+    expect(takeSpan([ramp(10)], Number.POSITIVE_INFINITY, 3)[0]).toHaveLength(0)
+    expect(takeSpan([ramp(10)], 7, Number.NaN)[0]).toEqual(Float32Array.from([7, 8, 9]))
+    expect(takeSpan([ramp(10)], 7, Number.POSITIVE_INFINITY)[0]).toEqual(Float32Array.from([7, 8, 9]))
+    expect(takeSpan([ramp(10)], 2.7, 2.9)[0]).toEqual(Float32Array.from([2, 3]))
+  })
+
   it('leaves a buffer that is already gone alone', () => {
     const channel = ramp(10)
     ;(channel.buffer as ArrayBuffer & { transfer(length: number): ArrayBuffer }).transfer(0)

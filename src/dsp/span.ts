@@ -32,8 +32,10 @@ export type ReleaseBuffers = (buffers: ArrayBuffer[]) => void
  */
 export function takeSpan(channels: readonly Float32Array[], skipFrames: number, frames?: number, release: ReleaseBuffers = detachAll): Float32Array[] {
   const length = channels.length > 0 ? Math.min(...channels.map((channel) => channel.length)) : 0
-  const start = Math.min(Math.max(0, skipFrames), length)
-  const end = frames === undefined ? length : Math.min(length, start + Math.max(0, frames))
+  // Whole frames only, and a value that is not a number (a job built from a bad grid) never silently empties the
+  // deck: NaN means no skip, or to the end of the audio. Infinity as `frames` also means to the end.
+  const start = Number.isNaN(skipFrames) ? 0 : Math.min(Math.max(0, Math.floor(skipFrames)), length)
+  const end = frames === undefined || Number.isNaN(frames) ? length : Math.min(length, start + Math.max(0, Math.floor(frames)))
   if (start === 0 && end === length && channels.every((channel) => channel.length === length)) return [...channels]
   const span = channels.map((channel) => channel.slice(start, end))
   // Every channel is copied before any buffer goes: two channels may share one.

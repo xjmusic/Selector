@@ -49,7 +49,10 @@ export interface PreparedDeck {
 export interface StretchSpan {
   /** First source frame of the span. */
   startFrame: number
-  /** Source frame the span ends before (exclusive), clamped to the audio: nothing after it can be heard. */
+  /**
+   * Source frame the span ends before (exclusive): nothing after it can be heard. Clamped to the audio when its
+   * length is given to `stretchSpan` (as `cutForStretch` does); otherwise Infinity when there is no window end.
+   */
   endFrame: number
   /** Output duration / input duration. */
   ratio: number
