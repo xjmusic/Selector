@@ -169,3 +169,18 @@ How to read it:
 - **Lock-in:** in the after run one of three lock-ins (8:02, just after Prepare's M4A audition) found its deck still
   preparing; no alert was shown and no deck was late. The before run had 3 of 3. One run each: not enough to call it
   a regression or not.
+
+**Re-run after merging step 4 (`2026-12-15-windows-step4b-merged.md`, commit 41fcc19).** With step 4 merged, the
+helper also decodes only the play's window of a WAV or AIFF record, by range. One more 15-minute run on the same
+machine, by the reviewer:
+
+| | step 4b (above) | step 4b + step 4 in the helper | |
+|---|---|---|---|
+| renderer median / 95th percentile / peak | 424 / 448 / 909 MB | 426 / 567 / 884 MB | peak again Prepare's audition (an MP3 this time, at 7:34) |
+| renderer time above 500 MB | 4.2% | 7.1% | mostly 7:30–8:05 around Prepare, plus three WAV preparations during blends (~570 MB); one run each |
+| renderer steady state | 427 MB | 429 MB (decks 284) | |
+| decode helper peak per preparation, median: AIFF / WAV | 414 / 415 MB | 350 / 344 MB | the window instead of the whole file |
+| decode helper, others (FLAC / MP3 / Ogg / M4A) | 619 / 590 / 610 / 1,184 MB | 610 / 587 / 567 / 1,184 MB | unchanged, as expected |
+| whole app median / peak | 916 / 2,162 MB | 919 / 2,076 MB | |
+| golden check (9 formats, decode and prepared deck) | identical | identical | the windowed WAV/AIFF deck in the helper against the whole decode in the app window |
+| lock-in | 2 of 3 ready | 3 of 3 ready | |
