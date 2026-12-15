@@ -20,11 +20,13 @@ export type ReleaseBuffers = (buffers: ArrayBuffer[]) => void
  * half the span, and its output, about the span), which is what a view held.
  *
  * `release` must free for real. In the deck worker that means handing the
- * buffers to the page, which frees them through its buffer bin (discard.ts):
- * measured in the built app, detaching them in the worker with
- * `ArrayBuffer.prototype.transfer(0)` (the default here, which does free at
- * once in Node) left the memory held until the worker ended, so the copy only
- * added to the peak (#16 step 3, benchmarks/memory).
+ * buffers to the page, which frees them through its buffer bin (discard.ts).
+ * Detaching them in the worker with `ArrayBuffer.prototype.transfer(0)` (the
+ * default here, which does free at once in Node) did not, in the built app:
+ * with it an AIFF or WAV preparation added a median 465 MB, against 385 MB
+ * before this change and 296–328 MB with the bin (15-minute verify:memory
+ * runs, #16 step 3), so the memory evidently stayed held until the worker
+ * ended and the copy only added to the peak.
  *
  * Only for arrays nobody else reads: `channels` are unusable afterwards.
  */
