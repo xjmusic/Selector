@@ -56,13 +56,16 @@ describe('estimatePreparationBytes', () => {
     // An MP3 of the reference crate: 24 MB, 44.1 kHz, the deck from 1:30 to the window end at about 7:47.
     const mp3 = { ...REFERENCE_PREPARATION, fileBytes: 24 * MB, decodedRate: 44100, spanEndSec: 467 }
     const whole = estimatePreparationBytes(mp3)
-    const streamed = estimatePreparationBytes({ ...mp3, windowed: true })
+    const streamed = estimatePreparationBytes({ ...mp3, windowed: true, holdsFile: true })
     const spanFrames = Math.ceil(467 * 44100) - 90 * 44100
     expect(whole.decodedBytes).toBe(600 * 44100 * 2 * 4)
     expect(streamed.decodedBytes).toBe(spanFrames * 2 * 4)
     expect(streamed.outputBytes).toBe(whole.outputBytes)
     expect(streamed.outputBytes).toBe(Math.round(spanFrames * (128 / 126)) * 2 * 4)
     expect(streamed.peakBytes).toBeLessThan(whole.peakBytes)
+    // The streaming decoder holds the file while it decodes; a range read (WAV/AIFF, step 4) never does.
+    expect(streamed.decodeStageBytes).toBe(24 * MB + streamed.decodedBytes)
+    expect(estimatePreparationBytes({ ...mp3, windowed: true }).decodeStageBytes).toBe(streamed.decodedBytes)
     // A window end past the audio is the end of the audio.
     expect(estimatePreparationBytes({ ...mp3, spanEndSec: 9e9 }).outputBytes).toBe(estimatePreparationBytes({ ...mp3, spanEndSec: undefined }).outputBytes)
   })
@@ -85,6 +88,28 @@ describe('estimatePreparationBytes', () => {
     const wav = estimatePreparationBytes({ ...REFERENCE_PREPARATION, fileBytes: 105.8 * MB, ratio: 124 / 126 })
     expect(wav.peakBytes).toBeGreaterThanOrEqual(410 * MB)
     expect(wav.peakBytes).toBeLessThan(1.25 * 372 * MB)
+  })
+
+  it('holds only the span up to the window end, and for a windowed decode neither the file nor the rest of the record', () => {
+    // The reference WAV of the crate at its own rate: 1:30 to the Drop at 6:45 plus the 128-beat runway, 6.25 minutes.
+    const input = { ...REFERENCE_PREPARATION, decodedRate: 44100, spanEndSec: 405 + (128 * 60) / 128 }
+    const whole = estimatePreparationBytes(input)
+    const windowed = estimatePreparationBytes({ ...input, windowed: true })
+    const spanFrames = Math.ceil(input.spanEndSec * 44100) - Math.floor(90 * 44100)
+    // The output is the span alone, either way (step 3).
+    expect(whole.outputBytes).toBe(Math.round(spanFrames * REFERENCE_PREPARATION.ratio) * 2 * 4)
+    expect(windowed.outputBytes).toBe(whole.outputBytes)
+    // The platform path decodes the whole record after reading the whole file; the windowed one decodes the span only.
+    expect(whole.decodedBytes).toBe(600 * 44100 * 2 * 4)
+    expect(whole.decodeStageBytes).toBe(REFERENCE_PREPARATION.fileBytes + whole.decodedBytes)
+    expect(windowed.decodedBytes).toBe(spanFrames * 2 * 4)
+    expect(windowed.decodeStageBytes).toBe(windowed.decodedBytes)
+    expect(windowed.stretchStageBytes).toBe(windowed.decodedBytes + windowed.outputBytes)
+    expect(windowed.peakBytes).toBeLessThan(0.8 * whole.peakBytes)
+    // A windowed decode keeps at most two channels; an end past the audio, or Infinity, is the end of the audio.
+    expect(estimatePreparationBytes({ ...input, windowed: true, channels: 6 }).decodedBytes).toBe(windowed.decodedBytes)
+    expect(estimatePreparationBytes({ ...input, spanEndSec: 10_000 }).outputBytes).toBe(estimatePreparationBytes({ ...input, spanEndSec: undefined }).outputBytes)
+    expect(estimatePreparationBytes({ ...input, spanEndSec: Number.POSITIVE_INFINITY }).outputBytes).toBe(estimatePreparationBytes({ ...input, spanEndSec: undefined }).outputBytes)
   })
 
   it('keeps every channel for the decode and at most two for the stretch', () => {

@@ -14,10 +14,16 @@ import {
   decodeWindowFor,
   finishPreparedDeck,
   prepareDeckBuffer,
+  playSpanSeconds,
   prepareKey,
   stretchSpan,
   windowEndRecordBeat,
 } from './prepare'
+import { decodeAiff, decodeWav, encodeWav } from '@dsp/decode'
+import { decodePcmWindow, memoryRangeReader } from '@dsp/pcmWindow'
+import { frameSpan } from '@dsp/span'
+import { buildPcmFile } from '@dsp/testing/pcmFiles'
+import { expectSameChannels } from '@dsp/testing/sameChannels'
 
 /**
  * A prime structure with the Preprime Break at 32, the Prime Drop at 64 and the Postprime Break at 128, and
@@ -210,7 +216,7 @@ describe('a decoded window (#16, step 5: the streaming decoder decodes only what
   it('refuses a window that starts after the span', () => {
     const play = { startRecordBeat: 32, prime: WHOLE }
     const late = { channels: [ramp(130_000, 1000)], sampleRate: rate, startFrame: 130_000 }
-    expect(() => cutForStretch(record(grid), play, 126, late)).toThrow(/starts after the part of it that plays/)
+    expect(() => cutForStretch(record(grid), play, 126, late)).toThrow(/does not hold its span/)
   })
 
   it('has no window without a grid', () => {
@@ -345,6 +351,86 @@ describe('the window end (#16, step 3)', () => {
     }
     expect(worst).toBeLessThan(1e-6)
   }, 30_000)
+})
+
+describe('a window decoded on its own (#16, step 4)', () => {
+  const grid = { bpm: 124, firstBeatSec: 0.137 }
+  const rate = 44100
+  /** 600 beats at 124 BPM: almost five minutes, the Preprime Break at 32, a Drop labelled 32 beats after the Postprime Break. */
+  const prime = primeOf(600, 32)
+  const fileFrames = Math.ceil((grid.firstBeatSec + (600 * 60) / grid.bpm) * rate) + 500
+
+  /** The stretcher's input both ways: from the whole decoded record, and from the window decoded on its own. */
+  async function bothWays(file: Uint8Array, decode: typeof decodeWav, play: { startRecordBeat: number; prime: PrimeStructure }): Promise<{ whole: Float32Array[]; windowed: Float32Array[]; cut: ReturnType<typeof cutForStretch> }> {
+    const rec = record(grid)
+    const full = decode(file)
+    const wholeCut = cutForStretch(rec, play, 126, full, { take: true })
+    const whole = takeSpan(wholeCut.channels, wholeCut.skipFrames, wholeCut.frames, () => undefined)
+    const seconds = playSpanSeconds(rec, play)
+    expect(seconds).not.toBeNull()
+    const window = await decodePcmWindow(memoryRangeReader(file, 65536), (layout) => frameSpan(seconds!.fromSec, seconds!.toSec, layout.sampleRate, layout.frames), { maxChannels: 2 })
+    const cut = cutForStretch(rec, play, 126, window, { take: true })
+    // The window is the span to the frame: nothing to skip, nothing left over, so the worker copies nothing.
+    expect(cut.skipFrames).toBe(0)
+    expect(cut.frames).toBe(window.channels[0].length)
+    expect(cut.span).toEqual(wholeCut.span)
+    const released: ArrayBuffer[] = []
+    const windowed = takeSpan(cut.channels, cut.skipFrames, cut.frames, (buffers) => released.push(...buffers))
+    expect(released).toEqual([])
+    expect(windowed[0]).toBe(window.channels[0])
+    return { whole, windowed, cut }
+  }
+
+  it.each([
+    ['WAV 16-bit stereo', () => buildPcmFile({ container: 'wav', bytes: 2, channels: 2, frames: fileFrames, sampleRate: rate, chunksBefore: [11] }), decodeWav],
+    ['WAV 24-bit mono', () => buildPcmFile({ container: 'wav', bytes: 3, channels: 1, frames: fileFrames, sampleRate: rate }), decodeWav],
+    ['WAV 32-bit float, 4 channels', () => buildPcmFile({ container: 'wav', bytes: 4, float: true, channels: 4, frames: fileFrames, sampleRate: rate, extensible: true }), decodeWav],
+    ['AIFF 16-bit, sound before COMM', () => buildPcmFile({ container: 'aiff', bytes: 2, channels: 2, frames: fileFrames, sampleRate: rate, soundFirst: true }), decodeAiff],
+    ["AIFC 'sowt' 24-bit", () => buildPcmFile({ container: 'aiff', compression: 'sowt', bytes: 3, channels: 2, frames: fileFrames, sampleRate: rate, ssndOffset: 8 }), decodeAiff],
+  ] as const)('%s: the stretcher gets exactly what the whole decode gave it, for a window end and for none', async (_name, file, decode) => {
+    const bytes = file()
+    for (const play of [
+      { startRecordBeat: 32, prime },
+      { startRecordBeat: 16, prime },
+      { startRecordBeat: 32, prime: primeOf(600) },
+    ]) {
+      const { whole, windowed, cut } = await bothWays(bytes, decode, play)
+      expectSameChannels(windowed, whole)
+      if (windowEndRecordBeat(play) === undefined) expect(cut.span.endFrame).toBe(decode(bytes).channels[0].length)
+    }
+  })
+
+  it('prepares the same deck from the window as from the whole record, sample for sample', async () => {
+    const track = synthesizeDemoTrack({ bpm: 124, bars: 0, keyTonic: 2, mode: 'minor', seed: 5, firstBeatSec: grid.firstBeatSec, structure: [{ kind: 'drop', bars: 40 }] })
+    const file = new Uint8Array(encodeWav(track.channels, track.sampleRate, 24))
+    const short = primeOf(160, 8)
+    const play = { startRecordBeat: 32, prime: { ...short, mixOutBeats: 32 } }
+    const rec = record(track.grid)
+    const stretch = async (channels: Float32Array[], sampleRate: number, ratio: number): Promise<Float32Array[]> => timeStretch(channels, sampleRate, ratio)
+    const whole = await prepareDeckBuffer({ record: rec, play, targetBpm: 126, audio: decodeWav(file), stretch })
+    const seconds = playSpanSeconds(rec, play)!
+    const window = await decodePcmWindow(memoryRangeReader(file, 4093), (layout) => frameSpan(seconds.fromSec, seconds.toSec, layout.sampleRate, layout.frames), { maxChannels: 2 })
+    const windowed = await prepareDeckBuffer({ record: rec, play, targetBpm: 126, audio: window, stretch })
+    expect(windowed.key).toBe(whole.key)
+    expect(windowed.beatZeroFrame).toBe(whole.beatZeroFrame)
+    expect(windowed.beatFrames).toBe(whole.beatFrames)
+    expectSameChannels(windowed.channels, whole.channels)
+  }, 30_000)
+
+  it('refuses a window that does not hold its span rather than stretch from the wrong place', () => {
+    const play = { startRecordBeat: 32, prime }
+    const rec = record(grid)
+    const span = stretchSpan(grid, 32, 126, rate, windowEndRecordBeat(play), fileFrames)
+    const frames = span.endFrame - span.startFrame
+    const channels = [new Float32Array(frames), new Float32Array(frames)]
+    expect(() => cutForStretch(rec, play, 126, { channels, sampleRate: rate, startFrame: span.startFrame, totalFrames: fileFrames })).not.toThrow()
+    expect(() => cutForStretch(rec, play, 126, { channels, sampleRate: rate, startFrame: span.startFrame + 1, totalFrames: fileFrames })).toThrow(/does not hold its span/)
+    expect(() => cutForStretch(rec, play, 126, { channels: channels.map((c) => c.subarray(1)), sampleRate: rate, startFrame: span.startFrame, totalFrames: fileFrames })).toThrow(/does not hold its span/)
+    // The same seconds give the same frames as the span: one arithmetic for both.
+    const seconds = playSpanSeconds(rec, play)!
+    expect(frameSpan(seconds.fromSec, seconds.toSec, rate, fileFrames)).toEqual({ start: span.startFrame, end: span.endFrame })
+    expect(playSpanSeconds({ ...rec, prep: { ...rec.prep, grid: undefined } }, play)).toBeNull()
+  })
 })
 
 describe('takeSpan', () => {

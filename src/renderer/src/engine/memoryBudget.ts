@@ -36,11 +36,12 @@ export type MemoryTier = 'standard' | 'low'
 export const LOW_TIER_MAX_SYSTEM_BYTES = 8 * 1024 ** 3
 
 /**
- * What one preparation holds at once, from the file's facts. Today's path (v0.1.1, unchanged by this step):
+ * What one preparation holds at once, from the file's facts:
  *
- * 1. **Decode.** The whole file is read into the page, then decoded whole: file bytes + decoded record.
- *    The platform decoder (MP3, M4A, FLAC, Ogg) decodes at the context rate and keeps every channel; the app's own
- *    decoders (WAV, AIFF) decode at the file's rate in the deck worker.
+ * 1. **Decode.** For the platform decoder (MP3, M4A, FLAC, Ogg) the whole file is read into the page, then decoded
+ *    whole at the context rate, every channel: file bytes + decoded record. WAV and AIFF (`windowed`, step 4) are
+ *    read by range in the deck worker and only the span is decoded, at the file's rate, at most two channels: the
+ *    decoded window alone (the file's bytes pass through a piece at a time).
  * 2. **Stretch.** The deck worker holds the decoded record (it is handed the whole of it and reads a view from the
  *    span's start), a mono mix of the span (dropped before the output is allocated, see `timeStretch`) and the
  *    output, two Float32 channels of `span × ratio` frames.
@@ -59,15 +60,26 @@ export interface PreparationEstimateInput {
   channels: number
   /** Where the span to stretch starts in the record, seconds (the play's start less the lead-in). */
   spanStartSec: number
-  /** Where it ends (the window end of #16 step 3, plus the lead-out); absent: at the end of the record. */
-  spanEndSec?: number
-  /**
-   * Only the span is decoded (the streaming decoder, #16 step 5), not the whole record. Then what is decoded is the
-   * span itself, and the file's bytes are held by the worker until the decode ends.
-   */
-  windowed?: boolean
   /** Output duration / input duration (record tempo / session tempo). */
   ratio: number
+  /**
+   * Where the span ends in the record, seconds: the window end of step 3 and the lead-out. Undefined (or Infinity):
+   * at the end of the audio.
+   */
+  spanEndSec?: number
+  /**
+   * Step 4: only the span is decoded (WAV and AIFF, read by range in the deck worker), at most two channels, and the
+   * file is never held (its bytes are decoded a piece at a time as they arrive). The decoded window is then the
+   * stretcher's input as it is. Also step 5's streaming decoder (MP3), which decodes only the span too, at most two
+   * channels, but holds the whole file while it does (see `holdsFile`).
+   */
+  windowed?: boolean
+  /**
+   * With `windowed`: the whole file is read into the page and handed to the worker, which holds it until the decode
+   * ends (the streaming decoder, #16 step 5; it does not read by range yet). Without `windowed` the file is always
+   * counted.
+   */
+  holdsFile?: boolean
 }
 
 export interface PreparationEstimate {
@@ -91,14 +103,15 @@ export function estimatePreparationBytes(input: PreparationEstimateInput): Prepa
   const durationSec = input.durationSec !== undefined && input.durationSec > 0 ? input.durationSec : UNKNOWN_DURATION_SEC
   const frames = Math.ceil(durationSec * rate)
   const spanStart = Math.min(frames, Math.max(0, Math.floor(input.spanStartSec * rate)))
-  const spanEnd = input.spanEndSec !== undefined && input.spanEndSec >= 0 ? Math.max(spanStart, Math.min(frames, Math.ceil(input.spanEndSec * rate))) : frames
+  const spanEnd = input.spanEndSec !== undefined && Number.isFinite(input.spanEndSec) ? Math.min(frames, Math.max(spanStart, Math.ceil(input.spanEndSec * rate))) : frames
   const spanFrames = spanEnd - spanStart
-  // The streaming decoder decodes the span and at most two channels; the others decode the whole record, every channel.
+  // A windowed decode (WAV/AIFF by range, or the streaming decoder) decodes the span and at most two channels; the
+  // others decode the whole record, every channel.
   const decodedBytes = input.windowed ? spanFrames * Math.min(2, channels) * F32 : frames * channels * F32
   const ratio = input.ratio > 0 && Number.isFinite(input.ratio) ? input.ratio : 1
   const outputBytes = Math.round(spanFrames * ratio) * Math.min(2, channels) * F32
   const monoBytes = spanFrames * F32
-  const decodeStageBytes = Math.max(0, input.fileBytes) + decodedBytes
+  const decodeStageBytes = (input.windowed && !input.holdsFile ? 0 : Math.max(0, input.fileBytes)) + decodedBytes
   const stretchStageBytes = decodedBytes + Math.max(monoBytes, outputBytes)
   return { decodedBytes, decodeStageBytes, stretchStageBytes, outputBytes, peakBytes: Math.max(decodeStageBytes, stretchStageBytes) }
 }

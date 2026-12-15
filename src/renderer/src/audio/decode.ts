@@ -10,9 +10,12 @@
  */
 import { decodeAiff, decodeWav, plainWavSampleRate, sniffAudioFormat } from '@dsp/decode'
 import { streamsFormat } from '@dsp/demux/registry'
+import { decodePcmWindow } from '@dsp/pcmWindow'
+import { frameSpan } from '@dsp/span'
 import { audioUrl } from '@shared/ipc'
 import { getDeckDspClient, isDspCancelled } from './dspClient'
-import type { DecodeWindowResult } from './dspProtocol'
+import type { DecodeStreamResult } from './dspProtocol'
+import { httpRangeReader } from './rangeReader'
 import type { AudioFormat, RecordId } from '@shared/types'
 
 export interface LoadedAudio {
@@ -28,8 +31,13 @@ export interface LoadedAudio {
    * free them at once (see discard.ts), which detaches them.
    */
   owned?: boolean
-  /** Record frame of the first frame of `channels`: 0 unless only a window of the record was decoded. */
+  /**
+   * Record frame of the first frame of `channels`: 0 (or absent) unless only a window of the record was decoded,
+   * by range for WAV and AIFF (`loadRecordWindow`) or by the streaming decoder.
+   */
   startFrame?: number
+  /** A window of the record: frames in the whole record. */
+  totalFrames?: number
   /** Which decoder made it. */
   decoder?: 'stream' | 'pcm' | 'platform'
   /** Why a file of a format the streaming decoder takes went to Chromium's whole-file decoder instead. */
@@ -85,10 +93,10 @@ const decodePcmOffThread: PcmDecoder = async (bytes, format) => {
   return getDeckDspClient().decode({ bytes, format })
 }
 
-/** The streaming decoder: the deck worker's `decodeWindow`. Takes (detaches) `bytes`; a refused file comes back in the result. */
-export type StreamDecoder = (input: { bytes: ArrayBuffer; format: AudioFormat; fromSec?: number; toSec?: number }) => Promise<DecodeWindowResult>
+/** The streaming decoder: the deck worker's `decodeStream`. Takes (detaches) `bytes`; a refused file comes back in the result. */
+export type StreamDecoder = (input: { bytes: ArrayBuffer; format: AudioFormat; fromSec?: number; toSec?: number }) => Promise<DecodeStreamResult>
 
-const decodeStreamOffThread: StreamDecoder | null = typeof Worker === 'undefined' ? null : (input) => getDeckDspClient().decodeWindow(input)
+const decodeStreamOffThread: StreamDecoder | null = typeof Worker === 'undefined' ? null : (input) => getDeckDspClient().decodeStream(input)
 
 /**
  * Records whose file the streaming decoder refused this session (`recordKey`), so their next load is known to be
@@ -169,7 +177,7 @@ export async function decodeAudioBytes(bytes: ArrayBuffer, what = 'audio', decod
   let fallback: string | undefined
   const stream = options.stream === undefined ? decodeStreamOffThread : options.stream
   if (format && streamsFormat(format) && stream) {
-    let result: DecodeWindowResult | null = null
+    let result: DecodeStreamResult | null = null
     try {
       result = await stream({ bytes, format, ...(options.window ? { fromSec: options.window.fromSec, ...(options.window.toSec !== undefined ? { toSec: options.window.toSec } : {}) } : {}) })
     } catch (error) {
@@ -182,7 +190,14 @@ export async function decodeAudioBytes(bytes: ArrayBuffer, what = 'audio', decod
     if (result?.kind === 'decoded') {
       const channels = result.channels
       if (channels.length === 0 || result.totalFrames === 0) throw new Error(`Could not decode the ${what} (${format}): the file contains no audio frames`)
-      return { channels, sampleRate: result.sampleRate, durationSec: result.totalFrames / result.sampleRate, startFrame: result.startFrame, decoder: 'stream' }
+      return {
+        channels,
+        sampleRate: result.sampleRate,
+        durationSec: result.totalFrames / result.sampleRate,
+        startFrame: result.startFrame,
+        totalFrames: result.totalFrames,
+        decoder: 'stream',
+      }
     }
     if (result?.kind === 'refused') {
       fallback = result.reason
@@ -240,4 +255,43 @@ export async function loadRecordAudio(recordId: RecordId, cacheBust?: string, ti
     refetch: read,
   })
   return { ...decoded, owned: true }
+}
+
+/** Seconds of a record: from `fromSec` to `toSec` (Infinity: to the end of the audio). */
+export interface SecondsWindow {
+  fromSec: number
+  toSec: number
+}
+
+/**
+ * Decodes only a window of a record's WAV or AIFF file (issue #16, step 4): the deck worker reads the header and then
+ * just the window's bytes from the media protocol by range, and decodes them as they arrive. The window is the
+ * frames `frameSpan(fromSec, toSec, rate, frames)` at the file's own rate: exactly the span `stretchSpan` cuts from
+ * the whole record for the same seconds, so the deck is sample for sample what the whole-file decode gave.
+ *
+ * Throws for a file the app's own decoders cannot read (a compressed WAV, say): the caller then decodes the whole
+ * file the usual way. Without workers (the unit tests) it runs inline.
+ */
+export async function loadRecordWindow(recordId: RecordId, window: SecondsWindow, cacheBust?: string, options: { signal?: AbortSignal } = {}): Promise<LoadedAudio> {
+  const url = audioUrl(recordId, cacheBust)
+  const decoded =
+    typeof Worker === 'undefined'
+      ? await decodePcmWindow(
+          httpRangeReader(url, options.signal ? { signal: options.signal } : {}),
+          (layout) => frameSpan(window.fromSec, window.toSec, layout.sampleRate, layout.frames),
+          { maxChannels: 2, ...(options.signal ? { signal: options.signal } : {}) },
+        )
+      : await getDeckDspClient().decodeWindow({ url, fromSec: window.fromSec, toSec: window.toSec }, options.signal ? { signal: options.signal } : {})
+  const channels = decoded.channels.slice(0, 2)
+  if (channels.length === 0 || channels[0].length === 0) throw new Error('the window holds no audio frames')
+  return {
+    channels,
+    sampleRate: decoded.sampleRate,
+    durationSec: decoded.totalFrames / decoded.sampleRate,
+    // Decoded for this caller alone.
+    owned: true,
+    startFrame: decoded.startFrame,
+    totalFrames: decoded.totalFrames,
+    decoder: 'pcm',
+  }
 }

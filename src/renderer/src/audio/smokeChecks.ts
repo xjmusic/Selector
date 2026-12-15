@@ -38,7 +38,7 @@ registerSmokeCheck(
 
     // A file the demuxer will not stream comes back untouched, for Chromium's decoder.
     const page = new TextEncoder().encode('<html><body>403 Forbidden</body></html>'.repeat(50))
-    const refused = await getDeckDspClient().decodeWindow({ bytes: page.slice().buffer, format: 'mp3' })
+    const refused = await getDeckDspClient().decodeStream({ bytes: page.slice().buffer, format: 'mp3' })
     smokeAssert(refused.kind === 'refused', 'a web page was streamed as MP3')
     smokeAssert(refused.kind === 'refused' && refused.bytes.byteLength === page.byteLength, 'a refused file did not come back whole')
   },

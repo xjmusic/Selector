@@ -16,11 +16,18 @@ export type DspJob =
   | { op: 'synth'; options: SynthOptions; wav: boolean }
   | { op: 'decode'; bytes: ArrayBuffer; format: 'wav' | 'aiff' }
   /**
+   * Only a window of a WAV or AIFF file, read by range from `url` (a media-protocol URL) by the worker itself
+   * (issue #16, step 4). `fromSec`/`toSec` are turned into frames with the file's own rate by `frameSpan` (@dsp/span),
+   * the same arithmetic `stretchSpan` uses, so the window is exactly the span a preparation stretches. `toSec` may be
+   * Infinity: to the end of the audio.
+   */
+  | { op: 'decodeWindow'; url: string; fromSec: number; toSec: number }
+  /**
    * Streaming decode with WebCodecs of the record between `fromSec` and `toSec` (default: all of it), for a format
    * with a demuxer in src/dsp/demux (issue #16, step 5). A file the demuxer or the decoder refuses comes back as it
    * went in, for the slow path.
    */
-  | { op: 'decodeWindow'; bytes: ArrayBuffer; format: AudioFormat; fromSec?: number; toSec?: number }
+  | { op: 'decodeStream'; bytes: ArrayBuffer; format: AudioFormat; fromSec?: number; toSec?: number }
   /** Which WebCodecs audio codecs this worker can decode (`AudioDecoder.isConfigSupported`); null without AudioDecoder. */
   | { op: 'codecSupport'; codecs: string[] }
 
@@ -33,8 +40,18 @@ export interface DecodeResult {
   sampleRate: number
 }
 
-/** What `decodeWindow` gives back: the window, or the file itself when it has to be decoded the slow way. */
-export type DecodeWindowResult =
+/** A window of a WAV or AIFF file (see the `decodeWindow` job), at the file's own rate, at most two channels. */
+export interface DecodeWindowResult extends DecodeResult {
+  /** The file's frame that `channels[c][0]` is. */
+  startFrame: number
+  /** Frames in the whole file. */
+  totalFrames: number
+  /** Bytes read from the file, header included. */
+  bytesRead: number
+}
+
+/** What `decodeStream` gives back: the window, or the file itself when it has to be decoded the slow way. */
+export type DecodeStreamResult =
   | {
       kind: 'decoded'
       /** One or two channels: record frames `[startFrame, startFrame + length)` at the file's own rate. */
@@ -53,6 +70,7 @@ export type CodecSupport = Record<string, boolean> | null
 export interface DspResults {
   decode: DecodeResult
   decodeWindow: DecodeWindowResult
+  decodeStream: DecodeStreamResult
   codecSupport: CodecSupport
   analyze: AnalyzeResult
   refresh: RecordAnalysis

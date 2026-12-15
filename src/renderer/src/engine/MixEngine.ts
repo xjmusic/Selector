@@ -16,7 +16,7 @@ import { sparesToDrop, sparesToEvict } from './preparedCache'
 import { masterBeatOf, recordBeatOf } from '@core/timeline'
 import { BANDS } from '@shared/types'
 import type { Band, Play, PlayId, RecordAnalysis, SelectorRecord, Transition } from '@shared/types'
-import { decodesOnPlatform, loadRecordAudio, recordDecodeKey, setDecodeSampleRate, type DecodeWindow, type LoadedAudio } from '../audio/decode'
+import { decodesOnPlatform, loadRecordAudio, loadRecordWindow, recordDecodeKey, setDecodeSampleRate, type DecodeWindow, type LoadedAudio, type SecondsWindow } from '../audio/decode'
 import { getDeckDspClient, isDspCancelled, type DspClient } from '../audio/dspClient'
 import { contextOptionsFor, factsOf, moveContextTo, sinkIdOf, type OutputFacts } from '../audio/outputDevices'
 import { clockAdvances, createClock, simulatedTime, type ClockFallback, type MixClock, type TimeSource } from './clock'
@@ -45,7 +45,7 @@ import {
   type LedgerKind,
   type PreparationEstimate,
 } from './memoryBudget'
-import { cutForStretch, decodeWindowFor, finishPreparedDeck, LEAD_IN_BEATS, LEAD_OUT_BEATS, prepareKey, windowEndRecordBeat, type CutForStretch, type PreparedDeck } from './prepare'
+import { cutForStretch, decodeWindowFor, finishPreparedDeck, playSpanSeconds, prepareKey, type CutForStretch, type PreparedDeck } from './prepare'
 
 export type { EngineMemorySnapshot, PreparationMemory } from './memorySnapshot'
 
@@ -150,6 +150,12 @@ export interface MixEngineOptions {
   /** Where decoded audio comes from; defaults to the library (custom protocol). */
   /** `window`: the part of the record the deck can play; a loader may decode only that (the streaming decoder does). */
   loadAudio?: (record: SelectorRecord, window?: DecodeWindow) => Promise<LoadedAudio>
+  /**
+   * Where a window of a WAV or AIFF record comes from (issue #16, step 4): only the seconds a play can be heard in,
+   * decoded on their own. Defaults to the library (ranged reads in the deck worker) when `loadAudio` is the default
+   * too; null, or a custom `loadAudio` without one, decodes whole records only. A failure falls back to `loadAudio`.
+   */
+  loadWindow?: ((record: SelectorRecord, window: SecondsWindow, signal: AbortSignal) => Promise<LoadedAudio>) | null
   dsp?: DspClient
   /** Initial master gain, linear. */
   masterGain?: number
@@ -260,6 +266,7 @@ export class MixEngine {
   private clock: MixClock | null = null
   private masterGain: number
   private readonly loadAudio: (record: SelectorRecord, window?: DecodeWindow) => Promise<LoadedAudio>
+  private readonly loadWindow: ((record: SelectorRecord, window: SecondsWindow, signal: AbortSignal) => Promise<LoadedAudio>) | null
   private readonly dsp: DspClient
   private readonly contextOptions: AudioContextOptions
 
@@ -303,6 +310,14 @@ export class MixEngine {
   constructor(options: MixEngineOptions = {}) {
     this.clockFallback = options.clockFallback ?? (() => 'none')
     this.loadAudio = options.loadAudio ?? ((record, window) => loadRecordAudio(record.id, record.audio?.importedAt, record.title, window ? { window } : {}))
+    // A custom source of whole records (the tests, the smoke checks' synthesized audio) is not second-guessed by
+    // windows read from the library.
+    this.loadWindow =
+      options.loadWindow !== undefined
+        ? options.loadWindow
+        : options.loadAudio
+          ? null
+          : (record, window, signal) => loadRecordWindow(record.id, window, record.audio?.importedAt, { signal })
     // A worker of their own: a deck that waits behind a two-second background analysis is a late deck.
     this.dsp = options.dsp ?? getDeckDspClient()
     this.outputSinkId = options.outputSinkId ?? (() => '')
@@ -797,13 +812,7 @@ export class MixEngine {
         // The decoded record (about 160 MB for seven minutes) is only needed as the stretcher's input. It is handed
         // to the worker itself, never copied here, and goes when that worker is replaced after the job.
         memory.stage = 'decoding'
-        memory.fileBytes = record.audio?.sizeBytes ?? 0
-        // Only the part the deck can play: the streaming decoder (MP3 so far) decodes nothing else (#16, step 5).
-        const audio = await this.loadAudio(record, decodeWindowFor(record, play) ?? undefined)
-        if (audio.fallback) {
-          this.memory.countPlatformDecode()
-          this.memory.log(`Loading "${record.title}" the slow way (unusual file: ${audio.fallback}); the next record may lock in later.`)
-        }
+        const audio = await this.decodeForPreparation(record, play, memory, abort.signal)
         // The file's bytes are gone once decoded (they are handed to the decoder, which consumes them).
         memory.fileBytes = 0
         memory.decodedBytes = audio.channels.reduce((total, channel) => total + channel.byteLength, 0)
@@ -821,8 +830,8 @@ export class MixEngine {
           discardBuffers(cut.channels)
           throw new DOMException('Preparation was cancelled.', 'AbortError')
         }
-        // From the estimate to what the stretch will really hold: the decoded record, plus its output.
-        const spanFrames = Math.max(0, cut.channels[0].length - cut.skipFrames)
+        // From the estimate to what the stretch will really hold: the decoded record (or window), plus its output.
+        const spanFrames = cut.frames
         // (Audio that is not owned stays with whoever loaded it; this preparation holds only its own copy.)
         const kept = cut.channels.reduce((total, channel) => total + channel.byteLength, 0)
         this.memory.resize(entryId, kept + Math.max(spanFrames * 4, Math.round(spanFrames * cut.span.ratio) * cut.channels.length * 4))
@@ -902,6 +911,44 @@ export class MixEngine {
   }
 
   /**
+   * The seconds of a record a play needs decoded, when they can be decoded on their own (WAV and AIFF, step 4);
+   * null when the whole record is decoded.
+   */
+  private windowToDecode(record: SelectorRecord, play: Play): SecondsWindow | null {
+    const format = record.audio?.format
+    if (!this.loadWindow || (format !== 'wav' && format !== 'aiff')) return null
+    return playSpanSeconds(record, play)
+  }
+
+  /**
+   * The audio a preparation stretches: only its window for WAV and AIFF, read by range (step 4); for a format the
+   * streaming decoder takes (MP3, step 5), only its window too, decoded from the whole file; else the whole record. A
+   * WAV/AIFF window that cannot be read by range (a compressed WAV, a file the header scan refuses) falls back to the
+   * whole-file decode, and a file the streaming decoder refuses to Chromium's decoder; the session log says so.
+   */
+  private async decodeForPreparation(record: SelectorRecord, play: Play, memory: PreparationMemory, signal: AbortSignal): Promise<LoadedAudio> {
+    const window = this.windowToDecode(record, play)
+    if (window && this.loadWindow) {
+      // The file is streamed a piece at a time: no file bytes are held.
+      memory.fileBytes = 0
+      try {
+        return await this.loadWindow(record, window, signal)
+      } catch (error) {
+        if (signal.aborted || isDspCancelled(error)) throw error
+        this.memory.log(`Loading "${record.title}" reads the whole file: ${error instanceof Error ? error.message : String(error)}.`)
+      }
+    }
+    memory.fileBytes = record.audio?.sizeBytes ?? 0
+    // Only the part the deck can play: the streaming decoder (MP3 so far) decodes nothing else (#16, step 5).
+    const audio = await this.loadAudio(record, decodeWindowFor(record, play) ?? undefined)
+    if (audio.fallback) {
+      this.memory.countPlatformDecode()
+      this.memory.log(`Loading "${record.title}" the slow way (unusual file: ${audio.fallback}); the next record may lock in later.`)
+    }
+    return audio
+  }
+
+  /**
    * Waits for the preparation's turn at the heavy-audio slot and for room in the budget, then reserves what it is
    * estimated to hold. Says in the session log what it waited for, and when it went over the budget.
    */
@@ -937,20 +984,24 @@ export class MixEngine {
     const contextRate = this.context?.sampleRate ?? 48000
     const fileRate = audio?.sampleRate ?? contextRate
     const platform = decodesOnPlatform(audio?.format, recordDecodeKey(record.id, audio?.importedAt))
-    // Chromium's decoder works at the context rate, the app's own and the streaming decoder at the file's. Unknown
-    // until the first decode: the larger is the safe guess.
-    const decodedRate = platform ? Math.max(contextRate, fileRate) : audio?.sampleRate ?? Math.max(contextRate, fileRate)
-    const end = windowEndRecordBeat(play)
+    // Only the span is decoded: WAV and AIFF read by range (step 4), or a format the streaming decoder takes (step 5),
+    // which holds the whole file while it decodes.
+    const streamed = !platform && audio?.format !== 'wav' && audio?.format !== 'aiff'
+    const windowed = this.windowToDecode(record, play) !== null || streamed
+    // The platform decoder works at the context rate, the app's own and the streaming decoder at the file's (a
+    // windowed decode certainly so); otherwise the larger is the safe guess.
+    const decodedRate = windowed && audio?.sampleRate ? audio.sampleRate : Math.max(contextRate, fileRate)
+    const span = playSpanSeconds(record, play)
     return estimatePreparationBytes({
       fileBytes: audio?.sizeBytes ?? 0,
       ...(audio?.durationSec ? { durationSec: audio.durationSec } : {}),
       decodedRate,
       channels: audio?.channels ?? 2,
-      spanStartSec: grid ? grid.firstBeatSec + ((play.startRecordBeat - LEAD_IN_BEATS) * 60) / grid.bpm : 0,
-      // The span stops at the window end (step 3) when there is one; the streaming decoder decodes only the span.
-      ...(grid && end !== undefined ? { spanEndSec: grid.firstBeatSec + ((end + LEAD_OUT_BEATS) * 60) / grid.bpm } : {}),
-      windowed: !platform && audio?.format !== 'wav' && audio?.format !== 'aiff',
+      spanStartSec: span ? span.fromSec : 0,
+      ...(span && Number.isFinite(span.toSec) ? { spanEndSec: span.toSec } : {}),
       ratio: grid && targetBpm > 0 ? grid.bpm / targetBpm : 1,
+      windowed,
+      ...(streamed ? { holdsFile: true } : {}),
     })
   }
 

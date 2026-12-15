@@ -11,6 +11,19 @@
  */
 const VIEW_SLACK_SHARE = 0.01
 
+/**
+ * The frames `[start, end)` of a record of `frames` frames at `sampleRate` that the seconds `[fromSec, toSec)` cover:
+ * from the frame `fromSec` falls in (never before 0) to the first frame at or after `toSec` (never past the audio, never
+ * before the start). `toSec` Infinity means the end of the audio.
+ *
+ * The one place this arithmetic lives: `stretchSpan` (the span a deck stretches) and the deck worker's windowed decode
+ * (the frames it reads) both use it, so a window decoded on its own is exactly the span, to the frame.
+ */
+export function frameSpan(fromSec: number, toSec: number, sampleRate: number, frames = Number.POSITIVE_INFINITY): { start: number; end: number } {
+  const start = Math.max(0, Math.floor(fromSec * sampleRate))
+  return { start, end: Math.max(start, Math.min(frames, Math.ceil(toSec * sampleRate))) }
+}
+
 /** Gives the buffers behind a cut-out span back; they are detached afterwards. */
 export type ReleaseBuffers = (buffers: ArrayBuffer[]) => void
 

@@ -76,7 +76,7 @@ export function bestLag(a: Float32Array, b: Float32Array, rate: number, maxLag =
 export async function compareWithPlatform(bytes: ArrayBuffer, format: AudioFormat, options: { windows?: number; seed?: number } = {}): Promise<GoldenResult> {
   const dsp = getDeckDspClient()
   let started = performance.now()
-  const whole = await dsp.decodeWindow({ bytes: bytes.slice(0), format })
+  const whole = await dsp.decodeStream({ bytes: bytes.slice(0), format })
   const streamMs = performance.now() - started
   if (whole.kind !== 'decoded') throw new Error(`the streaming decoder refused the file: ${whole.reason}`)
   const rate = whole.sampleRate
@@ -111,7 +111,7 @@ export async function compareWithPlatform(bytes: ArrayBuffer, format: AudioForma
     // The first window starts at the very beginning and the last runs to the very end: the trims at both ends.
     const from = k === 0 ? 0 : Math.floor(random() * total * 0.9)
     const to = k === (options.windows ?? 6) - 1 ? total : Math.min(total, from + 1 + Math.floor(random() * total * 0.5))
-    const part = await dsp.decodeWindow({ bytes: bytes.slice(0), format, fromSec: from / rate, toSec: to / rate })
+    const part = await dsp.decodeStream({ bytes: bytes.slice(0), format, fromSec: from / rate, toSec: to / rate })
     if (part.kind !== 'decoded') throw new Error(`the streaming decoder refused a window: ${part.reason}`)
     let diff = 0
     for (let c = 0; c < part.channels.length; c++) {

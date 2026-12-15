@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { encodeWav } from '@dsp/decode'
 import { decodeAudioBytes, decodesOnPlatform, loadRecordAudio, nameForMessage, resetStreamRefusals, setDecodeSampleRate, type PcmDecoder, type StreamDecoder } from './decode'
-import type { DecodeWindowResult } from './dspProtocol'
+import type { DecodeStreamResult } from './dspProtocol'
 
 const ID = '3f2b8c1e-7a44-4f0e-9a55-0c1d2e3f4a5b'
 
@@ -142,7 +142,7 @@ describe('decodeAudioBytes: the streaming decoder (#16, step 5)', () => {
   const never: PcmDecoder = async () => {
     throw new Error('not for MP3')
   }
-  const streaming = (answer: (bytes: ArrayBuffer) => DecodeWindowResult | Error): { stream: StreamDecoder; calls: Parameters<StreamDecoder>[0][] } => {
+  const streaming = (answer: (bytes: ArrayBuffer) => DecodeStreamResult | Error): { stream: StreamDecoder; calls: Parameters<StreamDecoder>[0][] } => {
     const calls: Parameters<StreamDecoder>[0][] = []
     return {
       calls,
