@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { stretchedDeckSource } from '@dsp/deckSource'
 import { DECK_FADE_SEC, DeckCore } from './deckCore'
 
 const RATE = 48000
@@ -30,7 +31,7 @@ function maxStep(signal: Float32Array, from = 1, to = signal.length): number {
 
 function deckWith(buffer: Float32Array, bufferRate = RATE, beatFrames = 23000): DeckCore {
   const deck = new DeckCore(RATE)
-  deck.load([buffer, buffer], bufferRate, beatFrames)
+  deck.load(stretchedDeckSource([buffer, buffer]), bufferRate, beatFrames)
   return deck
 }
 

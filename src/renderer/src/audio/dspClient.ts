@@ -8,6 +8,7 @@
  * crashed worker is recovered.
  */
 import type { AnalysisStage, AnalyzeResult } from '@dsp/analyze'
+import type { DeckSource, DeckSourceFormat } from '@dsp/deckSource'
 import type { SynthOptions } from '@dsp/synth'
 import type { BeatGrid, GridSuggestion, RecordAnalysis, RecordId } from '@shared/types'
 import { discardBuffers } from './discard'
@@ -114,6 +115,17 @@ export class DspClient {
     options: DspJobOptions & { transfer?: boolean } = {},
   ): Promise<Float32Array[]> {
     return this.enqueue({ op: 'stretch', ...input }, options.transfer === false ? [] : buffersOf(input.channels), options)
+  }
+
+  /**
+   * The deck source of a span (#16 step 6b): its stretch plan and the span itself, Int16 by default. Cuts the span
+   * out of `channels` as `stretch` does; the input arrays are handed to the worker and become unusable here.
+   */
+  deckSource(
+    input: { channels: Float32Array[]; sampleRate: number; ratio: number; skipFrames?: number; frames?: number; format?: DeckSourceFormat },
+    options: DspJobOptions = {},
+  ): Promise<DeckSource> {
+    return this.enqueue({ op: 'deckSource', ...input, format: input.format ?? 'int16' }, buffersOf(input.channels), options)
   }
 
   /**
@@ -290,6 +302,6 @@ export function getDspClient(): DspClient {
  * gives the memory of a finished stretch back at once.
  */
 export function getDeckDspClient(): DspClient {
-  if (!deckClient) deckClient = new DspClient(() => createDspWorker('selector-dsp-decks'), { recycleAfter: (job) => job.op === 'stretch' || job.op === 'decode' || job.op === 'decodeWindow' })
+  if (!deckClient) deckClient = new DspClient(() => createDspWorker('selector-dsp-decks'), { recycleAfter: (job) => job.op === 'stretch' || job.op === 'deckSource' || job.op === 'decode' || job.op === 'decodeWindow' })
   return deckClient
 }

@@ -51,7 +51,7 @@ export function decoderFactsOf(audio: Partial<Pick<RecordAudio, 'format' | 'size
   return Object.keys(facts).length > 0 ? { facts } : {}
 }
 
-export type DecoderResult = Extract<DecoderMessage, { type: 'decoded' | 'prepared' }>
+export type DecoderResult = Extract<DecoderMessage, { type: 'decoded' | 'decodedInt16' | 'prepared' }>
 
 const abortError = (): DOMException => new DOMException('The decode was cancelled.', 'AbortError')
 
@@ -83,7 +83,7 @@ export class DecoderClient {
   }
 
   /** Runs a job in a helper. Rejects with the helper's message, an AbortError, or `DecoderUnavailableError`. */
-  run<K extends DecoderJob['kind']>(job: DecoderJob & { kind: K }, options: DecoderRunOptions = {}): Promise<Extract<DecoderResult, { type: K extends 'decode' ? 'decoded' : 'prepared' }>> {
+  run<K extends DecoderJob['kind']>(job: DecoderJob & { kind: K }, options: DecoderRunOptions = {}): Promise<Extract<DecoderResult, { type: K extends 'decode' ? 'decoded' | 'decodedInt16' : 'prepared' }>> {
     const bridge = this.bridge()
     if (!bridge) return Promise.reject(new DecoderUnavailableError('there is no decoder bridge in this window'))
     if (options.signal?.aborted) return Promise.reject(abortError())

@@ -1,8 +1,9 @@
 /**
- * One deck as the engine sees it: the worklet that plays the pre-stretched
- * record, its node graph and the automation of its band gains. Shared by the
+ * One deck as the engine sees it: the worklet that plays the record at the
+ * session tempo (from its source window and stretch plan), its node graph and the automation of its band gains. Shared by the
  * live engine and the offline renderer so both run the same code.
  */
+import { deckSourceBuffers, deckSourceBytes, isDeckSourceDetached, type DeckSource } from '@dsp/deckSource'
 import { discardBuffers } from '../audio/discard'
 import { masterBeatOf } from '@core/timeline'
 import { fadeLawOf } from '@core/transition'
@@ -132,23 +133,20 @@ export class DeckChannel {
   }
 
   /**
-   * Hands the audio to the worklet (the arrays are transferred and unusable
-   * afterwards). Resolves once the worklet holds it.
+   * Hands the audio (source window and stretch plan) to the worklet (the arrays
+   * are transferred and unusable afterwards). Resolves once the worklet holds it.
    *
    * Throws, before anything is sent, when the audio cannot be handed over:
    * arrays that were already transferred to another deck are detached (zero
    * frames) and cannot be posted again. The caller must hear about that at
    * once; a deck started without audio plays nothing while looking scheduled.
    */
-  load(channels: Float32Array[]): Promise<void> {
-    if (channels.length === 0 || channels.some((channel) => channel.length === 0)) {
+  load(source: DeckSource): Promise<void> {
+    if (isDeckSourceDetached(source) || source.plan.outLength === 0) {
       throw new Error('The prepared audio of this deck is empty (it was already handed to another deck).')
     }
-    this.audioBytes = channels.reduce((total, channel) => total + channel.byteLength, 0)
-    this.send(
-      { type: 'load', channels, sampleRate: this.prepared.sampleRate, beatFrames: this.prepared.beatFrames },
-      channels.map((channel) => channel.buffer as ArrayBuffer),
-    )
+    this.audioBytes = deckSourceBytes(source)
+    this.send({ type: 'load', source, sampleRate: this.prepared.sampleRate, beatFrames: this.prepared.beatFrames }, deckSourceBuffers(source))
     return new Promise<void>((resolve) => {
       this.loadedResolve = resolve
     })
@@ -216,7 +214,7 @@ export class DeckChannel {
     port.onmessage = (event: MessageEvent<DeckReport>) => {
       if (event.data.type !== 'returned') return
       port.onmessage = null
-      discardBuffers(event.data.channels)
+      discardBuffers(event.data.arrays)
       onReturned?.()
     }
     try {

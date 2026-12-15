@@ -8,6 +8,7 @@
  * nothing but the hashes once it is done.
  */
 import { analyzeStructure } from '@core/structure'
+import { deckSourceArrays, renderDeckSource } from '@dsp/deckSource'
 import type { DecoderStage } from '@shared/decoder'
 import type { SelectorRecord } from '@shared/types'
 import { cutForStretch, type PlaySpan } from '../engine/prepare'
@@ -78,17 +79,23 @@ export async function compareHelperWithRenderer(record: SelectorRecord, targetBp
   setDecodeSampleRate(contextRate)
   try {
     const helperDecoded = await client.run({ kind: 'decode', priority: 'analysis', ...base })
+    if (helperDecoded.type !== 'decoded') throw new Error('the helper answered a Float32 decode with Int16')
     const decodeHelper = await hashAudio(helperDecoded.channels, helperDecoded.sampleRate)
     discardBuffers(helperDecoded.channels)
 
     const stages: DecoderStage[] = []
+    // The Float32 deck source (#16 step 6b), rendered through its plan: the stretched record the deck plays, which
+    // must be the very bits the whole-buffer stretch below gives (the Int16 source is the app's default; its
+    // distance from this one is measured by the 'deck-source' smoke check).
     const helperPrepared = await client.run(
-      { kind: 'prepare', priority: 'deck', ...base, record, play, targetBpm },
+      { kind: 'prepare', priority: 'deck', ...base, record, play, targetBpm, format: 'float32' },
       { onProgress: (stage) => (stages[stages.length - 1] === stage ? undefined : stages.push(stage)) },
     )
     const spanText = JSON.stringify(helperPrepared.span)
-    const prepareHelper = await hashAudio(helperPrepared.channels, helperPrepared.sampleRate, spanText)
-    discardBuffers(helperPrepared.channels)
+    const rendered = renderDeckSource(helperPrepared.source)
+    discardBuffers(deckSourceArrays(helperPrepared.source))
+    const prepareHelper = await hashAudio(rendered, helperPrepared.sampleRate, spanText)
+    discardBuffers(rendered)
 
     // The app window's own path: the same decode, then the deck worker's stretch, as MixEngine did before step 4b.
     const decoded = await loadRecordAudioHere(record.id, record.audio?.importedAt, record.title)

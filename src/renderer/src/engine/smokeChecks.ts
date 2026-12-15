@@ -8,6 +8,7 @@ import { SessionPlanner } from '@core/session'
 import { playabilityOf } from '@core/structure'
 import { primeDropMasterBeat, recordBeatOf } from '@core/timeline'
 import { fadeGain } from '@core/transition'
+import { deckSourceBuffers, stretchedDeckSource } from '@dsp/deckSource'
 import { isolateBand } from '@dsp/filters'
 import { slidingLoudness } from '@dsp/loudness'
 import { detectTransients } from '@dsp/stretch'
@@ -109,7 +110,8 @@ registerSmokeCheck(
     })
     const send = (command: DeckCommand, transfer: Transferable[] = []): void => node.port.postMessage(command, transfer)
     const right = click.slice()
-    send({ type: 'load', channels: [click, right], sampleRate, beatFrames: 24000 }, [click.buffer, right.buffer])
+    const source = stretchedDeckSource([click, right])
+    send({ type: 'load', source, sampleRate, beatFrames: 24000 }, deckSourceBuffers(source))
     // Deliberately not on a render-quantum boundary.
     const at = 12345
     send({ type: 'start', contextFrame: at, bufferFrame: 700 })

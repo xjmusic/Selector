@@ -172,6 +172,7 @@ export async function loadRecordAudio(recordId: RecordId, cacheBust?: string, ti
         },
         options.signal ? { signal: options.signal } : {},
       )
+      if (result.type !== 'decoded') throw new Error('the decode helper answered with Int16 audio')
       // Transferred from the helper: nothing else refers to these arrays.
       return { channels: result.channels, sampleRate: result.sampleRate, durationSec: result.durationSec, owned: true }
     } catch (error) {

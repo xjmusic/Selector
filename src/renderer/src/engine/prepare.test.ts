@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { detectTransients, timeStretch } from '@dsp/stretch'
 import { synthesizeDemoTrack } from '@dsp/synth'
+import { buildDeckSource, renderDeckSource, stretchedDeckSource, type DeckSource } from '@dsp/deckSource'
 import { toMono } from '@dsp/util'
 import { takeSpan } from '@dsp/span'
 import { mixOutEndRecordBeat, playableEndRecordBeat } from '@core/timeline'
@@ -91,15 +92,16 @@ describe('prepareDeckBuffer', () => {
       play: { startRecordBeat: 8, prime: WHOLE },
       targetBpm: 126,
       audio: track,
-      stretch: async (channels, sampleRate, ratio) => timeStretch(channels, sampleRate, ratio),
+      // The Float32 source: what the deck plays is then exactly `timeStretch` of the span.
+      build: async (channels, sampleRate, ratio) => buildDeckSource(channels, sampleRate, ratio, 'float32'),
     })
     // The caller's audio is untouched: only copies go to the stretcher.
     expect(track.channels[0]).toEqual(source[0])
     expect(prepared.sampleRate).toBe(track.sampleRate)
-    expect(prepared.channels).toHaveLength(2)
+    expect(prepared.source.pcm).toHaveLength(2)
     expect(prepared.beatFrames).toBeCloseTo((60 / 126) * track.sampleRate, 9)
 
-    const mono = toMono(prepared.channels)
+    const mono = toMono(renderDeckSource(prepared.source))
     const onsets = Array.from(detectTransients(mono, prepared.sampleRate, Math.round(prepared.beatFrames * 0.4)))
     const toleranceFrames = 0.001 * prepared.sampleRate
     // Beats 16..31 are the drop, 32..39 the outro: a kick on every one of them.
@@ -112,11 +114,11 @@ describe('prepareDeckBuffer', () => {
 
   it('refuses a record without a grid or a start past the end', async () => {
     const audio = { channels: [new Float32Array(1000)], sampleRate: 48000 }
-    const stretch = async (channels: Float32Array[]): Promise<Float32Array[]> => channels
+    const build = async (channels: Float32Array[]): Promise<DeckSource> => stretchedDeckSource(channels)
     const noGrid = { ...record({ bpm: 120, firstBeatSec: 0 }), prep: { markers: [], confirmed: false } }
-    await expect(prepareDeckBuffer({ record: noGrid, play: { startRecordBeat: 0, prime: WHOLE }, targetBpm: 126, audio, stretch })).rejects.toThrow(/no beat grid/)
+    await expect(prepareDeckBuffer({ record: noGrid, play: { startRecordBeat: 0, prime: WHOLE }, targetBpm: 126, audio, build })).rejects.toThrow(/no beat grid/)
     await expect(
-      prepareDeckBuffer({ record: record({ bpm: 120, firstBeatSec: 0 }), play: { startRecordBeat: 64, prime: WHOLE }, targetBpm: 126, audio, stretch }),
+      prepareDeckBuffer({ record: record({ bpm: 120, firstBeatSec: 0 }), play: { startRecordBeat: 64, prime: WHOLE }, targetBpm: 126, audio, build }),
     ).rejects.toThrow(/past the end/)
   })
 
@@ -175,9 +177,9 @@ describe('cutForStretch', () => {
     expect(taken.span).toEqual(copied.span)
     // What the worker does with `skipFrames`: a view from there on is the copy, sample for sample.
     expect(taken.channels[0].subarray(taken.skipFrames)).toEqual(copied.channels[0])
-    const viaCopy = finishPreparedDeck(record(grid), play, 126, copied, timeStretch(copied.channels, 48000, copied.span.ratio))
-    const viaView = finishPreparedDeck(record(grid), play, 126, taken, timeStretch(taken.channels.map((c) => c.subarray(taken.skipFrames)), 48000, taken.span.ratio))
-    expect(viaView.channels[0]).toEqual(viaCopy.channels[0])
+    const viaCopy = finishPreparedDeck(record(grid), play, 126, copied, buildDeckSource(copied.channels, 48000, copied.span.ratio))
+    const viaView = finishPreparedDeck(record(grid), play, 126, taken, buildDeckSource(taken.channels.map((c) => c.subarray(taken.skipFrames)), 48000, taken.span.ratio))
+    expect(renderDeckSource(viaView.source)[0]).toEqual(renderDeckSource(viaCopy.source)[0])
     expect(viaView.beatZeroFrame).toBe(viaCopy.beatZeroFrame)
     expect(viaView.bytes).toBe(viaCopy.bytes)
   })
@@ -291,22 +293,24 @@ describe('the window end (#16, step 3)', () => {
     const prime: PrimeStructure = { preprimeBreakBeat: 8, primeDropBeat: 16, postprimeBreakBeat: 32, mixInBeats: 8, primeBeats: 16, mixOutBeats: beats - 32, postprimeBreakBeats: 8 }
     const windowEnd = windowEndRecordBeat({ prime })
     expect(windowEnd).toBe(40 + LATE_RUNWAY_BEATS)
-    const stretch = async (channels: Float32Array[], sampleRate: number, ratio: number): Promise<Float32Array[]> => timeStretch(channels, sampleRate, ratio)
+    const build = async (channels: Float32Array[], sampleRate: number, ratio: number): Promise<DeckSource> => buildDeckSource(channels, sampleRate, ratio, 'float32')
     const rec = record(track.grid)
-    const windowed = await prepareDeckBuffer({ record: rec, play: { startRecordBeat: 8, prime }, targetBpm: 126, audio: track, stretch })
-    const whole = await prepareDeckBuffer({ record: rec, play: { startRecordBeat: 8, prime: { ...prime, postprimeBreakBeats: undefined } }, targetBpm: 126, audio: track, stretch })
+    const windowed = await prepareDeckBuffer({ record: rec, play: { startRecordBeat: 8, prime }, targetBpm: 126, audio: track, build })
+    const whole = await prepareDeckBuffer({ record: rec, play: { startRecordBeat: 8, prime: { ...prime, postprimeBreakBeats: undefined } }, targetBpm: 126, audio: track, build })
     expect(windowed.key).not.toBe(whole.key)
     expect(windowed.beatZeroFrame).toBe(whole.beatZeroFrame)
     expect(windowed.beatFrames).toBe(whole.beatFrames)
     expect(windowed.bytes).toBeLessThan(whole.bytes)
     // The deck holds the window end and the lead-out beat after it, and no more.
     const last = bufferFrameOfBeat(windowed, (windowEnd as number) + LEAD_OUT_BEATS)
-    expect(Math.abs(windowed.channels[0].length - last)).toBeLessThan(2)
+    expect(Math.abs(windowed.source.plan.outLength - last)).toBeLessThan(2)
+    const windowedAudio = renderDeckSource(windowed.source)
+    const wholeAudio = renderDeckSource(whole.source)
     // Every frame up to the window end is the same as the whole record's.
     const heard = Math.ceil(bufferFrameOfBeat(windowed, windowEnd as number))
     let worst = 0
     for (let c = 0; c < 2; c++) {
-      for (let i = 0; i < heard; i++) worst = Math.max(worst, Math.abs(windowed.channels[c][i] - whole.channels[c][i]))
+      for (let i = 0; i < heard; i++) worst = Math.max(worst, Math.abs(windowedAudio[c][i] - wholeAudio[c][i]))
     }
     expect(worst).toBeLessThan(1e-6)
   }, 30_000)
@@ -365,15 +369,15 @@ describe('a window decoded on its own (#16, step 4)', () => {
     const short = primeOf(160, 8)
     const play = { startRecordBeat: 32, prime: { ...short, mixOutBeats: 32 } }
     const rec = record(track.grid)
-    const stretch = async (channels: Float32Array[], sampleRate: number, ratio: number): Promise<Float32Array[]> => timeStretch(channels, sampleRate, ratio)
-    const whole = await prepareDeckBuffer({ record: rec, play, targetBpm: 126, audio: decodeWav(file), stretch })
+    const build = async (channels: Float32Array[], sampleRate: number, ratio: number): Promise<DeckSource> => buildDeckSource(channels, sampleRate, ratio, 'float32')
+    const whole = await prepareDeckBuffer({ record: rec, play, targetBpm: 126, audio: decodeWav(file), build })
     const seconds = playSpanSeconds(rec, play)!
     const window = await decodePcmWindow(memoryRangeReader(file, 4093), (layout) => frameSpan(seconds.fromSec, seconds.toSec, layout.sampleRate, layout.frames), { maxChannels: 2 })
-    const windowed = await prepareDeckBuffer({ record: rec, play, targetBpm: 126, audio: window, stretch })
+    const windowed = await prepareDeckBuffer({ record: rec, play, targetBpm: 126, audio: window, build })
     expect(windowed.key).toBe(whole.key)
     expect(windowed.beatZeroFrame).toBe(whole.beatZeroFrame)
     expect(windowed.beatFrames).toBe(whole.beatFrames)
-    expectSameChannels(windowed.channels, whole.channels)
+    expectSameChannels(renderDeckSource(windowed.source), renderDeckSource(whole.source))
   }, 30_000)
 
   it('refuses a window that does not hold its span rather than stretch from the wrong place', () => {

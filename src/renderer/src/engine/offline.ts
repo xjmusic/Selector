@@ -7,6 +7,7 @@
  */
 import { playEndMasterBeat, playStartMasterBeat } from '@core/timeline'
 import type { Band, Play, PlayId, RecordAnalysis, RecordId, SelectorRecord, Transition } from '@shared/types'
+import { stretchedDeckSource, type DeckSourceFormat } from '@dsp/deckSource'
 import { loadRecordAudio } from '../audio/decode'
 import { getDspClient, type DspClient } from '../audio/dspClient'
 import { createClock } from './clock'
@@ -33,6 +34,12 @@ export interface OfflineRenderInput {
   /** Where decoded audio comes from; defaults to the library. */
   loadAudio?: (record: SelectorRecord) => Promise<{ channels: readonly Float32Array[]; sampleRate: number }>
   dsp?: DspClient
+  /**
+   * What the decks hold (#16 step 6b): 'int16' (default, what the app plays) or 'float32' source plus the stretch
+   * plan, or 'stretched' — the whole stretched Float32 buffer `timeStretch` makes, as every deck held before step 6b
+   * (read through an identity plan). 'float32' and 'stretched' must render the very same samples (the null test).
+   */
+  deckSource?: DeckSourceFormat | 'stretched'
   /** 0..1 over preparation (the render itself is quick). */
   onProgress?: (fraction: number) => void
 }
@@ -100,16 +107,18 @@ export async function renderMixOffline(input: OfflineRenderInput): Promise<Offli
     const record = input.records.find((r) => r.id === play.recordId)
     if (!record) throw new Error(`renderMixOffline: record ${play.recordId} of play ${play.id} is not in the given records.`)
     const audio = await loadAudio(record)
+    const onProgress = (fraction: number): void => input.onProgress?.((i + fraction) / heard.length)
+    const mode = input.deckSource ?? 'int16'
     const prepared = await prepareDeckBuffer({
       record,
       play,
       targetBpm,
       audio,
-      stretch: (cut, rate, ratio) =>
-        dsp.stretch(
-          { channels: cut, sampleRate: rate, ratio },
-          { onProgress: (fraction) => input.onProgress?.((i + fraction) / heard.length) },
-        ),
+      ...(mode === 'stretched' ? {} : { format: mode }),
+      build: async (cut, rate, ratio, format) =>
+        mode === 'stretched'
+          ? stretchedDeckSource(await dsp.stretch({ channels: cut, sampleRate: rate, ratio }, { onProgress }))
+          : dsp.deckSource({ channels: cut, sampleRate: rate, ratio, format }, { onProgress }),
     })
     const channel = new DeckChannel(context, { play, prepared, analysis: lookup(play.recordId) ?? null, clock })
     channel.graph.output.connect(master.input)
@@ -117,7 +126,7 @@ export async function renderMixOffline(input: OfflineRenderInput): Promise<Offli
     channel.outgoing = input.transitions.find((t) => t.fromPlayId === play.id)
     channel.applyAutomation(0)
     // The worklet must hold the audio before rendering begins; offline there is no "later".
-    await channel.load(prepared.channels)
+    await channel.load(prepared.source)
     channel.schedule()
     channel.setEnd(play)
     if (input.stems) {
