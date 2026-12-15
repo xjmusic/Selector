@@ -56,6 +56,27 @@ async function measurePeak(channels: readonly Float32Array[], isCancelled: () =>
   return peak
 }
 
+/**
+ * Auditions that hold decoded audio right now, for the memory probe (`auditionBytes`). An audition is in here only
+ * between a finished `load` and the next `load` or `dispose`, so the set never keeps one alive that would be gone.
+ */
+const holding = new Set<Audition>()
+
+/** Audition loads decoding right now (debug only: the memory probe reports them, since the decoder's memory is invisible). */
+let decoding = 0
+
+/** True while an audition is decoding its record (debug only: the memory measurements ask). */
+export function isAuditionDecoding(): boolean {
+  return decoding > 0
+}
+
+/** Bytes of decoded audio the Prepare screen's auditions hold (debug only: the memory measurements ask). */
+export function auditionBytes(): number {
+  let bytes = 0
+  for (const audition of holding) for (const channel of audition.loaded?.channels ?? []) bytes += channel.byteLength
+  return bytes
+}
+
 export class Audition {
   private context: AudioContext | null = null
   private buffer: AudioBuffer | null = null
@@ -145,7 +166,14 @@ export class Audition {
     this.pause()
     this.buffer = null
     this.audio = null
-    const decoded = await loadRecordAudio(recordId, cacheBust, title)
+    holding.delete(this)
+    decoding++
+    let decoded: Awaited<ReturnType<typeof loadRecordAudio>>
+    try {
+      decoded = await loadRecordAudio(recordId, cacheBust, title)
+    } finally {
+      decoding--
+    }
     if (stale()) return null
     const length = decoded.channels[0].length
     const buffer = new AudioBuffer({ length, numberOfChannels: decoded.channels.length, sampleRate: decoded.sampleRate })
@@ -162,6 +190,7 @@ export class Audition {
     if (stale()) return null
     this.buffer = buffer
     this.audio = { channels, sampleRate: decoded.sampleRate, durationSec: decoded.durationSec, peak }
+    holding.add(this)
     this.offsetSec = Math.min(this.offsetSec, decoded.durationSec)
     this.emit()
     return this.audio
@@ -335,6 +364,7 @@ export class Audition {
     this.loadToken++
     this.buffer = null
     this.audio = null
+    holding.delete(this)
     this.listeners.clear()
     const context = this.context
     this.context = null

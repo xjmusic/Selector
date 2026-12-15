@@ -1,7 +1,7 @@
 // Generates a realistic "DJ's folder": synthesized dance tracks at a known tempo, first-beat offset and section
 // structure, encoded across the formats real libraries hold, plus the junk a folder import must cope with.
 //
-//   node scripts/gen-fixture.mjs <outDir> [--quick]
+//   node scripts/gen-fixture.mjs <outDir> [--quick | --long]
 //
 // Needs ffmpeg on PATH. Writes <outDir>/DJ Music/… and <outDir>/truth.json:
 //   { tracks: [{ file, kind, bpm, title, artist, … , expect: { title, artists } }],   what must be imported, and as what
@@ -9,17 +9,25 @@
 //     ignored: [file] }                                                                what must be passed over silently
 // Deterministic (seeded noise). --quick gives every track the short arrangement (about 2 minutes each).
 //
-// A development tool: scripts/verify-formats.mjs imports this folder into the built app and checks the result
-// against truth.json. Nothing it writes belongs in the repository.
+// --long writes the 10-minute reference crate of issue #16 instead (and none of the junk): nine records, one per
+// format the deck path decodes (MP3 CBR 320 and V0, M4A AAC 256, FLAC 16/44.1 and 24/48, Ogg Vorbis, Ogg Opus,
+// WAV 16/44.1, AIFF 16/44.1), each exactly 10:00 long at 124–128 BPM with the same arrangement: Preprime Break at
+// about 1:30, Prime Drop at about 2:30, Postprime Break at about 6:00 and a labelled Drop at about 6:45 (on the
+// nearest 4-bar phrase at the record's tempo). Every track in truth.json then also carries `structure`: the grid,
+// the labels as record beats and the Prime Drop, so a script can confirm the records without a human.
+//
+// A development tool: scripts/verify-formats.mjs and scripts/verify-memory.mjs import this folder into the built
+// app and check the result against truth.json. Nothing it writes belongs in the repository.
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 const args = process.argv.slice(2)
 const quick = args.includes('--quick')
+const long = args.includes('--long')
 const out = args.find((arg) => !arg.startsWith('--'))
-if (!out) {
-  console.error('usage: node scripts/gen-fixture.mjs <outDir> [--quick]')
+if (!out || (quick && long)) {
+  console.error('usage: node scripts/gen-fixture.mjs <outDir> [--quick | --long]')
   process.exit(1)
 }
 try {
@@ -41,7 +49,7 @@ const T = {
 }
 const NOTE = (semi) => 55 * 2 ** (semi / 12) // A1 = 55 Hz
 // name: relative output path; enc: ffmpeg audio args; tags: metadata; art: embed cover
-const tracks = [
+const formatTracks = [
   { id:'t01', bpm:124, off:0.000, tpl:'long', sr:44100, ch:2, root:0,  artist:'Dj Fixture', title:'Night Drive (Extended Mix)', album:'Fixture EP', file:'House/01 - Dj Fixture - Night Drive (Extended Mix).mp3', enc:['-c:a','libmp3lame','-b:a','320k','-id3v2_version','3'], art:true, kind:'MP3 320 CBR, ID3v2.3 + art, 44.1k' },
   { id:'t02', bpm:128, off:0.120, tpl:'long', sr:44100, ch:2, root:3,  artist:'Ana Límon', title:'Café del Sol (Original Mix)', album:'Été Éternel', file:'House/02 - Ana Límon - Café del Sol (Original Mix).mp3', enc:['-c:a','libmp3lame','-q:a','0','-id3v2_version','4'], art:true, kind:'MP3 V0 VBR, ID3v2.4 + art, 44.1k' },
   { id:'t03', bpm:126, off:0.050, tpl:'long', sr:44100, ch:2, root:5,  artist:'Kiko & The Fixtures', title:'Sorry I Am Early', album:'iTunes Purchases', file:'House/Kiko & The Fixtures - Sorry I Am Early.m4a', enc:['-c:a','aac','-b:a','256k'], art:true, kind:'AAC 256 .m4a, iTunes tags + art, 44.1k' },
@@ -58,14 +66,60 @@ const tracks = [
   { id:'t13', bpm:123, off:0.000, tpl:'short',sr:44100, ch:2, root:5,  artist:'Apple Lossless Al', title:'Cannot Play Yet', album:'ALAC', file:'House/Apple Lossless Al - Cannot Play Yet.m4a', enc:['-c:a','alac'], art:false, kind:'ALAC .m4a (unsupported)', expectSkip:'unsupported' },
 ]
 
+// ---- The 10-minute reference crate (--long) --------------------------------------------------------------------
+
+const LONG_SEC = 600
+/** Where the labels of the reference crate fall, in seconds: Preprime Break, Prime Drop, Postprime Break, the Drop after it. */
+const LONG_LABEL_SEC = [90, 150, 360, 405]
+/** The nearest whole 4-bar phrase to a time, at a tempo: labels on phrase lines are what a human would set. */
+const phraseBars = (sec, bpm) => Math.max(4, 4 * Math.round((sec * bpm) / 240 / 4))
+/**
+ * The reference arrangement at a tempo: [name, bars, kick, bass, hat, clap, pad, lead] like the templates above,
+ * plus the labels it carries. The music ends on the last whole bar before 10:00; the rest of the file is silence.
+ */
+function longArrangement(bpm, off) {
+  const [preprime, prime, postprime, drop] = LONG_LABEL_SEC.map((sec) => phraseBars(sec, bpm))
+  const totalBars = Math.floor(((LONG_SEC - off - 0.5) * bpm) / 240)
+  const outro = 32
+  const secs = [
+    ['intro', preprime / 2, 1, 0, 1, 0, 0.15, 0],
+    ['groove', preprime - preprime / 2, 1, 1, 1, 1, 0.15, 0],
+    ['break1', prime - preprime, 0, 0, 0, 0, 0.8, 0],
+    ['drop1', postprime - prime, 1, 1, 1, 1, 0.25, 1],
+    ['break2', drop - postprime, 0, 0, 1, 0, 0.8, 0],
+    ['drop2', totalBars - outro - drop, 1, 1, 1, 1, 0.25, 1],
+    ['outro', outro, 1, 1, 1, 0, 0.1, 0],
+  ]
+  const markers = [
+    { beat: preprime * 4, kind: 'break', label: 'Preprime Break' },
+    { beat: prime * 4, kind: 'drop', label: 'Prime Drop' },
+    { beat: postprime * 4, kind: 'break', label: 'Postprime Break' },
+    { beat: drop * 4, kind: 'drop', label: 'Drop' },
+  ]
+  return { secs, durationSec: LONG_SEC, structure: { grid: { bpm, firstBeatSec: off }, markers, primeDropBeat: prime * 4 } }
+}
+const crate = (id, bpm, off, sr, root, artist, title, file, enc, kind) => ({ id, bpm, off, sr, ch: 2, root, artist, title, album: 'Reference Crate', file, enc, art: false, kind, ...longArrangement(bpm, off) })
+const longTracks = [
+  crate('r01', 124, 0.000, 44100, 0, 'Reference', 'Ten Minutes MP3 320', 'Reference/01 Reference - Ten Minutes MP3 320.mp3', ['-c:a', 'libmp3lame', '-b:a', '320k', '-id3v2_version', '3'], 'MP3 CBR 320, 44.1k'),
+  crate('r02', 125, 0.120, 44100, 3, 'Reference', 'Ten Minutes MP3 V0', 'Reference/02 Reference - Ten Minutes MP3 V0.mp3', ['-c:a', 'libmp3lame', '-q:a', '0', '-id3v2_version', '4'], 'MP3 VBR V0, 44.1k'),
+  crate('r03', 126, 0.050, 44100, 5, 'Reference', 'Ten Minutes M4A', 'Reference/03 Reference - Ten Minutes M4A.m4a', ['-c:a', 'aac', '-b:a', '256k'], 'M4A AAC 256, 44.1k'),
+  crate('r04', 127, 0.000, 44100, 7, 'Reference', 'Ten Minutes FLAC 16', 'Reference/04 Reference - Ten Minutes FLAC 16.flac', ['-c:a', 'flac'], 'FLAC 16/44.1'),
+  crate('r05', 128, 0.200, 48000, 2, 'Reference', 'Ten Minutes FLAC 24', 'Reference/05 Reference - Ten Minutes FLAC 24.flac', ['-c:a', 'flac', '-sample_fmt', 's32', '-bits_per_raw_sample', '24'], 'FLAC 24/48'),
+  crate('r06', 124, 0.080, 44100, 10, 'Reference', 'Ten Minutes Vorbis', 'Reference/06 Reference - Ten Minutes Vorbis.ogg', ['-c:a', 'libvorbis', '-q:a', '6'], 'Ogg Vorbis q6, 44.1k'),
+  crate('r07', 126, 0.000, 48000, 4, 'Reference', 'Ten Minutes Opus', 'Reference/07 Reference - Ten Minutes Opus.ogg', ['-c:a', 'libopus', '-b:a', '192k'], 'Ogg Opus 192, 48k'),
+  crate('r08', 127, 0.150, 44100, 8, 'Reference', 'Ten Minutes WAV', 'Reference/08 Reference - Ten Minutes WAV.wav', ['-c:a', 'pcm_s16le'], 'WAV 16/44.1'),
+  crate('r09', 125, 0.000, 44100, 1, 'Reference', 'Ten Minutes AIFF', 'Reference/09 Reference - Ten Minutes AIFF.aiff', ['-c:a', 'pcm_s16be', '-write_id3v2', '1'], 'AIFF 16/44.1'),
+]
+const tracks = long ? longTracks : formatTracks
+
 function rng(seed) { let s = seed >>> 0; return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296 * 2 - 1 } }
 
 function synth(tr) {
   const { bpm, off, sr, ch } = tr
-  const secs = T[quick ? 'short' : tr.tpl]
+  const secs = tr.secs ?? T[quick ? 'short' : tr.tpl]
   const beatSec = 60 / bpm
   const totalBars = secs.reduce((a, s) => a + s[1], 0)
-  const n = Math.round((off + totalBars * 4 * beatSec + 1.0) * sr)
+  const n = Math.round((tr.durationSec ?? off + totalBars * 4 * beatSec + 1.0) * sr)
   const L = new Float32Array(n), R = ch === 2 ? new Float32Array(n) : null
   const noise = rng(1234 + bpm)
   // bar -> section lookup
@@ -154,13 +208,15 @@ for (const tr of tracks) {
       // What the library must show: the tags where the file has them, else what the file name gives away.
       expect: tr.notags ? tr.fromName : { title: tr.title, artists: [tr.artist] },
       sections,
+      ...(tr.structure ? { structure: tr.structure } : {}),
     })
   }
   console.log(`${tr.id} ${tr.kind} ${(durationSec / 60).toFixed(2)} min  (${Date.now() - t0} ms)`)
 }
 
-// What a real folder also holds, and what must happen to each.
+// What a real folder also holds, and what must happen to each. The reference crate is records only.
 const junk = (file, content, reason) => {
+  if (long) return join(out, '_unused')
   const path = join(folder, file)
   mkdirSync(dirname(path), { recursive: true })
   if (content !== null) writeFileSync(path, content)
@@ -168,7 +224,7 @@ const junk = (file, content, reason) => {
   else truth.ignored.push(file)
   return path
 }
-copyFileSync(cover, junk('House/cover.jpg', null, 'not-audio'))
+if (!long) copyFileSync(cover, junk('House/cover.jpg', null, 'not-audio'))
 junk('Techno/tracklist notes.txt', 'Friday set:\n1. Peak Hour\n2. Lossless Purchase\n', 'not-audio')
 junk('friday set.m3u', '#EXTM3U\nHouse/01 - Dj Fixture - Night Drive (Extended Mix).mp3\n', 'not-audio')
 junk('New Downloads (Dec)/zero byte download.mp3', Buffer.alloc(0), 'empty')
@@ -178,7 +234,7 @@ junk(
   'damaged',
 )
 // The same bytes as a track above, under the name a second download gets.
-copyFileSync(join(folder, tracks[0].file), junk('New Downloads (Dec)/Night Drive (Extended Mix) (1).mp3', null, 'duplicate'))
+if (!long) copyFileSync(join(folder, tracks[0].file), junk('New Downloads (Dec)/Night Drive (Extended Mix) (1).mp3', null, 'duplicate'))
 junk('.DS_Store', Buffer.from([0, 0, 0, 1, 0x42, 0x75, 0x64, 0x31]), null)
 junk('House/.DS_Store', Buffer.from([0, 0, 0, 1, 0x42, 0x75, 0x64, 0x31]), null)
 junk('Techno/Thumbs.db', Buffer.alloc(64, 7), null)

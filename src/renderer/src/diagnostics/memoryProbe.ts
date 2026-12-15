@@ -1,0 +1,224 @@
+/**
+ * The memory probe: what scripts/verify-memory.mjs drives and reads over the DevTools protocol.
+ *
+ * Installed only when the main process says so (`AppInfo.memoryProbe`, set by SELECTOR_MEMORY_PROBE=1 on a throwaway
+ * SELECTOR_USER_DATA), and loaded as a chunk of its own, so a normal run neither evaluates nor pays for any of it.
+ *
+ * Sampling runs here, in the page, rather than one DevTools round trip per sample: each `diagnostics.getMemory()`
+ * is paired with the engine's breakdown taken at the same moment, which is what lets the report say what the
+ * renderer held at its peak. The page's own thread being busy delays a sample; the report shows the largest gap.
+ *
+ * The session is driven through the same actions the Perform screen's buttons call (`sessionActions`), and the
+ * structure is accepted the way "Accept suggestions" saves it (`refreshForGrid`, then `savePrep`), so what is
+ * measured is the app's own code path, not a stand-in for it.
+ */
+import { decodedAudioBytes, isDecodingForAnalysis, refreshForGrid, releaseDecodedAudio } from '../audio/analysisService'
+import { chooseCueDevice, cueCandidates, refreshOutputDevices, useOutputDevices } from '../audio/outputDevices'
+import type { EngineMemorySnapshot } from '../engine/MixEngine'
+import { auditionBytes, isAuditionDecoding } from '../prepare/audition'
+import { engineMemorySnapshot, getSessionController, sessionActions, useSession } from '../session/store'
+import { useLibrary } from '../state/library'
+import { useNav, type Screen } from '../state/nav'
+import type { BeatGrid, MarkerKind, ProcessMemorySample, RecordId } from '@shared/types'
+
+/** Everything the probe knows about memory at one moment. */
+export interface ProbeSample {
+  /** Main-process clock of the metrics (`ProcessMemorySample.atMs`). */
+  atMs: number
+  /** The app window's renderer: where the engine, its workers and the AudioWorklet live. */
+  renderer: { privateBytes?: number; workingSetBytes: number } | null
+  /** Sums over every process of the app. */
+  all: { privateBytes?: number; workingSetBytes: number }
+  /** Per process type ('Browser', 'GPU', 'Utility: <service>', 'Tab' for other windows). */
+  others: Record<string, { privateBytes?: number; workingSetBytes: number }>
+  engine: EngineMemorySnapshot | null
+  analysisDecodedBytes: number
+  auditionBytes: number
+  /** Decodes outside the engine in flight: Chromium's working memory for them is in the renderer but nowhere to be seen. */
+  decodingElsewhere: { analysis: boolean; audition: boolean }
+  session: { status: string; currentPlayId: string | null; upcomingPlayId: string | null; outgoingPlayId: string | null; alert: string | null }
+  screen: Screen
+}
+
+/** A labelled record of the reference crate, as scripts/gen-fixture.mjs --long writes it to truth.json. */
+export interface ProbeStructure {
+  recordId: RecordId
+  grid: BeatGrid
+  markers: { beat: number; kind: MarkerKind; label?: string }[]
+  primeDropBeat: number
+}
+
+export interface MemoryProbe {
+  /** The breakdown right now, without the process figures. */
+  snapshot(): Pick<ProbeSample, 'engine' | 'analysisDecodedBytes' | 'auditionBytes' | 'decodingElsewhere'>
+  startSampling(intervalMs: number): void
+  stopSampling(): void
+  /** Samples taken since the last drain (oldest first), and forgets them. */
+  drain(): ProbeSample[]
+  /** Lets go of the decoded record the analysis keeps for grid nudges, as a session start does. */
+  releaseDecoded(): void
+  /** Accepts the ground-truth structure of each record and confirms it; one line per record that could not be. */
+  acceptStructure(records: ProbeStructure[]): Promise<string[]>
+  start(playlistId: string): Promise<{ ok: boolean; reason?: string }>
+  reroll(): { ok: boolean; reason?: string }
+  stop(): void
+  /** The session as the Perform screen shows it, in brief. */
+  session(): ProbeSample['session'] & { plays: number; log: string[] }
+  /** Output devices, and the ones that could be a cue output. */
+  outputs(): Promise<{ devices: string[]; cueCandidates: string[]; mainSinkId: string }>
+  /** Chooses the cue output by label (null: none). */
+  setCue(label: string | null): Promise<boolean>
+  go(screen: Screen, recordId?: RecordId): void
+}
+
+declare global {
+  interface Window {
+    __selectorMemoryProbe?: MemoryProbe
+  }
+}
+
+const sumOf = (samples: readonly ProcessMemorySample[]): { privateBytes?: number; workingSetBytes: number } => {
+  let workingSetBytes = 0
+  let privateBytes: number | undefined
+  for (const sample of samples) {
+    workingSetBytes += sample.workingSetBytes
+    if (sample.privateBytes !== undefined) privateBytes = (privateBytes ?? 0) + sample.privateBytes
+  }
+  return privateBytes === undefined ? { workingSetBytes } : { privateBytes, workingSetBytes }
+}
+
+function sessionBrief(): ProbeSample['session'] {
+  const view = useSession.getState()
+  return {
+    status: view.status,
+    currentPlayId: view.currentPlayId,
+    upcomingPlayId: view.upcomingPlayId,
+    outgoingPlayId: view.outgoingPlayId,
+    alert: view.alert ? `${view.alert.code}: ${view.alert.message}` : null,
+  }
+}
+
+const breakdown = (): Pick<ProbeSample, 'engine' | 'analysisDecodedBytes' | 'auditionBytes' | 'decodingElsewhere'> => ({
+  engine: engineMemorySnapshot(),
+  analysisDecodedBytes: decodedAudioBytes(),
+  auditionBytes: auditionBytes(),
+  decodingElsewhere: { analysis: isDecodingForAnalysis(), audition: isAuditionDecoding() },
+})
+
+export function installMemoryProbe(): void {
+  let samples: ProbeSample[] = []
+  let timer: ReturnType<typeof setInterval> | undefined
+  let inFlight = false
+
+  const sampleOnce = async (): Promise<void> => {
+    // One request at a time: a backlog would bunch samples together after a stall instead of showing the stall.
+    if (inFlight) return
+    inFlight = true
+    try {
+      const processes = await window.selector.diagnostics.getMemory()
+      const own = processes.find((process) => process.appWindow)
+      const byKind = new Map<string, ProcessMemorySample[]>()
+      for (const process of processes) {
+        if (process === own) continue
+        const key = process.type === 'Utility' && process.name ? `Utility: ${process.name}` : process.type
+        byKind.set(key, [...(byKind.get(key) ?? []), process])
+      }
+      const others: ProbeSample['others'] = Object.fromEntries([...byKind].map(([key, group]) => [key, sumOf(group)]))
+      samples.push({
+        atMs: processes[0]?.atMs ?? Date.now(),
+        renderer: own ? (own.privateBytes !== undefined ? { privateBytes: own.privateBytes, workingSetBytes: own.workingSetBytes } : { workingSetBytes: own.workingSetBytes }) : null,
+        all: sumOf(processes),
+        others,
+        ...breakdown(),
+        session: sessionBrief(),
+        screen: useNav.getState().screen,
+      })
+    } catch (error) {
+      console.warn('[memory-probe] a sample failed', error)
+    } finally {
+      inFlight = false
+    }
+  }
+
+  const probe: MemoryProbe = {
+    snapshot: breakdown,
+    startSampling(intervalMs) {
+      if (timer !== undefined) clearInterval(timer)
+      timer = setInterval(() => void sampleOnce(), Math.max(10, intervalMs))
+      void sampleOnce()
+    },
+    stopSampling() {
+      if (timer !== undefined) clearInterval(timer)
+      timer = undefined
+    },
+    drain() {
+      const taken = samples
+      samples = []
+      return taken
+    },
+    releaseDecoded: releaseDecodedAudio,
+    async acceptStructure(records) {
+      const problems: string[] = []
+      for (const truth of records) {
+        try {
+          const record = useLibrary.getState().library.records.find((r) => r.id === truth.recordId)
+          if (!record) throw new Error('not in the library')
+          // Per-beat energies are measured on the grid; bring the analysis onto the one being confirmed, as "Accept suggestions" does.
+          await refreshForGrid(truth.recordId, truth.grid)
+          const markers = truth.markers.map((marker, index) => ({ id: `truth-${index}`, beat: marker.beat, kind: marker.kind, ...(marker.label ? { label: marker.label } : {}) }))
+          const prime = markers.find((marker) => marker.kind === 'drop' && marker.beat === truth.primeDropBeat)
+          if (!prime) throw new Error(`no Drop on the Prime Drop beat ${truth.primeDropBeat}`)
+          await window.selector.library.savePrep(truth.recordId, {
+            grid: truth.grid,
+            meter: { beatsPerBar: 4, beatUnit: 4, downbeatOffset: 0 },
+            markers,
+            primeDropMarkerId: prime.id,
+            confirmed: true,
+          })
+        } catch (error) {
+          problems.push(`${truth.recordId}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      return problems
+    },
+    start: async (playlistId) => {
+      const result = await sessionActions.start(playlistId)
+      return result.ok ? { ok: true } : { ok: false, reason: result.reason }
+    },
+    reroll: () => {
+      const result = sessionActions.reroll()
+      return result.ok ? { ok: true } : { ok: false, reason: result.reason }
+    },
+    stop: () => sessionActions.stop(),
+    session: () => {
+      const view = useSession.getState()
+      return { ...sessionBrief(), plays: view.session.plays.length, log: view.session.log.map((entry) => `${entry.kind}: ${entry.message}`) }
+    },
+    async outputs() {
+      await refreshOutputDevices()
+      const state = useOutputDevices.getState()
+      return {
+        devices: state.devices.map((device) => device.label),
+        cueCandidates: cueCandidates(state.devices, state.sinkId).map((device) => device.label),
+        mainSinkId: state.sinkId,
+      }
+    },
+    async setCue(label) {
+      if (label === null) {
+        await chooseCueDevice(null)
+        return true
+      }
+      const state = useOutputDevices.getState()
+      const device = cueCandidates(state.devices, state.sinkId).find((candidate) => candidate.label === label)
+      if (!device) return false
+      await chooseCueDevice(device)
+      return true
+    },
+    go(screen, recordId) {
+      useNav.getState().go(screen, recordId ? { recordId } : undefined)
+    },
+  }
+  // Created now so the session store follows the settings before the first command, as it does once a screen asked for it.
+  getSessionController()
+  window.__selectorMemoryProbe = probe
+}

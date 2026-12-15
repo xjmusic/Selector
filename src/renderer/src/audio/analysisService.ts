@@ -204,11 +204,29 @@ export function releaseDecodedAudio(): void {
   decodedTimer = undefined
 }
 
+/** Decodes for analysis in flight (debug only: the memory probe reports them, since the decoder's memory is invisible). */
+let decodesInFlight = 0
+
+/** Bytes of the decoded record kept for grid nudges, 0 when none is (debug only: the memory measurements ask). */
+export function decodedAudioBytes(): number {
+  return decoded ? decoded.audio.channels.reduce((total, channel) => total + channel.byteLength, 0) : 0
+}
+
+/** True while the analysis service is decoding a file (debug only: the memory measurements ask). */
+export function isDecodingForAnalysis(): boolean {
+  return decodesInFlight > 0
+}
+
 async function decodedAudioOf(record: SelectorRecord): Promise<LoadedAudio> {
   const key = `${record.id}|${record.audio?.importedAt ?? ''}`
   if (decoded?.key !== key) {
     decoded = null
-    decoded = { key, audio: await loadRecordAudio(record.id, record.audio?.importedAt, record.title) }
+    decodesInFlight++
+    try {
+      decoded = { key, audio: await loadRecordAudio(record.id, record.audio?.importedAt, record.title) }
+    } finally {
+      decodesInFlight--
+    }
   }
   if (decodedTimer !== undefined) clearTimeout(decodedTimer)
   decodedTimer = setTimeout(() => {

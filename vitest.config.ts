@@ -12,7 +12,8 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts'],
+    // scripts/*.test.mjs: the arithmetic of the measurement scripts (memory-report.mjs), which is logic like any other.
+    include: ['src/**/*.test.ts', 'scripts/**/*.test.mjs'],
     testTimeout: 30000,
   },
 })

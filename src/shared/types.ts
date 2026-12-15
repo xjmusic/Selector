@@ -787,3 +787,26 @@ export interface SyncProgress {
   message?: string
   newRecords?: number
 }
+
+// ---------------------------------------------------------------------------
+// Diagnostics
+// ---------------------------------------------------------------------------
+
+/**
+ * Memory of one process of the app at one moment, from Electron's `app.getAppMetrics()` in the main process (the
+ * renderer cannot ask for it). Bytes, not the kilobytes Electron reports, so nobody has to remember the unit.
+ */
+export interface ProcessMemorySample {
+  /** `Date.now()` in the main process when the metrics were read. */
+  atMs: number
+  /** Chromium's process type: 'Browser' (the main process), 'Tab' (a window), 'GPU', 'Utility' (the audio service among others), … */
+  type: string
+  /** For a 'Utility' process, the service it runs (e.g. 'Audio Service'); absent otherwise. */
+  name?: string
+  pid: number
+  /** True for the renderer of the app's own window, the process the audio engine lives in. */
+  appWindow?: boolean
+  workingSetBytes: number
+  /** Memory the process alone has committed. Windows only: what paging pressure is measured by there. */
+  privateBytes?: number
+}

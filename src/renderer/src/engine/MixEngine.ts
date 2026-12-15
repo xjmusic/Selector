@@ -34,7 +34,10 @@ import {
   userGainFor,
   type MasterBus,
 } from './graph'
+import { engineMemoryTotals, type EngineMemorySnapshot, type PreparationMemory } from './memorySnapshot'
 import { cutForStretch, finishPreparedDeck, prepareKey, type CutForStretch, type PreparedDeck } from './prepare'
+
+export type { EngineMemorySnapshot, PreparationMemory } from './memorySnapshot'
 
 /** Shortest time between `start()` and master beat 0: room to get the first deck's start message to the audio thread. */
 export const MIN_START_LEAD_SEC = 0.15
@@ -157,6 +160,8 @@ interface PrepareJob {
   abort: AbortController
   users: number
   progress: Set<(fraction: number) => void>
+  /** What the job holds, for `memorySnapshot`; a few assignments per preparation, read only when asked. */
+  memory: PreparationMemory
 }
 
 interface DeckSlot {
@@ -248,6 +253,8 @@ export class MixEngine {
   private watchdogTimer: ReturnType<typeof setInterval> | undefined
   /** Chained so two device switches in quick succession are applied in the order they were asked for. */
   private sinkChange: Promise<void> = Promise.resolve()
+  /** Released decks whose worklet has not handed their audio back yet (it holds it until then); see `memorySnapshot`. */
+  private readonly draining = new Set<DeckChannel>()
 
   constructor(options: MixEngineOptions = {}) {
     this.clockFallback = options.clockFallback ?? (() => 'none')
@@ -465,6 +472,8 @@ export class MixEngine {
     this.context = null
     this.initPromise = null
     await context?.close().catch(() => undefined)
+    // A closed context's worklet answers nothing more; whatever it held went with it.
+    this.draining.clear()
   }
 
   // --- clock --------------------------------------------------------------------
@@ -704,13 +713,26 @@ export class MixEngine {
     if (!job) {
       const abort = new AbortController()
       const progress = new Set<(fraction: number) => void>()
+      const memory: PreparationMemory = {
+        recordId: record.id,
+        title: record.title,
+        format: record.audio?.format ?? 'unknown',
+        stage: 'queued',
+        fileBytes: 0,
+        decodedBytes: 0,
+      }
       // Room is made before the new audio is built rather than after: the build itself peaks at about three times
       // the size of the result (decoded record, cut, stretched), on top of whatever is being kept.
       this.trimSpares(MAX_PREPARED_ENTRIES - 1)
       const build = async (): Promise<PreparedDeck> => {
         // The decoded record (about 160 MB for seven minutes) is only needed as the stretcher's input. It is handed
         // to the worker itself, never copied here, and goes when that worker is replaced after the job.
+        memory.stage = 'decoding'
+        memory.fileBytes = record.audio?.sizeBytes ?? 0
         const audio = await this.loadAudio(record)
+        // The file's bytes are gone once decoded (they are handed to the decoder, which consumes them).
+        memory.fileBytes = 0
+        memory.decodedBytes = audio.channels.reduce((total, channel) => total + channel.byteLength, 0)
         let cut: CutForStretch
         try {
           // Audio decoded for this deck alone goes to the stretcher as it is; anything else is copied first.
@@ -726,6 +748,7 @@ export class MixEngine {
           throw new DOMException('Preparation was cancelled.', 'AbortError')
         }
         for (const listener of progress) listener(LOAD_SHARE)
+        memory.stage = 'stretching'
         const channels = await this.dsp.stretch(
           { channels: cut.channels, sampleRate: cut.sampleRate, ratio: cut.span.ratio, ...(cut.skipFrames > 0 ? { skipFrames: cut.skipFrames } : {}) },
           {
@@ -762,7 +785,7 @@ export class MixEngine {
           finished()
         }
       })()
-      const started: PrepareJob = { promise, abort, users: 0, progress }
+      const started: PrepareJob = { promise, abort, users: 0, progress, memory }
       job = started
       void promise
         .catch(() => undefined)
@@ -931,7 +954,8 @@ export class MixEngine {
     if (channel) {
       channel.stopNow()
       const tail = slot.usedEcho && this.clock ? echoTailSec(60 / this.clock.targetBpm) : 0
-      setTimeout(() => channel.dispose(), (DECK_FADE_SEC * 4 + tail) * 1000)
+      this.draining.add(channel)
+      setTimeout(() => channel.dispose(() => this.draining.delete(channel)), (DECK_FADE_SEC * 4 + tail) * 1000)
     }
     this.incomingByPlay.delete(playId)
     this.outgoingByPlay.delete(playId)
@@ -1157,6 +1181,27 @@ export class MixEngine {
   }
 
   // --- state --------------------------------------------------------------------
+
+  /**
+   * Every buffer of audio the engine holds, by owner. Debug only: computed when asked (by the memory probe that
+   * scripts/verify-memory.mjs switches on), and nothing is tracked for it beyond a few numbers per preparation.
+   */
+  memorySnapshot(): EngineMemorySnapshot {
+    const waiting = this.preparedInUse()
+    const prepared = [...this.prepared.values()].map((entry) => ({ recordId: entry.recordId, bytes: entry.bytes, waiting: waiting.has(entry.key) }))
+    const decks: EngineMemorySnapshot['decks'] = []
+    let audible = 0
+    for (const slot of this.slots.values()) {
+      const channel = slot.channel
+      if (!channel) continue
+      const sounding = this.getDeckState(slot.play.id)?.audible === true
+      if (sounding) audible++
+      decks.push({ recordId: slot.record.id, bytes: channel.audioBytes, state: slot.status === 'ended' ? 'ended' : sounding ? 'audible' : 'scheduled' })
+    }
+    for (const channel of this.draining) decks.push({ recordId: channel.prepared.recordId, bytes: channel.audioBytes, state: 'releasing' })
+    const preparing = [...new Set([...this.preparing.values()])].map((job) => ({ ...job.memory }))
+    return { prepared, decks, preparing, blend: audible >= 2, totals: engineMemoryTotals({ prepared, decks, preparing }) }
+  }
 
   /** Play ids of every deck the engine holds, in the order they were prepared. */
   getDeckIds(): PlayId[] {
