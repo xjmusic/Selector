@@ -5,12 +5,15 @@
  */
 import { analyzeRecord, refreshBeatFeatures, type AnalysisStage } from '@dsp/analyze'
 import { decodeAiff, decodeWav, encodeWav } from '@dsp/decode'
+import { demux } from '@dsp/demux/registry'
+import { isDemuxRefusal } from '@dsp/demux/types'
 import { takeSpan } from '@dsp/span'
 import { timeStretch } from '@dsp/stretch'
 import { synthesizeDemoTrack } from '@dsp/synth'
 import { detectGrid } from '@dsp/tempo'
 import { toMono } from '@dsp/util'
-import type { DspRequest, DspResponse } from './dspProtocol'
+import type { DspJob, DspRequest, DspResponse } from './dspProtocol'
+import { decodeWindow, webCodecs } from './streamDecode'
 
 interface WorkerScope {
   onmessage: ((event: MessageEvent<DspRequest>) => void) | null
@@ -31,9 +34,51 @@ function progressReporter(id: number): (fraction: number, stage?: AnalysisStage)
   }
 }
 
+/**
+ * The streaming decode (issue #16, step 5). The file's bytes are only read (the demuxer's packets are views, and
+ * each chunk handed to the decoder is its own copy), so a file that is refused, or that the decoder fails on, goes
+ * back to the page untouched for Chromium's whole-file decoder.
+ */
+async function decodeWindowJob(id: number, job: Extract<DspJob, { op: 'decodeWindow' }>): Promise<void> {
+  try {
+    const audio = demux(job.format, new Uint8Array(job.bytes))
+    const rate = audio.config.sampleRate
+    const from = job.fromSec !== undefined && job.fromSec > 0 ? Math.floor(job.fromSec * rate) : 0
+    const to = job.toSec !== undefined && Number.isFinite(job.toSec) ? Math.ceil(job.toSec * rate) : Number.POSITIVE_INFINITY
+    const window = await decodeWindow(audio, from, to)
+    scope.postMessage({ id, type: 'result', result: { kind: 'decoded', ...window, notes: audio.notes } }, buffersOf(window.channels))
+  } catch (error) {
+    const reason = isDemuxRefusal(error) ? error.message : `the streaming decoder failed: ${error instanceof Error ? error.message : String(error)}`
+    scope.postMessage({ id, type: 'result', result: { kind: 'refused', reason, bytes: job.bytes } }, [job.bytes])
+  }
+}
+
+async function codecSupportJob(id: number, codecs: string[]): Promise<void> {
+  const api = webCodecs()
+  if (!api) {
+    scope.postMessage({ id, type: 'result', result: null })
+    return
+  }
+  const support: Record<string, boolean> = {}
+  for (const codec of codecs) {
+    // The rate and channels of the reference crate; isConfigSupported answers for the codec, not the file.
+    const answer = await api.AudioDecoder.isConfigSupported({ codec, sampleRate: 44100, numberOfChannels: 2 }).catch(() => null)
+    support[codec] = answer?.supported === true
+  }
+  scope.postMessage({ id, type: 'result', result: support })
+}
+
 scope.onmessage = (event) => {
   const { id, job } = event.data
   const onProgress = progressReporter(id)
+  if (job.op === 'decodeWindow') {
+    void decodeWindowJob(id, job)
+    return
+  }
+  if (job.op === 'codecSupport') {
+    void codecSupportJob(id, job.codecs).catch((error: unknown) => scope.postMessage({ id, type: 'error', message: error instanceof Error ? error.message : String(error) }))
+    return
+  }
   try {
     switch (job.op) {
       case 'analyze': {

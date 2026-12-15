@@ -17,7 +17,7 @@ import type { BeatGrid, GridSuggestion, RecordAnalysis, RecordId, SelectorRecord
 import type { AnalysisStage } from '@dsp/analyze'
 import { useLibrary } from '../state/library'
 import { TaggedLru, analysisAttemptKey, analysisNeedOf } from './analysisCache'
-import { getDecodeSampleRate, loadRecordAudio, type LoadedAudio } from './decode'
+import { decodesOnPlatform, getDecodeSampleRate, loadRecordAudio, recordDecodeKey, type LoadedAudio } from './decode'
 import { sharedAudioMemory } from '../engine/audioMemory'
 import { estimatePreparationBytes } from '../engine/memoryBudget'
 import { getDspClient } from './dspClient'
@@ -252,10 +252,12 @@ async function decodeForAnalysis(record: SelectorRecord): Promise<LoadedAudio> {
   installRoomMaker()
   const ledger = sharedAudioMemory()
   const facts = record.audio
+  const platformDecode = decodesOnPlatform(facts?.format, recordDecodeKey(record.id, facts?.importedAt))
   const estimate = estimatePreparationBytes({
     fileBytes: facts?.sizeBytes ?? 0,
     ...(facts?.durationSec ? { durationSec: facts.durationSec } : {}),
-    decodedRate: Math.max(getDecodeSampleRate(), facts?.sampleRate ?? 0),
+    // The streaming decoder (MP3) decodes at the file's rate, Chromium's at the decode rate.
+    decodedRate: platformDecode || !facts?.sampleRate ? Math.max(getDecodeSampleRate(), facts?.sampleRate ?? 0) : facts.sampleRate,
     channels: facts?.channels ?? 2,
     spanStartSec: 0,
     ratio: 1,
@@ -264,7 +266,7 @@ async function decodeForAnalysis(record: SelectorRecord): Promise<LoadedAudio> {
   const admission = await ledger.admit({
     entry: { id, kind: 'analysis', bytes: estimate.decodeStageBytes, recordId: record.id, title: record.title },
     priority: 'analysis',
-    platformDecode: facts?.format !== 'wav' && facts?.format !== 'aiff',
+    platformDecode,
     // With no deck on a worklet no set is playing, and nothing that is held will go by itself: a record too long
     // for the budget (an hour-long mix on the low tier) is decoded over it rather than never. During a set it waits.
     mayExceed: () => ledger.bytesOfKind('deck') === 0,

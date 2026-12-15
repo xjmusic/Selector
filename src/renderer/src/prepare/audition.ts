@@ -11,7 +11,7 @@
  */
 import { contextOptionsFor, currentAuditionSinkId, moveContextTo, registerAuditionSink } from '../audio/outputDevices'
 import type { BeatGrid, Meter, RecordAudio, RecordId } from '@shared/types'
-import { getDecodeSampleRate, loadRecordAudio } from '../audio/decode'
+import { decodesOnPlatform, getDecodeSampleRate, loadRecordAudio, recordDecodeKey } from '../audio/decode'
 import { discardBuffers } from '../audio/discard'
 import { sharedAudioMemory } from '../engine/audioMemory'
 import { estimatePreparationBytes, type WaitReason } from '../engine/memoryBudget'
@@ -198,11 +198,13 @@ export class Audition {
 
     const ledger = sharedAudioMemory()
     const facts = options.facts ?? {}
-    // The platform decoder works at the decode rate, the app's own decoders (WAV, AIFF) at the file's.
+    // The platform decoder works at the decode rate; the app's own decoders (WAV, AIFF) and the streaming decoder
+    // (MP3, #16 step 5: the same path as the decks) at the file's.
+    const platformDecode = decodesOnPlatform(facts.format, recordDecodeKey(recordId, cacheBust))
     const estimate = estimatePreparationBytes({
       fileBytes: facts.sizeBytes ?? 0,
       ...(facts.durationSec ? { durationSec: facts.durationSec } : {}),
-      decodedRate: Math.max(getDecodeSampleRate(), facts.sampleRate ?? 0),
+      decodedRate: platformDecode || !facts.sampleRate ? Math.max(getDecodeSampleRate(), facts.sampleRate ?? 0) : facts.sampleRate,
       channels: facts.channels ?? 2,
       spanStartSec: 0,
       ratio: 1,
@@ -213,7 +215,7 @@ export class Audition {
       .admit({
         entry: { id: ledgerId, kind: 'audition', bytes: estimate.decodeStageBytes + estimate.decodedBytes, recordId, ...(title ? { title } : {}) },
         priority: 'audition',
-        platformDecode: facts.format !== 'wav' && facts.format !== 'aiff',
+        platformDecode,
         signal: abort.signal,
         ...(options.onWait ? { onWait: options.onWait } : {}),
         ...(options.mayExceed ? { mayExceed: options.mayExceed } : {}),

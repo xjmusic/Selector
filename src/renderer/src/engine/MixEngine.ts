@@ -16,7 +16,7 @@ import { sparesToDrop, sparesToEvict } from './preparedCache'
 import { masterBeatOf, recordBeatOf } from '@core/timeline'
 import { BANDS } from '@shared/types'
 import type { Band, Play, PlayId, RecordAnalysis, SelectorRecord, Transition } from '@shared/types'
-import { loadRecordAudio, setDecodeSampleRate, type LoadedAudio } from '../audio/decode'
+import { decodesOnPlatform, loadRecordAudio, recordDecodeKey, setDecodeSampleRate, type DecodeWindow, type LoadedAudio } from '../audio/decode'
 import { getDeckDspClient, isDspCancelled, type DspClient } from '../audio/dspClient'
 import { contextOptionsFor, factsOf, moveContextTo, sinkIdOf, type OutputFacts } from '../audio/outputDevices'
 import { clockAdvances, createClock, simulatedTime, type ClockFallback, type MixClock, type TimeSource } from './clock'
@@ -45,7 +45,7 @@ import {
   type LedgerKind,
   type PreparationEstimate,
 } from './memoryBudget'
-import { cutForStretch, finishPreparedDeck, LEAD_IN_BEATS, prepareKey, type CutForStretch, type PreparedDeck } from './prepare'
+import { cutForStretch, decodeWindowFor, finishPreparedDeck, LEAD_IN_BEATS, LEAD_OUT_BEATS, prepareKey, windowEndRecordBeat, type CutForStretch, type PreparedDeck } from './prepare'
 
 export type { EngineMemorySnapshot, PreparationMemory } from './memorySnapshot'
 
@@ -148,7 +148,8 @@ export interface PrepareOptions {
 
 export interface MixEngineOptions {
   /** Where decoded audio comes from; defaults to the library (custom protocol). */
-  loadAudio?: (record: SelectorRecord) => Promise<LoadedAudio>
+  /** `window`: the part of the record the deck can play; a loader may decode only that (the streaming decoder does). */
+  loadAudio?: (record: SelectorRecord, window?: DecodeWindow) => Promise<LoadedAudio>
   dsp?: DspClient
   /** Initial master gain, linear. */
   masterGain?: number
@@ -258,7 +259,7 @@ export class MixEngine {
   private initPromise: Promise<void> | null = null
   private clock: MixClock | null = null
   private masterGain: number
-  private readonly loadAudio: (record: SelectorRecord) => Promise<LoadedAudio>
+  private readonly loadAudio: (record: SelectorRecord, window?: DecodeWindow) => Promise<LoadedAudio>
   private readonly dsp: DspClient
   private readonly contextOptions: AudioContextOptions
 
@@ -301,7 +302,7 @@ export class MixEngine {
 
   constructor(options: MixEngineOptions = {}) {
     this.clockFallback = options.clockFallback ?? (() => 'none')
-    this.loadAudio = options.loadAudio ?? ((record) => loadRecordAudio(record.id, record.audio?.importedAt, record.title))
+    this.loadAudio = options.loadAudio ?? ((record, window) => loadRecordAudio(record.id, record.audio?.importedAt, record.title, window ? { window } : {}))
     // A worker of their own: a deck that waits behind a two-second background analysis is a late deck.
     this.dsp = options.dsp ?? getDeckDspClient()
     this.outputSinkId = options.outputSinkId ?? (() => '')
@@ -797,7 +798,12 @@ export class MixEngine {
         // to the worker itself, never copied here, and goes when that worker is replaced after the job.
         memory.stage = 'decoding'
         memory.fileBytes = record.audio?.sizeBytes ?? 0
-        const audio = await this.loadAudio(record)
+        // Only the part the deck can play: the streaming decoder (MP3 so far) decodes nothing else (#16, step 5).
+        const audio = await this.loadAudio(record, decodeWindowFor(record, play) ?? undefined)
+        if (audio.fallback) {
+          this.memory.countPlatformDecode()
+          this.memory.log(`Loading "${record.title}" the slow way (unusual file: ${audio.fallback}); the next record may lock in later.`)
+        }
         // The file's bytes are gone once decoded (they are handed to the decoder, which consumes them).
         memory.fileBytes = 0
         memory.decodedBytes = audio.channels.reduce((total, channel) => total + channel.byteLength, 0)
@@ -901,10 +907,9 @@ export class MixEngine {
    */
   private async admitPreparation(entryId: string, record: SelectorRecord, play: Play, targetBpm: number, signal: AbortSignal): Promise<Admission> {
     const estimate = this.estimatePreparation(record, play, targetBpm)
-    const format = record.audio?.format
-    // WAV and AIFF are read by the app's own decoders (decode.ts); everything else by Chromium's, whose working
-    // memory the ledger cannot see.
-    const platformDecode = format !== 'wav' && format !== 'aiff'
+    // WAV and AIFF are read by the app's own decoders, MP3 by the streaming decoder (decode.ts); everything else by
+    // Chromium's, whose working memory the ledger cannot see.
+    const platformDecode = decodesOnPlatform(record.audio?.format, recordDecodeKey(record.id, record.audio?.importedAt))
     const startBeat = masterBeatOf(play, play.startRecordBeat)
     const admission = await this.memory.admit({
       entry: { id: entryId, kind: 'preparing', bytes: estimate.peakBytes, recordId: record.id, title: record.title },
@@ -931,14 +936,20 @@ export class MixEngine {
     const grid = record.prep.grid
     const contextRate = this.context?.sampleRate ?? 48000
     const fileRate = audio?.sampleRate ?? contextRate
-    // The platform decoder works at the context rate, the app's own at the file's: the larger is the safe guess.
-    const decodedRate = Math.max(contextRate, fileRate)
+    const platform = decodesOnPlatform(audio?.format, recordDecodeKey(record.id, audio?.importedAt))
+    // Chromium's decoder works at the context rate, the app's own and the streaming decoder at the file's. Unknown
+    // until the first decode: the larger is the safe guess.
+    const decodedRate = platform ? Math.max(contextRate, fileRate) : audio?.sampleRate ?? Math.max(contextRate, fileRate)
+    const end = windowEndRecordBeat(play)
     return estimatePreparationBytes({
       fileBytes: audio?.sizeBytes ?? 0,
       ...(audio?.durationSec ? { durationSec: audio.durationSec } : {}),
       decodedRate,
       channels: audio?.channels ?? 2,
       spanStartSec: grid ? grid.firstBeatSec + ((play.startRecordBeat - LEAD_IN_BEATS) * 60) / grid.bpm : 0,
+      // The span stops at the window end (step 3) when there is one; the streaming decoder decodes only the span.
+      ...(grid && end !== undefined ? { spanEndSec: grid.firstBeatSec + ((end + LEAD_OUT_BEATS) * 60) / grid.bpm } : {}),
+      windowed: !platform && audio?.format !== 'wav' && audio?.format !== 'aiff',
       ratio: grid && targetBpm > 0 ? grid.bpm / targetBpm : 1,
     })
   }

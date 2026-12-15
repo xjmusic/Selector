@@ -59,6 +59,13 @@ export interface PreparationEstimateInput {
   channels: number
   /** Where the span to stretch starts in the record, seconds (the play's start less the lead-in). */
   spanStartSec: number
+  /** Where it ends (the window end of #16 step 3, plus the lead-out); absent: at the end of the record. */
+  spanEndSec?: number
+  /**
+   * Only the span is decoded (the streaming decoder, #16 step 5), not the whole record. Then what is decoded is the
+   * span itself, and the file's bytes are held by the worker until the decode ends.
+   */
+  windowed?: boolean
   /** Output duration / input duration (record tempo / session tempo). */
   ratio: number
 }
@@ -83,8 +90,11 @@ export function estimatePreparationBytes(input: PreparationEstimateInput): Prepa
   const channels = Math.max(1, Math.round(input.channels) || 2)
   const durationSec = input.durationSec !== undefined && input.durationSec > 0 ? input.durationSec : UNKNOWN_DURATION_SEC
   const frames = Math.ceil(durationSec * rate)
-  const decodedBytes = frames * channels * F32
-  const spanFrames = Math.max(0, frames - Math.max(0, Math.floor(input.spanStartSec * rate)))
+  const spanStart = Math.min(frames, Math.max(0, Math.floor(input.spanStartSec * rate)))
+  const spanEnd = input.spanEndSec !== undefined && input.spanEndSec >= 0 ? Math.max(spanStart, Math.min(frames, Math.ceil(input.spanEndSec * rate))) : frames
+  const spanFrames = spanEnd - spanStart
+  // The streaming decoder decodes the span and at most two channels; the others decode the whole record, every channel.
+  const decodedBytes = input.windowed ? spanFrames * Math.min(2, channels) * F32 : frames * channels * F32
   const ratio = input.ratio > 0 && Number.isFinite(input.ratio) ? input.ratio : 1
   const outputBytes = Math.round(spanFrames * ratio) * Math.min(2, channels) * F32
   const monoBytes = spanFrames * F32
@@ -406,6 +416,14 @@ export class AudioMemoryLedger {
   onOverBudget(listener: (snapshot: AudioMemorySnapshot) => void): () => void {
     this.overListeners.add(listener)
     return () => this.overListeners.delete(listener)
+  }
+
+  /**
+   * Counts a platform decode the admission did not know about: a file the streaming decoder refused, which then
+   * went to Chromium's whole-file decoder inside a slot admitted as a streaming decode (logged by the caller).
+   */
+  countPlatformDecode(): void {
+    this.stats.platformDecodes += 1
   }
 
   log(line: string): void {

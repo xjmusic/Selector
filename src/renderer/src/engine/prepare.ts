@@ -145,22 +145,41 @@ export function cutForStretch(
   record: SelectorRecord,
   play: PlaySpan,
   targetBpm: number,
-  audio: { channels: readonly Float32Array[]; sampleRate: number },
+  audio: { channels: readonly Float32Array[]; sampleRate: number; startFrame?: number },
   options: { take?: boolean } = {},
 ): CutForStretch {
   const grid = record.prep.grid
   if (!grid) throw new Error(`"${record.title}" has no beat grid, so it cannot be brought to the session tempo.`)
   if (audio.channels.length === 0 || audio.channels[0].length === 0) throw new Error(`"${record.title}" has no audio to play.`)
-  const length = Math.min(...audio.channels.slice(0, 2).map((channel) => channel.length))
+  // Audio decoded for a window (the streaming decoder, #16 step 5) starts part-way into the record: frame `held` of
+  // the arrays is record frame `held + first`. When the window runs to the end of the record, so does what is held.
+  const first = Math.max(0, Math.floor(audio.startFrame ?? 0))
+  const length = first + Math.min(...audio.channels.slice(0, 2).map((channel) => channel.length))
   const span = stretchSpan(grid, play.startRecordBeat, targetBpm, audio.sampleRate, windowEndRecordBeat(play), length)
   if (span.startFrame >= length || span.endFrame <= span.startFrame) {
     throw new Error(`"${record.title}" starts at beat ${play.startRecordBeat}, which is past the end of its audio.`)
   }
+  if (span.startFrame < first) throw new Error(`The audio decoded for "${record.title}" starts after the part of it that plays.`)
   const frames = span.endFrame - span.startFrame
-  if (options.take) return { span, channels: audio.channels.slice(0, 2), skipFrames: span.startFrame, frames, sampleRate: audio.sampleRate }
+  if (options.take) return { span, channels: audio.channels.slice(0, 2), skipFrames: span.startFrame - first, frames, sampleRate: audio.sampleRate }
   // Copies: the decoded audio may be shared (and may be a view the decoder owns), while the stretcher takes what it is given.
-  const channels = audio.channels.slice(0, 2).map((channel) => channel.slice(span.startFrame, span.endFrame))
+  const channels = audio.channels.slice(0, 2).map((channel) => channel.slice(span.startFrame - first, span.endFrame - first))
   return { span, channels, skipFrames: 0, frames, sampleRate: audio.sampleRate }
+}
+
+/**
+ * The part of the record a play can be heard in, in seconds: what the streaming decoder needs to decode for it.
+ * A little wider than the span (`stretchSpan` rounds to frames at a rate this does not know yet), so the span cut
+ * from it afterwards is exactly the one a whole decode would give. `toSec` is absent when the span runs to the end.
+ */
+export function decodeWindowFor(record: Pick<SelectorRecord, 'prep'>, play: PlaySpan): { fromSec: number; toSec?: number } | null {
+  const grid = record.prep.grid
+  if (!grid || !(grid.bpm > 0)) return null
+  const margin = 0.05
+  const fromSec = Math.max(0, grid.firstBeatSec + ((play.startRecordBeat - LEAD_IN_BEATS) * 60) / grid.bpm - margin)
+  const end = windowEndRecordBeat(play)
+  if (end === undefined) return { fromSec }
+  return { fromSec, toSec: grid.firstBeatSec + ((end + LEAD_OUT_BEATS) * 60) / grid.bpm + margin }
 }
 
 export function finishPreparedDeck(
