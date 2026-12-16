@@ -180,6 +180,73 @@ renderer less the audio the app holds grew 1.91 ± 0.19 MB/h on Linux (21.8 ± 1
 the 1 MB/h gate and passed peak, lock-ins and the ledger. Linux behaves like this machine; the Windows and macOS
 runners (no GPU, software compositing) grow by something step 10d did not find, and have not been diagnosed.
 
+**Step 10f: the runners' growth was reduced motion** (`2026-12-16-*-step10f-*.md`). The hosted macOS and Windows
+runners' systems prefer reduced motion, and base.css answered that with `transition-duration: 1ms !important` on
+every element. That does not switch transitions off, it starts one: `transition-property` defaults to `all`, so every
+style change of every element (React updating the Perform screen's candidate table, a few times a second) started a
+1 ms transition. Behind the hidden window's `content-visibility: hidden` (step 10d) none of them ever finished: each
+`CSSTransition` kept its `KeyframeEffect`, its interpolated values and the detached elements React had replaced, and
+kept asking for a frame at every vsync. Evidence:
+
+- **Traces of the hidden window** (`--diagnose --trace-at`, 10 s): 48-64 main frames a second on the macOS and
+  Windows runners (`AnimationTimeline::serviceAnimations`, `AnimationHost::TickAnimations`, no animation-frame
+  callback), none on the Linux runner. `--diagnose` now also lists `document.getAnimations()` every minute: on the
+  Windows runner, `background-color` and `box-shadow` transitions on `td.pf-cand-name` and `td.pf-score` cells, always
+  running, and `matchMedia('(prefers-reduced-motion: reduce)')` true.
+- **Oilpan's live objects per type** (memory-infra dumps after a full collection, 30 → 120 minutes, soak.yml run
+  49743181459 on the unchanged app): Windows +835 `CSSTransition`, +835 `KeyframeEffect`, +641 `ElementAnimations`,
+  +10,718 `InterpolableColor`, +2,181 `HTMLSpanElement`, +1,953 `Text`; macOS the same (+918 `CSSTransition`,
+  +12,470 `InterpolableColor`). Linux: none of these. `blink_gc` grew 10.1 MB/h on both, 1.3 MB/h on Linux; renderer
+  less the app's audio 13.50 ± 0.61 (Windows), 9.48 ± 0.53 (macOS), 1.87 ± 0.44 MB/h (Linux) in that 2-hour run.
+- **Reproduced on this machine** by emulating the preference (`verify-memory --reduced-motion`, DevTools media
+  emulation): origin/main 45726e2 grew 15.39 ± 1.09 MB/h less the audio (1.5 h, `...-soak-before-reduced-motion.md`)
+  where it grows 2.2 without it; a 10 s trace showed 30 main frames a second before the fix and none after it.
+
+The fix (`src/renderer/src/styles/base.css`): under reduced motion, `transition: none` and `animation-duration: 0s`
+with one iteration, so nothing transitions or animates at all. After it, on the runners (soak.yml run 49764823873,
+2 hours with `--diagnose`, which forces collections and takes snapshots): Oilpan's `CSSTransition` and friends no
+longer grow; renderer less the app's audio 2.02 ± 2.51 (macOS) and 0.84 ± 1.98 MB/h (Linux).
+
+Three more things rendered frames into the hidden window and are fixed too:
+
+- **The tutorial's coach mark measured itself every other frame** (`onboarding/anchorWatch.ts`). After each
+  measurement it re-observed its targets, and a ResizeObserver answers every `observe()` with a notification at the
+  next frame: one forced layout and one rendered frame every two frames, for as long as a coach mark was up, in a shown
+  window as well. It now observes only when the targets change, and measures nothing while the window cannot be seen.
+- **The welcome's picture animates with SMIL**, which `content-visibility: hidden` does not stop: its clock is now
+  paused while the window cannot be seen (`onboarding/FlowDiagram.tsx`). The harness also left the first-launch
+  welcome open over every set (a modal a DJ has to close first); `verify-memory` now presses Skip (`--keep-welcome`
+  keeps the old behaviour). A harness artefact, fixed in the harness.
+- **Prepare's canvases** followed `document.hidden`, which stays false in a hidden window; they now follow the same
+  `canBeSeen()` as the Perform frame loop (`prepare/workbench.ts`).
+
+Prepare also closed its audio context in the same breath as telling its worklet to hand the record back, so the
+answer never came and the record (173 MB) stayed in the closed context's worklet scope until a collection. It now
+closes the context after the answer (or 1 s). Whether this was the macOS nightly's post-Prepare step (below) is not
+established: that step was already gone on this branch before this change (nightly run 49745629858).
+
+**The macOS nightly's medians (254, 297, 329 MB in run 49687938381) did not rise run over run.** In run order they
+were 297, 254 and 329; each run started from the same idle renderer (94 MB), so nothing carried over between launches
+(the user-data folder is new for every run; the runner's memory is now logged before each run,
+`runner-memory-run<n>.txt`). What differed was the renderer's "everything but audio" after Prepare's audition closed at
+7:50: +50, -20 and +140 MB, held to the end of the run (run 3: 387 MB at Stop), on macOS only (Linux: no step;
+Windows: Prepare not opened). On this branch it is gone: medians 201, 199, 201 MB, "everything but audio" 118-135 MB
+through each run, peaks 443-451 MB and 0.0% above 500 MB in all three runs (nightly run 49745629858, before the
+reduced-motion fix; 205, 201, 201 MB and 0.0% in run 49764828303 with it). The step was most likely paint and
+compositor memory of the Prepare screen rendered into the hidden window at 50-60 frames a second (it held no audio:
+the ledger was back to 0); that was not proven by a dump, because the branch's first macOS dumps no longer showed it.
+
+What is left on this machine: 2.77 ± 0.30 MB/h less the app's audio (2.5 h, `2026-12-16-windows-step10f-soak-after.md`)
+and 2.94 ± 0.29 MB/h with reduced motion emulated; the renderer itself -0.19 ± 5.49 and 0.05 ± 5.53 MB/h (met). Both are
+above the 1 MB/h target, and about what step 10d left (2.21 ± 0.39), so none of the step 10f fixes touched it. Over an
+hour with dumps after a collection (`--diagnose`, 30 → 90 minutes) it was `malloc` (+3 to +6 MB/h, Chromium's
+PartitionAlloc-backed malloc, not attributable by type from the dumps), the renderer's shared memory (+3.5 MB/h, a GPU
+transfer buffer that appears in one step) and a 4 MB canvas resource that appeared once (Prepare's, every 30 minutes on
+this machine); Oilpan grew little (+0.8 MB/h, its types: `ComputedStyle`, layout objects, up to 1,000 retained
+`ConsoleMessage`s of the DevTools connection). It is not the harness's own polling: with the driver looking every 10 s
+instead of every second (`--poll 10000`, 1.5 h) it was 4.74 ± 0.86 MB/h. On the Linux runner the same residual is
+malloc +1.9 and Oilpan +0.8 MB/h. It is measured, not removed.
+
 The 15-minute runs before and after (`2026-12-16-windows-step10d-{before,after}.md`, origin/main 5909436 against
 90ae4c4, run at the same time): median 220 against 191 MB, 95th percentile 328 against 268 MB, peak 464 against
 446 MB, 0% above 500 MB in both, steady state 259 against 191 MB (everything but audio 139 against 122 MB), GPU
