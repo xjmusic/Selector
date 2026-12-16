@@ -99,6 +99,13 @@ The table is kept in `src/main/deckBuilder.ts` (`SPIKE_MB_PER_MINUTE`, with the 
 in `scripts/memory-report.mjs`; unit tests check the copy on every platform and that the estimate stays at least 3%
 above each platform's highest measured peak per format and at most 15% above it.
 
+**On CI** (`nightly-memory.yml` dispatched on the step 10e branch, run 49687938381, 3 × 15 minutes per runner): no
+preparation needed more than its estimate on any OS, and every "highest" drift was −3% or lower. Every median was
+within 20%, except WAV/AIFF (−17% to −37%, as above) and one Linux Ogg run (−37%; its samples were ~950 ms apart
+while decoding). Lock-ins were 9 of 9 on every runner, and the gate log shows no launch held for memory during any
+session. The renderer gates passed on Windows and Linux. On macOS one run of three was over on time above 500 MB
+(2.2%): 8:02–8:10 after Prepare had closed, and 13:11–13:39 in a blend, with no decode running at either time.
+
 ## Soak (`.github/workflows/soak.yml`, `verify-memory.mjs --soak`)
 
 `node scripts/verify-memory.mjs --soak [--hours 12] [--warmup-minutes 60] [--gate]` plays one long set (a Reroll every
