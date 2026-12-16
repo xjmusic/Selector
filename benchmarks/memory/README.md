@@ -54,6 +54,66 @@ measured the same pattern in the same 75-minute run: Linux 18 ± 15 MB/h (less t
 major collection or memory the app never gives back has not been looked into; a heap snapshot comparison over an
 hour is the next step.
 
+**Step 10d: the cause, and the fix** (`2026-12-16-windows-step10d-soak-{before,frameloop,after}.md`; 2.5 hours with a
+30-minute warm-up, this machine, the hidden window as every soak runs it):
+
+| | before (b3bf65c) | frame loop stopped only (725a434) | after (90ae4c4) |
+|---|---|---|---|
+| renderer less the audio the app holds | 17.31 ± 0.43 MB/h | 16.39 ± 0.40 MB/h | **2.21 ± 0.39 MB/h** |
+| renderer | 15.08 ± 5.73 MB/h (missed) | 12.32 ± 5.65 MB/h (missed) | -0.32 ± 5.70 MB/h (met) |
+| decode helper | 9.20 ± 6.78 MB/h | 0.31 ± 0.24 MB/h | 0.10 ± 0.28 MB/h |
+| whole app | 65.75 ± 14.41 MB/h | -6.97 ± 13.12 MB/h | -41.32 ± 12.71 MB/h |
+| renderer peak | 482 MB | 482 MB | 447 MB |
+| renderer median, hour 1 / 2 / 3 | 213 / 231 / 241 MB | 209 / 226 / 234 MB | 193 / 198 / 198 MB |
+| ledger back to 0 after Stop | 0.1 s | 0.1 s | 0.1 s |
+
+The three ran at the same time on the same machine, with the same harness (which presses Shift at the start, see
+below). The "before" figure is lower than the 25 ± 1 MB/h of the first soak because that soak had no input (below).
+
+How it was found (`--diagnose`, `scripts/memory-diagnose.mjs`, `scripts/heap-diff.mjs`): the JavaScript heap was
+flat (9-10 MB), so the growth was native. Chromium's own memory dumps of the renderer, every minute and after a full
+collection every five, put it in two places: the Oilpan heap (`blink_gc`, 7-13 MB/h, most of it committed pages
+that held little: 3.5 MB of live objects in 17 MB) and `malloc` (6-9 MB/h). Oilpan's per-type counts named the
+objects: `blink::AnimationFrameTimingInfo`, about 3,500 more an hour, held by `PaintTiming`'s presentation
+callbacks. Every frame Chromium renders keeps its timing record until the frame's presentation time comes back from
+the compositor. The soak's window is hidden, and with `backgroundThrottling: false` (the set's clock must not be
+throttled) the page is still told it is visible, so it went on rendering frames that are never presented, and every
+record waited for ever. A real window that a DJ hides or minimises during a set does the same.
+
+The fix: while the app window is hidden or minimised (the main process says so, `src/main/windowShown.ts`, the
+`window-shown` event and `app.isWindowShown()`), nothing is rendered. The Perform screen's animation-frame loop stops
+(`perform/frame.ts`), and the app's root skips its rendering (`content-visibility: hidden`, `App.tsx`,
+`state/windowShown.ts`), so React's updates no longer produce frames. The app keeps running; only drawing stops, and
+the first frame after the window comes back draws everything at once. Stopping the frame loop alone was not enough
+(the middle column): React's updates still rendered about one frame a second. With both, the record count stopped
+(2,196 to 2,198 over 8 minutes, where it had grown by 590 in 10), the Oilpan heap after a collection grew about
+3.5 MB/h instead of 7-13, and `malloc` 3 ± 2 MB/h instead of 6-9 (45 minutes with dumps). The GPU process gave memory back as well (the
+whole app's figure), as nothing was composited for the hidden window.
+
+A harness artefact, fixed in the harness: Chromium records text paints for the Largest Contentful Paint until the
+first input, and a hidden window's records are never presented either, so a soak with no input grew by some
+6,700 `TextRecord`s in 15 minutes. `verify-memory.mjs` now presses Shift at the start of the set, as a DJ's first
+click would (`--no-input` leaves it out).
+
+What is left: 2.21 ± 0.39 MB/h, above the 1 MB/h target. Over 45 minutes with dumps the rest was the Oilpan heap
+(about 3.5 MB/h, not yet attributed) and the renderer's share of GPU transfer buffers and shared memory, which grows
+in steps (4 to 20 MB) and in earlier runs also came back down. A shown window, which presents its frames, was not
+soaked: the desktop was in use, and a minimised window (`--window minimized`) was not soaked for long either.
+
+On the hosted runners, with the fix (soak.yml run 49709285256 at 90ae4c4: 3 hours, 30-minute warm-up), the
+renderer less the audio the app holds grew 1.91 ± 0.19 MB/h on Linux (21.8 ± 1.2 in step 10b's 75-minute run),
+10.93 ± 0.27 MB/h on Windows (6.1 ± 2.0) and 16.29 ± 0.26 MB/h on macOS (not measured before). Every runner missed
+the 1 MB/h gate and passed peak, lock-ins and the ledger. Linux behaves like this machine; the Windows and macOS
+runners (no GPU, software compositing) grow by something step 10d did not find, and have not been diagnosed.
+
+The 15-minute runs before and after (`2026-12-16-windows-step10d-{before,after}.md`, origin/main 5909436 against
+90ae4c4, run at the same time): median 220 against 191 MB, 95th percentile 328 against 268 MB, peak 464 against
+446 MB, 0% above 500 MB in both, steady state 259 against 191 MB (everything but audio 139 against 122 MB), GPU
+process median 412 against 175 MB, whole app median 783 against 590 MB. Per format, median added by a preparation
+alone (before / after): AIFF 72 / 75 MB, FLAC 86 / 164 MB (4 against 1 preparations), MP3 2 / 80 MB, Ogg 0 / 82 MB,
+WAV 72 / 75 MB, M4A none / 80 MB; highest peaks 282-446 MB before and 259-439 MB after. The figures per format are
+one to four preparations each and move by that much from run to run.
+
 ## The v0.1.1 baseline (`2026-12-15-windows.md`)
 
 v0.1.1's engine on the 10-minute reference crate, 15 minutes with a reroll every 15 s (61 preparations), Prepare

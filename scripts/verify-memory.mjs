@@ -33,6 +33,14 @@
 //   --summary <file>  also write the renderer, helper and whole-app figures and the gate's verdict as a short
 //                     Markdown table (the nightly job appends it to its summary page)
 //   --gate-json <file>  also write the gate's figures and verdict as JSON (what scripts/memory-gate.mjs combines)
+//   --no-input        do not press Shift at the start of the set (by default it is pressed, as a DJ's first click
+//                     would be: see the session below)
+//   --window <mode>   hidden (default), visible, or minimized (shown, then minimised at once)
+//   --screen <name>   the screen the set is played on (default perform)
+//   --diagnose <dir>  issue #16 step 10d, for finding the cause of growth, never for a report's figures: every minute
+//                     the page's metrics (Performance.getMetrics), each worker's JS heap and a memory-infra dump of
+//                     every process (scripts/memory-diagnose.mjs) into <dir>; --heap-at <min,min,…> heap snapshots
+//                     (compare them with scripts/heap-diff.mjs); --gc-dump-every <min> a dump after a full collection
 //
 //   --soak            the soak of issue #16 / #2 workstream 5 (C10, C11): play the set for --hours (default 12),
 //                     sampling every 10 s (--interval), a Reroll every 30 s (--reroll) and Prepare opened for 20 s every
@@ -63,6 +71,7 @@ import { createRequire } from 'node:module'
 import { cpus, platform, release, tmpdir, totalmem } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createDiagnoser } from './memory-diagnose.mjs'
 import { STOP_RELEASE_MS, gateOf, helperIsolation, mergeLog, preparationEvents, renderGate, renderReport, summarize } from './memory-report.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -83,6 +92,20 @@ const rawPath = option('--raw')
 const tier = option('--tier')
 const prepareAhead = option('--prepare-ahead')
 const summaryPath = option('--summary')
+// hidden (default): never shown; visible: shown as a DJ would have it; minimized: shown, then minimised at once.
+const windowMode = option('--window', 'hidden')
+// The screen the set is played on (default the Perform screen); another one is for finding out what painting costs.
+const setScreen = option('--screen', 'perform')
+// How often the driver looks at the session (and takes the page's samples). Every second by default; a long --poll
+// with a long --interval keeps the page nearly untouched, to tell the measurement's own cost from the app's.
+const pollMs = Number(option('--poll', '1000'))
+if (!['hidden', 'visible', 'minimized'].includes(windowMode)) {
+  console.error('verify-memory: --window must be hidden, visible or minimized')
+  process.exit(2)
+}
+const diagnoseDir = option('--diagnose')
+const gcDumpEvery = Number(option('--gc-dump-every', '0'))
+const heapAtMinutes = (option('--heap-at', '') ?? '').split(',').filter((text) => text.trim() !== '').map(Number)
 if (prepareAhead !== undefined && prepareAhead !== 'off' && !(Number(prepareAhead) >= 0)) {
   console.error('verify-memory: --prepare-ahead must be a number of beats or off')
   process.exit(2)
@@ -146,7 +169,7 @@ const userData = mkdtempSync(join(tmpdir(), 'selector-memory-'))
 // the app window says so in the session log instead (audio/decode.ts).
 const child = spawn(require('electron'), ['.', '--remote-debugging-port=0', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])], {
   cwd: root,
-  env: { ...process.env, SELECTOR_USER_DATA: userData, SELECTOR_HIDDEN: '1', SELECTOR_MEMORY_PROBE: '1', ...(tier ? { SELECTOR_MEMORY_TIER: tier } : {}) },
+  env: { ...process.env, SELECTOR_USER_DATA: userData, ...(windowMode === 'hidden' ? { SELECTOR_HIDDEN: '1' } : windowMode === 'minimized' ? { SELECTOR_HIDDEN: 'minimized' } : {}), SELECTOR_MEMORY_PROBE: '1', ...(tier ? { SELECTOR_MEMORY_TIER: tier } : {}) },
   stdio: ['ignore', 'pipe', 'pipe'],
 })
 const appLog = []
@@ -217,11 +240,15 @@ await new Promise((resolve, reject) => {
 })
 let nextId = 0
 const pending = new Map()
+/** Protocol events by method ("HeapProfiler.addHeapSnapshotChunk", "Target.attachedToTarget", …), for --diagnose. */
+const eventHandlers = new Map()
 socket.onmessage = (message) => {
   const data = JSON.parse(message.data)
   if (data.id && pending.has(data.id)) {
     pending.get(data.id)(data)
     pending.delete(data.id)
+  } else if (data.method) {
+    eventHandlers.get(data.method)?.(data.params, data.sessionId)
   }
 }
 // A closed connection answers every command still waiting, with an error, rather than leaving the script waiting.
@@ -230,11 +257,11 @@ socket.onclose = () => {
   pending.clear()
 }
 /** Sends one DevTools protocol command to the app's page. */
-async function cdp(method, params = {}) {
+async function cdp(method, params = {}, sessionId = undefined) {
   const id = ++nextId
   const reply = await new Promise((resolve) => {
     pending.set(id, resolve)
-    socket.send(JSON.stringify({ id, method, params }))
+    socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }))
   })
   if (reply.error) throw new Error(`${method}: ${reply.error.message}`)
   return reply.result
@@ -273,6 +300,7 @@ let logOverflowed = false
 let stopRelease = null
 let cueLabel = null
 let golden = null
+let diagnoser = null
 
 try {
   // Two minutes: the first start on a Windows CI runner (Defender scanning a fresh build) took more than 30 s.
@@ -340,13 +368,27 @@ try {
   // time a set starts. Collect it (the page's heap; DevTools can, the app cannot be asked to) and let things settle.
   await cdp('HeapProfiler.collectGarbage')
   await sleep(SETTLE_SEC * 1000)
+  diagnoser = diagnoseDir ? await createDiagnoser({ cdp, eventHandlers, dir: diagnoseDir, log, port }) : null
+  if (diagnoser) {
+    await diagnoser.heapSnapshot('idle')
+    await diagnoser.nativeDump(-1)
+  }
   await probe(`startSampling(${intervalMs})`)
   idleStartMs = Date.now()
   await sleep(IDLE_SEC * 1000)
   await drain()
 
-  // On the Perform screen, where a DJ plays a set (the window is hidden, so nothing is painted).
-  await probe(`go('perform')`)
+  // On the Perform screen, where a DJ plays a set. The window is hidden; since issue #16 step 10d the Perform screen
+  // knows it (src/main/windowShown.ts) and paints no animation frames into it. Before that it painted 60 frames a
+  // second that were never presented.
+  await probe(`go('${setScreen}')`)
+  // A DJ starts a set with a click or a key; this run otherwise never gives the page any input. Chromium records the
+  // paint of every new piece of text for Largest Contentful Paint until the first input, and in a window that is not
+  // drawn each record waits for a presentation time that never comes: about 2,500 of them in the first five minutes
+  // (step 10d). One Shift key (no shortcut of its own) ends that, as a DJ's first click does. --no-input leaves it out.
+  if (!flag('--no-input')) {
+    for (const type of ['rawKeyDown', 'keyUp']) await cdp('Input.dispatchKeyEvent', { type, key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16, modifiers: type === 'rawKeyDown' ? 8 : 0 })
+  }
   log(
     soakMode
       ? `soak: playing for ${soakHours} h at ${TARGET_BPM} BPM, a reroll every ${rerollSec} s, sampling every ${intervalMs / 1000} s, growth measured after ${warmupMinutes} minutes…`
@@ -369,8 +411,10 @@ try {
   let prepareOpen = null
   let nextLogMerge = 0
   let nextProgress = sessionStartMs + 10 * 60_000
+  let nextDiagnose = sessionStartMs + 60_000
+  const heapAt = heapAtMinutes.map((at) => sessionStartMs + at * 60_000).sort((a, b) => a - b)
   while (Date.now() < endAt) {
-    await sleep(1000)
+    await sleep(Math.min(pollMs, Math.max(0, endAt - Date.now())))
     await drain()
     const now = Date.now()
     if (now >= nextReroll) {
@@ -394,7 +438,7 @@ try {
       }
     }
     if (prepareOpen && now >= prepareOpen.atMs + PREPARE_OPEN_SEC * 1000) {
-      await probe(`go('perform')`)
+      await probe(`go('${setScreen}')`)
       prepareOpen.toMs = Date.now() + 2000
       events.push(prepareOpen)
       prepareOpen = null
@@ -410,6 +454,24 @@ try {
       const last = samples.at(-1)
       const renderer = last?.renderer ? (last.renderer.privateBytes ?? last.renderer.workingSetBytes) : undefined
       log(`soak: ${((now - sessionStartMs) / 3_600_000).toFixed(2)} h of ${soakHours}; renderer ${renderer !== undefined ? `${Math.round(renderer / 1e6)} MB` : 'not sampled'}; ${rerolls.ok} rerolls`)
+    }
+    if (diagnoser && now >= nextDiagnose) {
+      nextDiagnose += 60_000
+      const last = samples.at(-1)
+      await diagnoser.minute(now - sessionStartMs, {
+        renderer: last?.renderer ? (last.renderer.privateBytes ?? last.renderer.workingSetBytes) : null,
+        deckBytes: last?.engine?.totals?.deckBytes ?? null,
+        ledgerUsed: last?.ledger?.usedBytes ?? null,
+        rerolls: rerolls.ok,
+        plays: session.plays,
+        logLines: session.log.length,
+      })
+      await diagnoser.nativeDump(now - sessionStartMs)
+      if (gcDumpEvery > 0 && Math.round((now - sessionStartMs) / 60_000) % gcDumpEvery === 0) await diagnoser.gcDump(Date.now() - sessionStartMs)
+    }
+    if (diagnoser && heapAt.length > 0 && now >= heapAt[0]) {
+      heapAt.shift()
+      await diagnoser.heapSnapshot(`min${String(Math.round((now - sessionStartMs) / 60_000)).padStart(4, '0')}`)
     }
     if (session.status === 'error' || session.status === 'stopped' || session.status === 'idle') throw new Error(`the session ended by itself (status ${session.status})`)
   }
@@ -436,6 +498,11 @@ try {
   await sleep(IDLE_SEC * 1000)
   await probe('stopSampling()')
   await drain()
+  if (diagnoser) {
+    await diagnoser.nativeDump(Date.now() - sessionStartMs)
+    await diagnoser.heapSnapshot('stopped')
+    await diagnoser.close()
+  }
 } catch (error) {
   broken = error instanceof Error ? error.message : String(error)
 } finally {

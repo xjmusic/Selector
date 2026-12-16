@@ -110,6 +110,11 @@ export type AppEvent =
   | { type: 'menu-command'; command: MenuCommand }
   /** Tutorial progress changed (a milestone, hide/show from the menu, restart). */
   | { type: 'onboarding-changed'; onboarding: OnboardingState }
+  /**
+   * The app window was shown, hidden, minimised or restored (`app.isWindowShown`). With background throttling off
+   * (a DJ's clock must keep running behind other windows) the page is told nothing else: it stays "visible".
+   */
+  | { type: 'window-shown'; shown: boolean }
 
 export interface AppInfo {
   version: string
@@ -147,6 +152,12 @@ export interface SelectorApi {
   app: {
     getInfo(): Promise<AppInfo>
     openExternal(url: string): Promise<void>
+    /**
+     * Whether the app window can be seen at all: shown and not minimised. The Perform screen's animation-frame loop
+     * stops while it cannot (issue #16 step 10d): frames painted into a window that is never presented were kept
+     * waiting for their presentation time, which never comes, and the renderer grew by some 25 MB an hour.
+     */
+    isWindowShown(): Promise<boolean>
     /**
      * Absolute path of a File dropped onto the window ('' if it has none).
      * Synchronous and implemented in the preload (webUtils), not over IPC.
@@ -326,7 +337,7 @@ export interface SelectorApi {
  * renderer's stores rely on it instead of re-fetching.
  */
 export const API_SHAPE = {
-  app: ['getInfo', 'openExternal'],
+  app: ['getInfo', 'openExternal', 'isWindowShown'],
   library: [
     'get',
     'chooseDir',
