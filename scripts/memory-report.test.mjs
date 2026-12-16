@@ -354,14 +354,16 @@ describe('gateOf (issue #16, step 9)', () => {
 
 describe('the decode-factor drift flag (issue #16 C32, step 10b; per platform since step 10e)', () => {
   it("copies the decode helper's predicted spike exactly (src/main/deckBuilder.ts predictSpikeBytes), on every platform", () => {
-    const cases = [undefined, {}, { format: 'mp3' }, { format: 'M4A', durationSec: 600, sizeBytes: 19_000_000 }, { format: 'wav', durationSec: 75.5, sizeBytes: 13e6 }, { format: 'aif' }, { format: 'aac' }, { format: 'opus' }, { format: 'ogg', durationSec: -1, sizeBytes: -5 }, { format: 'flac', durationSec: 3600 }]
-    for (const platform of ['win32', 'darwin', 'linux', 'freebsd'])
+    const cases = [undefined, {}, { format: 'mp3' }, { format: 'M4A', durationSec: 600, sizeBytes: 19_000_000 }, { format: 'wav', durationSec: 75.5, sizeBytes: 13e6 }, { format: 'aif' }, { format: 'aac' }, { format: 'opus' }, { format: 'ogg', durationSec: -1, sizeBytes: -5 }, { format: 'flac', durationSec: 3600 }, { format: 'constructor' }, { format: 'toString' }, { format: '__proto__' }]
+    for (const platform of ['win32', 'darwin', 'linux', 'freebsd', 'constructor'])
       for (const facts of cases) expect(predictedSpikeBytes(facts, platform), `${platform} ${JSON.stringify(facts)}`).toBe(predictSpikeBytes(facts, platform))
     for (const facts of cases) expect(predictedSpikeBytes(facts)).toBe(predictSpikeBytes(facts))
   })
 
   it('maps a report\'s OS name to the platform its estimate is for', () => {
     expect(['windows', 'macos', 'linux'].map(platformOfOs)).toEqual(['win32', 'darwin', 'linux'])
+    // Not a key of the map: passed through, never a property of Object.prototype.
+    expect(['freebsd', 'constructor'].map(platformOfOs)).toEqual(['freebsd', 'constructor'])
   })
 
   const prep = (recordId, helperPeakMb, extra = {}) => ({ recordId, format: 'mp3', ran: true, inHelper: true, otherDecode: false, helperPeak: helperPeakMb * MB, ...extra })
@@ -528,7 +530,7 @@ describe('combineRuns: the nightly gate over three runs (issue #16 C31, step 10b
     const combined = combineRuns([drifting])
     expect(combined.failures).toEqual([])
     const text = renderCombined(combined, [drifting, gate(210), older], 'x')
-    expect(text).toContain('**Decode-factor drift above 20%, or a preparation over the estimate (flagged, not failed).**')
+    expect(text).toContain('**Decode-factor drift above 20%, or a preparation more than 3% over the estimate (flagged, not failed).**')
     expect(text).toContain('| m4a | **+50% (6.00× vs 4.00×; highest +60%)** | — | **−25% (3.00× vs 4.00×)** |')
     expect(renderCombined(combineRuns([gate(200)]), [gate(200)], 'x')).toContain('no preparation had the decode helper to itself')
   })

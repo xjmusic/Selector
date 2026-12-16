@@ -100,8 +100,8 @@ export const SPIKE_MB_PER_MINUTE: Record<'darwin' | 'win32' | 'linux', Record<Sp
 
 /** The table's row for a platform: its own, or the highest of every measured platform. */
 function spikeRowOf(platform: string): Record<SpikeFormat, number> {
-  const own = (SPIKE_MB_PER_MINUTE as Record<string, Record<SpikeFormat, number> | undefined>)[platform]
-  if (own) return own
+  // Own properties only: a lookup by a name such as 'constructor' must not reach Object.prototype.
+  if (Object.hasOwn(SPIKE_MB_PER_MINUTE, platform)) return SPIKE_MB_PER_MINUTE[platform as keyof typeof SPIKE_MB_PER_MINUTE]
   const rows = Object.values(SPIKE_MB_PER_MINUTE)
   const highest = (format: SpikeFormat): number => Math.max(...rows.map((row) => row[format]))
   return { m4a: highest('m4a'), flac: highest('flac'), mp3: highest('mp3'), ogg: highest('ogg'), pcm: highest('pcm') }
@@ -114,7 +114,10 @@ function spikeRowOf(platform: string): Record<SpikeFormat, number> {
 export function predictSpikeBytes(facts: DecoderJobFacts | undefined, platform: string = process.platform): number {
   const minutes = (facts?.durationSec && facts.durationSec > 0 ? facts.durationSec : UNKNOWN_DURATION_SEC) / 60
   const row = spikeRowOf(platform)
-  const perMinute = row[SPIKE_FORMAT_OF[(facts?.format ?? '').toLowerCase()] ?? 'm4a'] * MB
+  // The format comes from the library's database; anything the table does not own (including 'constructor',
+  // 'toString', …, which a plain lookup would find on Object.prototype and turn into NaN) is assumed large.
+  const name = (facts?.format ?? '').toLowerCase()
+  const perMinute = row[Object.hasOwn(SPIKE_FORMAT_OF, name) ? SPIKE_FORMAT_OF[name] : 'm4a'] * MB
   return HELPER_BASE_BYTES + Math.round(minutes * perMinute) + Math.max(0, facts?.sizeBytes ?? 0)
 }
 

@@ -731,7 +731,7 @@ export function renderGate(gate, title) {
       '',
     )
   const flags = driftFlags(gate.decodeFactors)
-  if (gate.decodeFactors) lines.push(flags.length > 0 ? `**Decode-factor drift above ${DRIFT_FLAG_SHARE * 100}% or over the estimate (flagged, not failed):** ${flags.join('; ')}.` : `Decode-factor drift: within ${DRIFT_FLAG_SHARE * 100}% for every format measured, and no preparation over the estimate (${gate.decodeFactors.map((row) => row.format).join(', ') || 'none'}).`, '')
+  if (gate.decodeFactors) lines.push(flags.length > 0 ? `**Decode-factor drift above ${DRIFT_FLAG_SHARE * 100}% or a preparation more than ${UNDER_PREDICTION_SHARE * 100}% over the estimate (flagged, not failed):** ${flags.join('; ')}.` : `Decode-factor drift: within ${DRIFT_FLAG_SHARE * 100}% for every format measured, and no preparation more than ${UNDER_PREDICTION_SHARE * 100}% over the estimate (${gate.decodeFactors.map((row) => row.format).join(', ') || 'none'}).`, '')
   return lines.join('\n') + '\n'
 }
 
@@ -756,18 +756,20 @@ export const SPIKE_MB_PER_MINUTE = {
 const UNKNOWN_DURATION_SEC = 600
 
 function spikeRowOf(platform) {
-  const own = SPIKE_MB_PER_MINUTE[platform]
-  if (own) return own
+  if (Object.hasOwn(SPIKE_MB_PER_MINUTE, platform)) return SPIKE_MB_PER_MINUTE[platform]
   const rows = Object.values(SPIKE_MB_PER_MINUTE)
   return Object.fromEntries(Object.keys(rows[0]).map((format) => [format, Math.max(...rows.map((row) => row[format]))]))
 }
 
 /** A report's `osName` ('windows', 'macos', 'linux') as `process.platform`: the spike table's rows are per platform. */
-export const platformOfOs = (osName) => ({ windows: 'win32', macos: 'darwin', linux: 'linux' })[osName] ?? osName
+const PLATFORM_OF_OS = { windows: 'win32', macos: 'darwin', linux: 'linux' }
+export const platformOfOs = (osName) => (Object.hasOwn(PLATFORM_OF_OS, osName) ? PLATFORM_OF_OS[osName] : osName)
 
 export function predictedSpikeBytes(facts, platform = process.platform) {
   const minutes = (facts?.durationSec && facts.durationSec > 0 ? facts.durationSec : UNKNOWN_DURATION_SEC) / 60
-  const perMinute = spikeRowOf(platform)[SPIKE_FORMAT_OF[(facts?.format ?? '').toLowerCase()] ?? 'm4a'] * MB
+  // Own properties only, as in deckBuilder.ts: 'constructor' must not reach Object.prototype.
+  const name = (facts?.format ?? '').toLowerCase()
+  const perMinute = spikeRowOf(platform)[Object.hasOwn(SPIKE_FORMAT_OF, name) ? SPIKE_FORMAT_OF[name] : 'm4a'] * MB
   return HELPER_BASE_BYTES + Math.round(minutes * perMinute) + Math.max(0, facts?.sizeBytes ?? 0)
 }
 
@@ -940,8 +942,8 @@ export function renderCombined(combined, gates, title) {
   else {
     lines.push(
       flagged
-        ? `**Decode-factor drift above ${DRIFT_FLAG_SHARE * 100}%, or a preparation over the estimate (flagged, not failed).** The decode helper's median peak over the decoded record's bytes, against the helper's estimate (\`predictSpikeBytes\`, an upper bound): + means it needed more than estimated (a launch on too little free memory), − less; "highest" is the preparation closest to its estimate.`
-        : `Decode-factor drift: within ${DRIFT_FLAG_SHARE * 100}% of the helper's estimate for every format measured, and no preparation over it.`,
+        ? `**Decode-factor drift above ${DRIFT_FLAG_SHARE * 100}%, or a preparation more than ${UNDER_PREDICTION_SHARE * 100}% over the estimate (flagged, not failed).** The decode helper's median peak over the decoded record's bytes, against the helper's estimate (\`predictSpikeBytes\`, an upper bound): + means it needed more than estimated (a launch on too little free memory), − less; "highest" is the preparation closest to its estimate.`
+        : `Decode-factor drift: within ${DRIFT_FLAG_SHARE * 100}% of the helper's estimate for every format measured, and no preparation more than ${UNDER_PREDICTION_SHARE * 100}% over it.`,
     )
     lines.push('')
     lines.push(`| format | ${gates.map((_, index) => `run ${index + 1}`).join(' | ')} |`)

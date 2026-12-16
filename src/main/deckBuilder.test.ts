@@ -99,6 +99,11 @@ describe('predictSpikeBytes and jobTimeoutMs', () => {
     expect(predictSpikeBytes({ format: 'mp3' }, 'win32')).toBe(tenMinutes('mp3'))
     expect(predictSpikeBytes(undefined, 'win32')).toBe(tenMinutes('m4a'))
     expect(predictSpikeBytes({ format: 'opus' }, 'linux')).toBe(tenMinutes('m4a', 'linux'))
+    // A name Object.prototype has is not a format or a platform the table knows: still a number, assumed large.
+    for (const odd of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(predictSpikeBytes({ format: odd }, 'win32')).toBe(tenMinutes('m4a'))
+      expect(predictSpikeBytes({ format: 'mp3', durationSec: 600 }, odd)).toBe(predictSpikeBytes({ format: 'mp3', durationSec: 600 }, 'freebsd'))
+    }
     expect(predictSpikeBytes({ format: 'mp3', durationSec: 300, sizeBytes: -5 }, 'win32')).toBe(60 * MB + 275 * MB)
     // The platform the app runs on is the default.
     expect(predictSpikeBytes({ format: 'flac', durationSec: 600 })).toBe(predictSpikeBytes({ format: 'flac', durationSec: 600 }, process.platform))
