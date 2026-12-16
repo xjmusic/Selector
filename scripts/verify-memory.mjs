@@ -96,6 +96,9 @@ const summaryPath = option('--summary')
 const windowMode = option('--window', 'hidden')
 // The screen the set is played on (default the Perform screen); another one is for finding out what painting costs.
 const setScreen = option('--screen', 'perform')
+// How often the driver looks at the session (and takes the page's samples). Every second by default; a long --poll
+// with a long --interval keeps the page nearly untouched, to tell the measurement's own cost from the app's.
+const pollMs = Number(option('--poll', '1000'))
 if (!['hidden', 'visible', 'minimized'].includes(windowMode)) {
   console.error('verify-memory: --window must be hidden, visible or minimized')
   process.exit(2)
@@ -411,7 +414,7 @@ try {
   let nextDiagnose = sessionStartMs + 60_000
   const heapAt = heapAtMinutes.map((at) => sessionStartMs + at * 60_000).sort((a, b) => a - b)
   while (Date.now() < endAt) {
-    await sleep(1000)
+    await sleep(Math.min(pollMs, Math.max(0, endAt - Date.now())))
     await drain()
     const now = Date.now()
     if (now >= nextReroll) {
