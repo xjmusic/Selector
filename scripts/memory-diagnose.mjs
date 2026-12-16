@@ -54,22 +54,84 @@ export async function createDiagnoser({ cdp, eventHandlers, dir, log, port }) {
         await browser.send('Tracing.end')
         await done
         const processes = {}
+        /** Oilpan's live objects per type (as of its last collection), per process: { <type>: [count, bytes] }. */
+        const oilpan = {}
         for (const event of events) {
           const allocators = event.args?.dumps?.allocators
           if (event.ph !== 'v' || !allocators) continue
           const totals = (processes[event.pid] ??= {})
           for (const [path, entry] of Object.entries(allocators)) {
-            const size = entry.attrs?.size
+            const attrs = entry.attrs ?? {}
+            // Step 10f: per-type counts name what Oilpan holds (how step 10d found AnimationFrameTimingInfo).
+            const type = /^blink_gc\/main\/heap\/[^/]+\/pages\/[^/]+\/types\/(.*) \(0x[0-9a-f]+\)$/.exec(path)
+            if (type) {
+              const count = parseInt(attrs.object_count?.value ?? '0', 16)
+              if (count === 0) continue
+              const bytes = parseInt(attrs.allocated_objects_size?.value ?? '0', 16)
+              const into = ((oilpan[event.pid] ??= {})[type[1]] ??= [0, 0])
+              into[0] += count
+              into[1] += bytes
+              continue
+            }
+            const size = attrs.size
             if (!size || size.units !== 'bytes') continue
             const parts = path.split('/')
-            // Only the top two levels: deeper ones are parts of these and would be counted twice.
-            if (parts.length > 2) continue
+            // The top three levels (step 10d kept two), and Oilpan's spaces: enough to say which partition, which cc or gpu
+            // pool, which V8 space grows. Deeper ones are parts of these, so a sum over a level never counts twice.
+            if (parts.length > 3 && !/^blink_gc\/main\/heap\/[^/]+$/.test(path)) continue
             totals[path] = (totals[path] ?? 0) + parseInt(size.value, 16)
+            // Oilpan's committed pages against what lives in them: step 10d's growth was mostly committed, little live.
+            if (/^blink_gc\/main\/heap\/[^/]+$/.test(path) && attrs.allocated_objects_size) {
+              totals[`${path}:allocated`] = parseInt(attrs.allocated_objects_size.value, 16)
+            }
           }
         }
-        dumps.write(`${JSON.stringify({ sessionMs, ...(label ? { label } : {}), success: dump.success, processes })}\n`)
+        dumps.write(`${JSON.stringify({ sessionMs, ...(label ? { label } : {}), success: dump.success, processes, oilpan })}\n`)
       } catch (error) {
         log(`diagnose: memory dump failed (${error.message})`)
+      }
+    },
+    /**
+     * What every process does for `seconds` (step 10f: what still works while the window is hidden): a Chromium trace of
+     * the frame, compositor, GPU, scheduler and IPC categories, summarised as event counts per process, thread and event
+     * name into trace-<label>.json. The raw trace is not kept (tens of megabytes).
+     */
+    async trace(label, seconds = 10) {
+      if (!browser) return
+      try {
+        const events = []
+        const done = new Promise((resolve) => {
+          browser.on('Tracing.dataCollected', (params) => events.push(...params.value))
+          browser.on('Tracing.tracingComplete', resolve)
+        })
+        await browser.send('Tracing.start', {
+          transferMode: 'ReportEvents',
+          traceConfig: {
+            includedCategories: ['cc', 'viz', 'gpu', 'blink', 'renderer.scheduler', 'toplevel', 'ipc', 'mojom', 'audio', 'media', 'v8', 'devtools.timeline', 'benchmark', 'disabled-by-default-devtools.timeline.frame'],
+            excludedCategories: ['*'],
+          },
+        })
+        await new Promise((resolve) => setTimeout(resolve, seconds * 1000))
+        await browser.send('Tracing.end')
+        await done
+        const names = new Map()
+        const threads = new Map()
+        for (const event of events) {
+          if (event.ph === 'M') {
+            if (event.name === 'thread_name') threads.set(`${event.pid}:${event.tid}`, event.args?.name)
+            if (event.name === 'process_name') threads.set(`${event.pid}`, event.args?.name)
+          }
+        }
+        for (const event of events) {
+          if (event.ph === 'M') continue
+          const key = `${event.pid} ${threads.get(String(event.pid)) ?? '?'} | ${threads.get(`${event.pid}:${event.tid}`) ?? event.tid} | ${event.cat} | ${event.name}`
+          names.set(key, (names.get(key) ?? 0) + 1)
+        }
+        const summary = [...names].sort((a, b) => b[1] - a[1]).map(([key, count]) => ({ key, count }))
+        writeFileSync(join(dir, `trace-${label}.json`), JSON.stringify({ seconds, events: events.length, summary }, null, 0).replace(/},{/g, '},\n{'))
+        log(`diagnose: trace ${label}: ${events.length} events in ${seconds} s`)
+      } catch (error) {
+        log(`diagnose: trace failed (${error.message})`)
       }
     },
     /** One line of metrics.jsonl: the page's metrics and each attached worker's JS heap. */

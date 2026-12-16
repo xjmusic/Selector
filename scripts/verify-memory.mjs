@@ -40,7 +40,9 @@
 //   --diagnose <dir>  issue #16 step 10d, for finding the cause of growth, never for a report's figures: every minute
 //                     the page's metrics (Performance.getMetrics), each worker's JS heap and a memory-infra dump of
 //                     every process (scripts/memory-diagnose.mjs) into <dir>; --heap-at <min,min,…> heap snapshots
-//                     (compare them with scripts/heap-diff.mjs); --gc-dump-every <min> a dump after a full collection
+//                     (compare them with scripts/heap-diff.mjs); --gc-dump-every <min> a dump after a full collection;
+//                     --trace-at <min,min,…> a 10-second trace of every process summarised by event (step 10f: what still
+//                     runs while the window is hidden). Each dump also holds Oilpan's live objects per type.
 //
 //   --soak            the soak of issue #16 / #2 workstream 5 (C10, C11): play the set for --hours (default 12),
 //                     sampling every 10 s (--interval), a Reroll every 30 s (--reroll) and Prepare opened for 20 s every
@@ -106,6 +108,7 @@ if (!['hidden', 'visible', 'minimized'].includes(windowMode)) {
 const diagnoseDir = option('--diagnose')
 const gcDumpEvery = Number(option('--gc-dump-every', '0'))
 const heapAtMinutes = (option('--heap-at', '') ?? '').split(',').filter((text) => text.trim() !== '').map(Number)
+const traceAtMinutes = (option('--trace-at', '') ?? '').split(',').filter((text) => text.trim() !== '').map(Number)
 if (prepareAhead !== undefined && prepareAhead !== 'off' && !(Number(prepareAhead) >= 0)) {
   console.error('verify-memory: --prepare-ahead must be a number of beats or off')
   process.exit(2)
@@ -413,6 +416,7 @@ try {
   let nextProgress = sessionStartMs + 10 * 60_000
   let nextDiagnose = sessionStartMs + 60_000
   const heapAt = heapAtMinutes.map((at) => sessionStartMs + at * 60_000).sort((a, b) => a - b)
+  const traceAt = traceAtMinutes.map((at) => sessionStartMs + at * 60_000).sort((a, b) => a - b)
   while (Date.now() < endAt) {
     await sleep(Math.min(pollMs, Math.max(0, endAt - Date.now())))
     await drain()
@@ -472,6 +476,10 @@ try {
     if (diagnoser && heapAt.length > 0 && now >= heapAt[0]) {
       heapAt.shift()
       await diagnoser.heapSnapshot(`min${String(Math.round((now - sessionStartMs) / 60_000)).padStart(4, '0')}`)
+    }
+    if (diagnoser && traceAt.length > 0 && now >= traceAt[0]) {
+      traceAt.shift()
+      await diagnoser.trace(`min${String(Math.round((now - sessionStartMs) / 60_000)).padStart(4, '0')}`)
     }
     if (session.status === 'error' || session.status === 'stopped' || session.status === 'idle') throw new Error(`the session ended by itself (status ${session.status})`)
   }

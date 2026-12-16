@@ -29,6 +29,26 @@ on:
         required: false
         default: "15"
         type: string
+      diagnose:
+        description: Also record where the renderer's memory goes (verify-memory --diagnose; evidence, not figures). Off by default
+        required: false
+        default: false
+        type: boolean
+      heap_at:
+        description: With diagnose, heap snapshots at these session minutes (comma-separated)
+        required: false
+        default: "1,14"
+        type: string
+      trace_at:
+        description: With diagnose, a 10-second trace of every process at these session minutes (comma-separated)
+        required: false
+        default: "2,9,13"
+        type: string
+      gc_dump_every:
+        description: With diagnose, a memory-infra dump after a full collection every this many minutes
+        required: false
+        default: "1"
+        type: string
 
 permissions:
   contents: read
@@ -40,6 +60,9 @@ concurrency:
 env:
   NODE_VERSION: "22"
   MINUTES: ${{ inputs.minutes || '15' }}
+  # Issue #16 step 10f: --diagnose on a dispatched run (into memory-report/diagnose-run<n>/), for finding why a run's
+  # renderer grows. A diagnosed run's figures are not comparable (snapshots and forced collections). Never at night.
+  DIAGNOSE_ARGS: ${{ inputs.diagnose && format('--heap-at {0} --trace-at {1} --gc-dump-every {2}', inputs.heap_at, inputs.trace_at, inputs.gc_dump_every) || '' }}
 
 jobs:
   memory:
@@ -148,10 +171,18 @@ jobs:
           status=0
           for run in 1 2 3; do
             echo "::group::verify:memory run $run of 3"
+            # The runner's memory before each run (step 10f: does anything carry over from one run to the next?).
+            { date -u; case "$RUNNER_OS" in
+                Linux) free -m ;;
+                macOS) sysctl hw.memsize kern.memorystatus_level vm.swapusage; vm_stat; memory_pressure -Q 2>/dev/null || true ;;
+                Windows) powershell -NoProfile -Command "Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize,FreePhysicalMemory,FreeVirtualMemory | Format-List" ;;
+              esac; du -sk "$RUNNER_TEMP/crate" 2>/dev/null; } > "memory-report/runner-memory-run$run.txt" 2>&1 || true
+            diagnose=""
+            if [[ -n "$DIAGNOSE_ARGS" ]]; then diagnose="--diagnose memory-report/diagnose-run$run $DIAGNOSE_ARGS"; fi
             $RUN_APP node scripts/verify-memory.mjs --minutes "$MINUTES" --fixture "$RUNNER_TEMP/crate" \
               --out "memory-report/${{ matrix.os }}-run$run.md" --summary "memory-report/run$run.md" \
               --gate --median-over-runs --gate-json "memory-report/run$run.gate.json" \
-              --raw "memory-report/${{ matrix.os }}-run$run.samples.jsonl" || status=1
+              --raw "memory-report/${{ matrix.os }}-run$run.samples.jsonl" $diagnose || status=1
             echo "::endgroup::"
           done
           node scripts/memory-gate.mjs memory-report/run1.gate.json memory-report/run2.gate.json memory-report/run3.gate.json \
