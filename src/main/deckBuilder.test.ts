@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DecoderJob, DecoderPriority } from '@shared/decoder'
-import { DeckBuilder, GATE_MAX_WAIT_MS, jobTimeoutMs, predictSpikeBytes, type HelperProcess } from './deckBuilder'
+import { DeckBuilder, GATE_MAX_WAIT_MS, jobTimeoutMs, predictSpikeBytes, SPIKE_MB_PER_MINUTE, type HelperProcess } from './deckBuilder'
 
 const MB = 1_000_000
 
@@ -69,20 +69,68 @@ const settle = async (): Promise<void> => {
   for (let i = 0; i < 10; i++) await Promise.resolve()
 }
 
+/** What the gate predicts for `job`'s facts on the platform the tests run on, as the gate logs it. */
+const JOB_PREDICTED = `${Math.round(predictSpikeBytes({ format: 'mp3', durationSec: 600, sizeBytes: 10 * MB }) / MB).toLocaleString('en-US')} MB`
+
+/**
+ * The highest decode-helper peak measured per platform and format for a ten-minute record of the reference crate,
+ * with that record's file size (#16 step 10e: every verify:memory run since step 6b, local Windows and the CI nightly
+ * on three OSes; benchmarks/memory/README.md). The estimate must stay at or above each: it is the free-memory gate's
+ * upper bound. Re-measure and extend this table when a decoder or the job changes, never lower it by hand.
+ */
+const HIGHEST_MEASURED: Record<'darwin' | 'win32' | 'linux', Array<[format: string, peakMb: number, fileMb: number]>> = {
+  darwin: [['m4a', 1483, 19], ['flac', 1044, 55], ['mp3', 952, 20], ['ogg', 988, 18], ['aiff', 475, 106], ['wav', 459, 106]],
+  win32: [['m4a', 1190, 21], ['flac', 646, 56], ['mp3', 596, 24], ['ogg', 615, 18], ['aiff', 390, 106], ['wav', 391, 106]],
+  linux: [['m4a', 695, 21], ['flac', 526, 56], ['mp3', 504, 24], ['ogg', 540, 18], ['aiff', 355, 106], ['wav', 373, 106]],
+}
+
 describe('predictSpikeBytes and jobTimeoutMs', () => {
-  it('scales the predicted spike with the record, M4A at twice the rate of MP3, WAV below both', () => {
-    const tenMinutes = (format: string): number => predictSpikeBytes({ format, durationSec: 600, sizeBytes: 0 })
-    expect(tenMinutes('mp3')).toBe(60 * MB + 600 * MB)
-    expect(tenMinutes('m4a')).toBe(60 * MB + 1200 * MB)
+  it('scales the predicted spike with the record: the format at its rate on this platform, plus the file and an empty helper', () => {
+    const tenMinutes = (format: string, platform = 'win32'): number => predictSpikeBytes({ format, durationSec: 600, sizeBytes: 0 }, platform)
+    expect(tenMinutes('mp3')).toBe(60 * MB + 550 * MB)
+    expect(tenMinutes('m4a')).toBe(60 * MB + 1150 * MB)
     expect(tenMinutes('M4A')).toBe(tenMinutes('m4a'))
+    expect(tenMinutes('aac')).toBe(tenMinutes('m4a'))
+    expect(tenMinutes('aif')).toBe(tenMinutes('aiff'))
     expect(tenMinutes('wav')).toBeLessThan(tenMinutes('flac'))
     // The file is read whole before it is decoded.
-    expect(predictSpikeBytes({ format: 'mp3', durationSec: 600, sizeBytes: 24 * MB })).toBe(tenMinutes('mp3') + 24 * MB)
-    // Unknown length: the reference crate's ten minutes.
-    expect(predictSpikeBytes({ format: 'mp3' })).toBe(tenMinutes('mp3'))
-    expect(predictSpikeBytes(undefined)).toBe(tenMinutes('ogg'))
-    expect(predictSpikeBytes({ format: 'mp3', durationSec: 300, sizeBytes: -5 })).toBe(60 * MB + 300 * MB)
+    expect(predictSpikeBytes({ format: 'mp3', durationSec: 600, sizeBytes: 24 * MB }, 'win32')).toBe(tenMinutes('mp3') + 24 * MB)
+    // Unknown length: the reference crate's ten minutes. Unknown format: assumed large (M4A).
+    expect(predictSpikeBytes({ format: 'mp3' }, 'win32')).toBe(tenMinutes('mp3'))
+    expect(predictSpikeBytes(undefined, 'win32')).toBe(tenMinutes('m4a'))
+    expect(predictSpikeBytes({ format: 'opus' }, 'linux')).toBe(tenMinutes('m4a', 'linux'))
+    // A name Object.prototype has is not a format or a platform the table knows: still a number, assumed large.
+    for (const odd of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(predictSpikeBytes({ format: odd }, 'win32')).toBe(tenMinutes('m4a'))
+      expect(predictSpikeBytes({ format: 'mp3', durationSec: 600 }, odd)).toBe(predictSpikeBytes({ format: 'mp3', durationSec: 600 }, 'freebsd'))
+    }
+    expect(predictSpikeBytes({ format: 'mp3', durationSec: 300, sizeBytes: -5 }, 'win32')).toBe(60 * MB + 275 * MB)
+    // The platform the app runs on is the default.
+    expect(predictSpikeBytes({ format: 'flac', durationSec: 600 })).toBe(predictSpikeBytes({ format: 'flac', durationSec: 600 }, process.platform))
   })
+
+  it('has a row per measured platform; one not measured takes the highest of every platform', () => {
+    for (const format of ['m4a', 'flac', 'mp3', 'ogg', 'wav']) {
+      const highest = Math.max(...(['darwin', 'win32', 'linux'] as const).map((platform) => predictSpikeBytes({ format, durationSec: 600 }, platform)))
+      expect(predictSpikeBytes({ format, durationSec: 600 }, 'freebsd')).toBe(highest)
+    }
+    expect(Object.keys(SPIKE_MB_PER_MINUTE).sort()).toEqual(['darwin', 'linux', 'win32'])
+  })
+
+  for (const [platform, measured] of Object.entries(HIGHEST_MEASURED)) {
+    it(`is an upper bound on ${platform}: at least every helper peak measured there, and not wildly above it`, () => {
+      for (const [format, peakMb, fileMb] of measured) {
+        const predicted = predictSpikeBytes({ format, durationSec: 600, sizeBytes: fileMb * MB }, platform) / MB
+        // At least the highest peak measured (the derivation asks for 3% more; rounding to 5 MB/min gives 3–12%) ...
+        expect(predicted, `${platform} ${format}`).toBeGreaterThanOrEqual(peakMb * 1.03)
+        // ... and not so far above it that the gate keeps a decode waiting for memory it will not use. WAV and AIFF share
+        // one value (the app's own windowed reader), so it is judged against the higher of the two.
+        const pcm = (name: string): boolean => name === 'wav' || name === 'aiff'
+        const sharedPeakMb = pcm(format) ? Math.max(...measured.filter(([other]) => pcm(other)).map(([, peak]) => peak)) : peakMb
+        expect(predicted, `${platform} ${format}`).toBeLessThanOrEqual(sharedPeakMb * 1.15)
+      }
+    })
+  }
 
   it('gives a long record longer before it is stopped, and never less than a minute', () => {
     expect(jobTimeoutMs({ facts: { durationSec: 600 } })).toBe(180_000)
@@ -121,7 +169,7 @@ describe('DeckBuilder', () => {
     helper.finish()
     await expect(result).resolves.toEqual({ ok: true, pid: helper.pidValue })
     expect(helper.destroyed).toBe(true)
-    expect(logs[0]).toMatch(/^\[decoder\] decode mp3 "deck" \(deck\): predicted 670 MB, free 32,000 MB$/)
+    expect(logs[0]).toMatch(new RegExp(`^\\[decoder\\] decode mp3 "deck" \\(deck\\): predicted ${JOB_PREDICTED}, free 32,000 MB$`))
   })
 
   it('runs one helper at a time, deck before audition before analysis, first come first served within one', async () => {
@@ -189,7 +237,7 @@ describe('DeckBuilder', () => {
     vi.advanceTimersByTime(100)
     await settle()
     expect(FakeHelper.made).toHaveLength(1)
-    expect(logs[0]).toMatch(/predicted 670 MB, free 2,000 MB \(was 100 MB; waited for it\)$/)
+    expect(logs[0]).toMatch(new RegExp(`predicted ${JOB_PREDICTED}, free 2,000 MB \\(was 100 MB; waited for it\\)$`))
     FakeHelper.made[0].load()
     await settle()
     FakeHelper.made[0].finish()
