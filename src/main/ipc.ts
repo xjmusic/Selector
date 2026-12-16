@@ -79,6 +79,9 @@ export function registerHandlers(
       memoryTier: options.memoryTier ?? null,
     }),
     isWindowShown: async () => {
+      // The smoke run's window is hidden only to stay out of the way: its checks are about what a person would see,
+      // layout and canvas included, so it renders as a shown window does.
+      if (options.smoke) return true
       const win = ctx.getMainWindow()
       return !!win && windowShown(win)
     },

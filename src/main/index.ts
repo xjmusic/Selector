@@ -71,7 +71,7 @@ function openMainWindow(): BrowserWindow {
   })
   mainWindow = win
   // The renderer stops painting frames nobody can see (windowShown.ts); it asks for the state once it is up.
-  watchWindowShown(win, (shown) => {
+  if (!isSmoke) watchWindowShown(win, (shown) => {
     if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(EVENT_CHANNEL, { type: 'window-shown', shown } satisfies AppEvent)
   })
   if (isMinimized) {
