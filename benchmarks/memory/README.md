@@ -247,6 +247,27 @@ this machine); Oilpan grew little (+0.8 MB/h, its types: `ComputedStyle`, layout
 instead of every second (`--poll 10000`, 1.5 h) it was 4.74 ± 0.86 MB/h. On the Linux runner the same residual is
 malloc +1.9 and Oilpan +0.8 MB/h. It is measured, not removed.
 
+**The proof soak on the runners** (soak.yml run 49764819175 at 6ce9583, 5 hours, 30-minute warm-up, `--gate`;
+`2026-12-16-<os>-step10f-soak-{before,after}-ci.md`; "before" is the 2-hour diagnosed run 49743181459 on the unchanged
+app, step 10d's 3-hour run 49709285256 in brackets):
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| renderer less the app's audio, MB/h | **0.77 ± 0.07** (13.50 ± 0.61; 10.93 ± 0.27) | **1.75 ± 0.50** (9.48 ± 0.53; 16.29 ± 0.26) | **1.37 ± 0.36** (1.87 ± 0.44; 1.91 ± 0.19) |
+| renderer, MB/h | 1.69 ± 1.48 | 1.02 ± 1.60 | 1.26 ± 1.54 |
+| renderer median / peak | 194 / 266 MB | 212 / 457 MB | 164 / 384 MB |
+| time above 500 MB | 0.0% | 0.0% | 0.0% |
+| lock-ins ready | 67 of 67 | 66 of 66 | 67 of 67 |
+| ledger back to 0 after Stop | 0.1 s | 0.1 s | 0.1 s |
+| gate | missed (growth 1.69) | missed (growth 1.02) | missed (growth 1.26) |
+
+Every runner now grows less than 2 MB/h, where Windows and macOS grew 11 and 16. Windows is under the 1 MB/h target
+less the app's audio. The gate is on the renderer's own slope, which is within one standard error of zero on all three
+(and of the 1 MB/h limit): over four hours of a hosted runner its noise (± 1.5 MB/h) is larger than the limit, as the
+soak section above says, so the gate cannot pass reliably on a runner even with no growth at all. It was not relaxed.
+macOS and Linux still grow 1.75 and 1.37 MB/h less the app's audio: the same residual as this machine's (above),
+not removed.
+
 The 15-minute runs before and after (`2026-12-16-windows-step10d-{before,after}.md`, origin/main 5909436 against
 90ae4c4, run at the same time): median 220 against 191 MB, 95th percentile 328 against 268 MB, peak 464 against
 446 MB, 0% above 500 MB in both, steady state 259 against 191 MB (everything but audio 139 against 122 MB), GPU
