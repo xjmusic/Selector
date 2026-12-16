@@ -16,7 +16,7 @@ import { LibraryScreen } from './screens/library/LibraryScreen'
 import { SettingsScreen } from './screens/settings/SettingsScreen'
 import { useLibrary } from './state/library'
 import { pruneRestoredNav, useNav, type Screen } from './state/nav'
-import { getWindowShown, subscribeWindowShown } from './state/windowShown'
+import { getWindowShown, restoreFocusAfterShown, subscribeWindowShown } from './state/windowShown'
 import xjSymbol from './assets/xj-symbol.png'
 
 /**
@@ -106,6 +106,10 @@ export function App() {
   useEffect(() => {
     void init()
   }, [init])
+  // After the commit that renders the tree again, the focus goes back where it was (state/windowShown.ts).
+  useEffect(() => {
+    if (windowShown) restoreFocusAfterShown()
+  }, [windowShown])
 
   // The view restored from the last launch may name a playlist or record that is gone from the library since.
   const loaded = useLibrary((s) => s.loaded)

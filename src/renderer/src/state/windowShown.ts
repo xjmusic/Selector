@@ -24,11 +24,35 @@ export function getWindowShown(): boolean {
   return shown
 }
 
+/**
+ * The element that had keyboard focus when the window went out of sight. Skipping the rendering of the app's tree
+ * (App.tsx, `content-visibility: hidden`) takes the focus away from anything inside it, measured in Electron 45: a DJ
+ * who minimised the window with a fader or the search field focused would come back to nothing focused.
+ */
+let focusToRestore: HTMLElement | null = null
+
 /** Sets the value (from the main process; exported for tests) and tells the subscribers when it changed. */
 export function setWindowShown(next: boolean): void {
   if (next === shown) return
   shown = next
+  if (!next && typeof document !== 'undefined' && typeof HTMLElement !== 'undefined') {
+    const active = document.activeElement
+    focusToRestore = active instanceof HTMLElement && active !== document.body ? active : null
+  }
   for (const listener of [...listeners]) listener()
+}
+
+/**
+ * Gives the focus back to what had it before the window went out of sight, once the tree is rendered again (App.tsx
+ * calls this after the commit that shows it). Only if nothing else has taken the focus meanwhile.
+ */
+export function restoreFocusAfterShown(): void {
+  if (!shown) return
+  const element = focusToRestore
+  focusToRestore = null
+  if (!element || !element.isConnected || typeof document === 'undefined') return
+  const active = document.activeElement
+  if (active === null || active === document.body) element.focus({ preventScroll: true })
 }
 
 /** For useSyncExternalStore and perform/frame.ts. Starts following the main process on first use. */
@@ -50,5 +74,10 @@ export function watchWindowShown(): void {
   bridge.onEvent((event: AppEvent) => {
     if (event.type === 'window-shown') setWindowShown(event.shown)
   })
-  void bridge.app.isWindowShown().then(setWindowShown, () => undefined)
+  const ask = (): void => void bridge.app.isWindowShown().then(setWindowShown, () => undefined)
+  ask()
+  // A page that gets the focus is in a window someone is looking at: ask again rather than trust that every way back
+  // from minimised was reported (the main process re-reads its state too). Asking, not assuming, keeps a hidden
+  // benchmark window that is focused by a script from starting to render.
+  if (typeof window.addEventListener === 'function') window.addEventListener('focus', ask)
 }
