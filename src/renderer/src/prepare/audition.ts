@@ -529,7 +529,12 @@ export class Audition {
     // never answered: the record (173 MB for a ten-minute one) stayed in the closed context's worklet scope until the
     // page's collector got to the context, measured on the 7 GB macOS runner as 0 to 140 MB still held minutes after
     // Prepare was closed, and up to 2% of a set above 500 MB.
-    if (context) void returned.then(() => context.close()).catch(() => undefined)
+    // Whatever became of the hand-back, the context is closed: a context left open keeps its audio thread and device.
+    if (context)
+      void returned
+        .catch(() => undefined)
+        .then(() => context.close())
+        .catch(() => undefined)
   }
 }
 
