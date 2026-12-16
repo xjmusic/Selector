@@ -11,6 +11,7 @@ import './engine/boot'
 import './session/boot'
 import { bootOnboarding } from './onboarding/store'
 import './onboarding/smokeChecks'
+import './diagnostics/codecSupportSmokeCheck'
 import { App } from './App'
 
 // Before the first render, so a menu command sent as the window finishes loading (Help → Show Welcome) is heard.

@@ -9,11 +9,24 @@ export interface SmokeResult {
 }
 
 /**
+ * The checks to run, by name, from SELECTOR_SMOKE_ONLY (comma-separated); all of them when it is unset. CI's
+ * packaging job on Windows and macOS runs only `codec-support` this way (issue #16, step 10b): the codecs of each OS's
+ * Electron build, on every pull request, without the full self-test that only the Linux smoke job runs.
+ */
+export function smokeOnly(value: string | undefined): string[] | null {
+  const names = (value ?? '')
+    .split(',')
+    .map((name) => name.trim())
+    .filter((name) => name !== '')
+  return names.length > 0 ? names : null
+}
+
+/**
  * Runs in the page. Waits for React to mount (did-finish-load fires before the
  * first commit) and for the renderer to install its self-test, then runs the
  * self-test, or falls back to "the bridge exists and the root rendered".
  */
-const PAGE_SCRIPT = `(async () => {
+const pageScript = (only: string[] | null): string => `(async () => {
   const mounted = () => !!document.querySelector('[data-testid="app-root"]')
   const deadline = Date.now() + 15000
   while (!window.__selectorSmoke && !mounted() && Date.now() < deadline) {
@@ -21,7 +34,7 @@ const PAGE_SCRIPT = `(async () => {
   }
   // The self-test may be installed by an effect that runs just after the first paint.
   for (let i = 0; i < 10 && !window.__selectorSmoke; i++) await new Promise((resolve) => setTimeout(resolve, 50))
-  if (window.__selectorSmoke) return await window.__selectorSmoke()
+  if (window.__selectorSmoke) return await window.__selectorSmoke(${JSON.stringify(only)})
   return { ok: !!window.selector && mounted(), checks: ['boot'], errors: [] }
 })()`
 
@@ -78,7 +91,7 @@ export class SmokeRun {
       if (isMainFrame) this.abort(`did-fail-load ${code} ${description} for ${url}`)
     })
     contents.once('did-finish-load', () => {
-      contents.executeJavaScript(PAGE_SCRIPT, true).then(
+      contents.executeJavaScript(pageScript(smokeOnly(process.env.SELECTOR_SMOKE_ONLY)), true).then(
         (raw) => this.finish(normalise(raw)),
         (error) => this.abort(`renderer self-test threw: ${describe(error)}`),
       )

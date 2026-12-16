@@ -1,12 +1,15 @@
 # The memory benchmark of issue #16, every night on the three operating systems (step 9 of #16).
 #
 # Each leg builds the app, runs the self-checks without an audio device (SELECTOR_SMOKE_NO_AUDIO=1: their memory
-# gate, the decode helper's pid isolation, the audio null and SNR gates), times the deck worklet (bench:worklet) and
-# plays the 15-minute verify:memory session on the 10-minute reference crate (generated here with ffmpeg). It fails
-# when the app window's renderer misses a #16 target (median <= 400 MB, peak <= 700 MB, at most 1% of the session
-# above 500 MB) or any of the checks above fails. The decode helper's and the whole app's figures are reported next
-# to the renderer's on the run's summary page and in the uploaded report, never gated (the whole-app goal is a
-# follow-up issue).
+# gate, the decode helper's pid isolation, the audio null and SNR gates, the codec-support check), times the deck
+# worklet (bench:worklet) and plays the 15-minute verify:memory session three times on the 10-minute reference crate
+# (generated here with ffmpeg). Runners are noisy, so the median is gated over the three runs (issue #16 test plan,
+# C31): the peak of the three runs' renderer medians must be at most 400 MB + a fixed 10% tolerance (440 MB),
+# recorded on the summary page and in gate.md (scripts/memory-gate.mjs). Each run is still gated on its own on the
+# renderer peak (<= 700 MB), the time above 500 MB (<= 1%), every lock-in finding the next deck ready and no
+# audio-memory wait over 10 s (C7/C8), and the decode helper's checks. A drift of the platform-decode factor above 20%
+# against the helper's estimate is flagged on the summary page, not failed (C32). The decode helper's and the whole
+# app's figures are reported next to the renderer's, never gated (the whole-app goal is #28).
 #
 # The renderer figure is private bytes on Windows, RssAnon (/proc/<pid>/status) on Linux, and on macOS the app
 # window's own private footprint; on macOS the other processes are counted by their working set, which also counts
@@ -22,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       minutes:
-        description: Length of the verify:memory session in minutes (the nightly default is 15; at least 5)
+        description: Length of each verify:memory session in minutes (the nightly default is 15; at least 5)
         required: false
         default: "15"
         type: string
@@ -42,9 +45,10 @@ jobs:
   memory:
     name: Memory (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Crate (2-4 min), analysis of nine 10-minute records, the golden check, a 15-minute session, the smoke run and
-    # the worklet bench: about 30-40 minutes on a hosted runner.
-    timeout-minutes: 90
+    # Crate (2-4 min), then three times: import and analysis of nine 10-minute records, the golden check and a
+    # 15-minute session (about 21 minutes each on a hosted runner, measured); plus the smoke run and the worklet bench:
+    # about 75 minutes. Far inside the 6-hour limit of a hosted job.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -133,15 +137,26 @@ jobs:
           mkdir -p memory-report
           $RUN_APP node scripts/bench-worklet.mjs --seconds 10 --throttle 1 --sources int16 --summary memory-report/worklet.md
 
-      - name: verify:memory (${{ env.MINUTES }} minutes, gated on the renderer targets)
-        timeout-minutes: 75
+      # Three runs, each gated on its own except for the median; then the median gate over the three. A run that fails
+      # does not stop the others: the night's figures are worth having either way, and the step fails at the end.
+      - name: verify:memory, three runs of ${{ env.MINUTES }} minutes (gated)
+        timeout-minutes: 150
         if: success() || failure()
         shell: bash
         run: |
           mkdir -p memory-report
-          $RUN_APP node scripts/verify-memory.mjs --minutes "$MINUTES" --fixture "$RUNNER_TEMP/crate" \
-            --out "memory-report/${{ matrix.os }}.md" --summary memory-report/gate.md --gate \
-            --raw "memory-report/${{ matrix.os }}.samples.jsonl"
+          status=0
+          for run in 1 2 3; do
+            echo "::group::verify:memory run $run of 3"
+            $RUN_APP node scripts/verify-memory.mjs --minutes "$MINUTES" --fixture "$RUNNER_TEMP/crate" \
+              --out "memory-report/${{ matrix.os }}-run$run.md" --summary "memory-report/run$run.md" \
+              --gate --median-over-runs --gate-json "memory-report/run$run.gate.json" \
+              --raw "memory-report/${{ matrix.os }}-run$run.samples.jsonl" || status=1
+            echo "::endgroup::"
+          done
+          node scripts/memory-gate.mjs memory-report/run1.gate.json memory-report/run2.gate.json memory-report/run3.gate.json \
+            --title "verify:memory on ${{ matrix.os }}, 3 × $MINUTES minutes" --summary memory-report/gate.md || status=1
+          exit $status
 
       - name: Summary
         if: always()
@@ -155,7 +170,15 @@ jobs:
             done
             grep -h '\[smoke\] memory-run\|\[session-smoke\] memory-budget-app' "$RUNNER_TEMP/smoke.log" 2>/dev/null | sed 's/^/    /' || true
             echo
-            echo "The full report is in the run's artifact memory-${{ matrix.os }}."
+            echo
+            echo "<details><summary>Each run's own gate</summary>"
+            echo
+            for run in 1 2 3; do
+              if [[ -f "memory-report/run$run.md" ]]; then cat "memory-report/run$run.md"; echo; fi
+            done
+            echo "</details>"
+            echo
+            echo "The full reports are in the run's artifact memory-${{ matrix.os }}."
           } >> "$GITHUB_STEP_SUMMARY"
           cp "$RUNNER_TEMP/smoke.log" memory-report/ 2>/dev/null || true
 

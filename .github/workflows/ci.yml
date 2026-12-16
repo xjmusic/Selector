@@ -1,5 +1,6 @@
 # Checks every pull request and every push to main: types, unit tests, build, a packaging
-# dry run on the three operating systems, and the headless self-checks of the built app.
+# dry run on the three operating systems (with the codec-support self-check on each), and the
+# headless self-checks of the built app.
 # Release binaries are built by distro.yml.
 name: CI
 
@@ -109,6 +110,21 @@ jobs:
 
       - name: Build the app
         run: pnpm build
+
+      # The codec-support self-check alone (issue #16): the codecs of this OS's Electron build, on every pull request
+      # (MP3 and AAC were only ever confirmed on Windows). The full self-test runs on Linux in the smoke job below.
+      - name: Codecs of this OS's Electron build (self-check codec-support)
+        shell: bash
+        env:
+          SELECTOR_SMOKE_ONLY: codec-support
+          SELECTOR_SMOKE_NO_AUDIO: "1"
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get install -y --no-install-recommends xvfb > /dev/null
+            xvfb-run --auto-servernum node scripts/smoke.mjs
+          else
+            node scripts/smoke.mjs
+          fi
 
       - name: Package the unpacked app
         shell: bash
