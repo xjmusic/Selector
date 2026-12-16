@@ -66,9 +66,10 @@ const SPIKE_FORMAT_OF: Record<string, SpikeFormat> = { m4a: 'm4a', mp4: 'm4a', a
 
 /**
  * What a deck preparation costs the decode helper per minute of audio at its worst, per platform, re-derived in #16
- * step 10e from 492 measured preparations that had the helper to themselves (verify:memory raw samples, every run
- * since step 6b's Int16 decks: 17 local Windows runs and 7 CI nightly runs per OS; benchmarks/memory/README.md has the
- * derivation and its table). The step 10b drift flag showed the old single table (M4A 120, WAV/AIFF 35, others 60
+ * step 10e from 584 measured preparations that had the helper to themselves (verify:memory raw samples of every run
+ * since step 6b's Int16 decks: 17 local Windows runs, 9 CI runs each on Windows and Linux, 12 on macOS;
+ * benchmarks/memory/README.md has the derivation and its table). The last nightly's 92 preparations were measured
+ * after the values were chosen and are all below them. The step 10b drift flag showed the old single table (M4A 120, WAV/AIFF 35, others 60
  * MB/min) 22–39% too LOW on the 7 GB macOS runner for MP3, FLAC and Ogg, the machines the free-memory gate protects,
  * and 25–51% too high on Windows and Linux. The platforms differ by up to 2× for one file (M4A: Linux 695, Windows
  * 1,190, macOS 1,483 MB) because their decoders and their memory figures differ (Windows private bytes, macOS private
@@ -81,8 +82,8 @@ const SPIKE_FORMAT_OF: Record<string, SpikeFormat> = { m4a: 'm4a', mp4: 'm4a', a
  *
  *   format     macOS (CI, low tier)   Windows (CI + local)   Linux (CI)
  *   M4A        1,483 → 145            1,190 → 115            695 → 65
- *   FLAC       1,042 → 100              644 → 55             520 → 45
- *   MP3          952 → 95               596 → 55             502 → 45
+ *   FLAC       1,044 → 100              646 → 55             526 → 45
+ *   MP3          952 → 95               596 → 55             504 → 45
  *   Ogg          988 → 95               615 → 60             540 → 50
  *   WAV/AIFF     475 → 35               391 → 25             373 → 25
  *

@@ -79,9 +79,9 @@ const JOB_PREDICTED = `${Math.round(predictSpikeBytes({ format: 'mp3', durationS
  * upper bound. Re-measure and extend this table when a decoder or the job changes, never lower it by hand.
  */
 const HIGHEST_MEASURED: Record<'darwin' | 'win32' | 'linux', Array<[format: string, peakMb: number, fileMb: number]>> = {
-  darwin: [['m4a', 1483, 19], ['flac', 1042, 55], ['mp3', 952, 20], ['ogg', 988, 18], ['aiff', 475, 106], ['wav', 459, 106]],
-  win32: [['m4a', 1190, 21], ['flac', 644, 56], ['mp3', 596, 24], ['ogg', 615, 18], ['aiff', 390, 106], ['wav', 391, 106]],
-  linux: [['m4a', 695, 21], ['flac', 520, 56], ['mp3', 502, 24], ['ogg', 540, 18], ['aiff', 355, 106], ['wav', 373, 106]],
+  darwin: [['m4a', 1483, 19], ['flac', 1044, 55], ['mp3', 952, 20], ['ogg', 988, 18], ['aiff', 475, 106], ['wav', 459, 106]],
+  win32: [['m4a', 1190, 21], ['flac', 646, 56], ['mp3', 596, 24], ['ogg', 615, 18], ['aiff', 390, 106], ['wav', 391, 106]],
+  linux: [['m4a', 695, 21], ['flac', 526, 56], ['mp3', 504, 24], ['ogg', 540, 18], ['aiff', 355, 106], ['wav', 373, 106]],
 }
 
 describe('predictSpikeBytes and jobTimeoutMs', () => {
