@@ -575,21 +575,37 @@ export function renderReport(run) {
     line()
   }
 
+<<<<<<< HEAD
   const factors = decodeFactors(preparations, run.records, { contextRate: run.golden?.contextRate, ...(run.osName ? { platform: platformOfOs(run.osName) } : {}) })
+=======
+  const factors = decodeFactors(preparations, run.records, { contextRate: run.golden?.contextRate })
+>>>>>>> origin/main
   if (factors) {
     line('## Platform-decode factor')
     line()
     line(
+<<<<<<< HEAD
       `The decode helper's peak during a deck preparation over the bytes of the record decoded whole (seconds × decode rate × channels × 4 bytes), against the same ratio for the spike the helper's free-memory gate predicts on this platform (src/main/deckBuilder.ts \`predictSpikeBytes\`). Medians over the preparations that had the helper to themselves, and the highest of them. A drift of the median above ${DRIFT_FLAG_SHARE * 100}% either way is flagged, not failed (issue #16, "Risk: estimates drift"). The estimate is an upper bound, so the median sits below it by design; a highest factor more than ${UNDER_PREDICTION_SHARE * 100}% above it is flagged too (a decode that needed more than the gate let it start on).`,
+=======
+      `The decode helper's peak during a deck preparation over the bytes of the record decoded whole (seconds × decode rate × channels × 4 bytes), against the same ratio for the spike the helper's free-memory gate predicts (src/main/deckBuilder.ts \`predictSpikeBytes\`). Medians over the preparations that had the helper to themselves. A drift above ${DRIFT_FLAG_SHARE * 100}% either way is flagged, not failed (issue #16, "Risk: estimates drift").`,
+>>>>>>> origin/main
     )
     line()
     if (factors.length === 0) line('No preparation had the decode helper to itself, so no factor was measured.')
     else {
+<<<<<<< HEAD
       line('| format | preparations | decoded record | helper peak (median / highest) | predicted spike | measured factor (median / highest) | estimated factor | drift (median / highest) | |')
       line('|---|---|---|---|---|---|---|---|---|')
       for (const row of factors)
         line(
           `| ${row.format} | ${row.preparations} | ${mb(row.decodedBytes)} | ${mb(row.helperPeak)} / ${mb(row.highestPeak)} | ${mb(row.predictedBytes)} | ${row.measured.toFixed(2)} / ${row.highest.toFixed(2)} | ${row.predicted.toFixed(2)} | ${signed(row.drift)} / ${signed(row.highestDrift)} | ${row.flagged ? '**FLAGGED**' : `within ${DRIFT_FLAG_SHARE * 100}%`} |`,
+=======
+      line('| format | preparations | decoded record | helper peak | predicted spike | measured factor | estimated factor | drift | |')
+      line('|---|---|---|---|---|---|---|---|---|')
+      for (const row of factors)
+        line(
+          `| ${row.format} | ${row.preparations} | ${mb(row.decodedBytes)} | ${mb(row.helperPeak)} | ${mb(row.predictedBytes)} | ${row.measured.toFixed(2)} | ${row.predicted.toFixed(2)} | ${row.drift > 0 ? '+' : ''}${(row.drift * 100).toFixed(0)}% | ${row.flagged ? '**FLAGGED**' : 'within 20%'} |`,
+>>>>>>> origin/main
         )
     }
     line()
@@ -674,7 +690,11 @@ export function gateOf(run, { medianGate = true } = {}) {
   const overlong = waits.filter((wait) => wait.seconds > MAX_LEDGER_WAIT_SEC)
   if (overlong.length > 0) failures.push(`${overlong.length} audio-memory ${overlong.length === 1 ? 'wait was' : 'waits were'} longer than ${MAX_LEDGER_WAIT_SEC} s (longest: "${longestWait.line}")`)
   const preparations = preparationEvents(samples).filter((event) => event.ran && event.startMs >= sessionStartMs - 1000 && event.startMs <= sessionEndMs)
+<<<<<<< HEAD
   const factors = decodeFactors(preparations, run.records, { contextRate: run.golden?.contextRate, ...(run.osName ? { platform: platformOfOs(run.osName) } : {}) })
+=======
+  const factors = decodeFactors(preparations, run.records, { contextRate: run.golden?.contextRate })
+>>>>>>> origin/main
   // The soak (issue #16, C10): growth after the warm-up, and the ledger back to 0 within 2 s of Stop.
   const soak = soakOf(run, inSession)
   if (soak) {
@@ -731,7 +751,11 @@ export function renderGate(gate, title) {
       '',
     )
   const flags = driftFlags(gate.decodeFactors)
+<<<<<<< HEAD
   if (gate.decodeFactors) lines.push(flags.length > 0 ? `**Decode-factor drift above ${DRIFT_FLAG_SHARE * 100}% or over the estimate (flagged, not failed):** ${flags.join('; ')}.` : `Decode-factor drift: within ${DRIFT_FLAG_SHARE * 100}% for every format measured, and no preparation over the estimate (${gate.decodeFactors.map((row) => row.format).join(', ') || 'none'}).`, '')
+=======
+  if (gate.decodeFactors) lines.push(flags.length > 0 ? `**Decode-factor drift above ${DRIFT_FLAG_SHARE * 100}% (flagged, not failed):** ${flags.join('; ')}.` : `Decode-factor drift: within ${DRIFT_FLAG_SHARE * 100}% for every format measured (${gate.decodeFactors.map((row) => row.format).join(', ') || 'none'}).`, '')
+>>>>>>> origin/main
   return lines.join('\n') + '\n'
 }
 
@@ -746,6 +770,7 @@ export function renderGate(gate, title) {
  * leaves the platform decoder out, because that decode no longer happens in the app window.
  */
 export const HELPER_BASE_BYTES = 60 * MB
+<<<<<<< HEAD
 const SPIKE_FORMAT_OF = { m4a: 'm4a', mp4: 'm4a', aac: 'm4a', mp3: 'mp3', flac: 'flac', ogg: 'ogg', wav: 'pcm', aiff: 'pcm', aif: 'pcm' }
 /** MB per minute of audio, per platform and format (#16 step 10e; the derivation is in benchmarks/memory/README.md). */
 export const SPIKE_MB_PER_MINUTE = {
@@ -768,17 +793,29 @@ export const platformOfOs = (osName) => ({ windows: 'win32', macos: 'darwin', li
 export function predictedSpikeBytes(facts, platform = process.platform) {
   const minutes = (facts?.durationSec && facts.durationSec > 0 ? facts.durationSec : UNKNOWN_DURATION_SEC) / 60
   const perMinute = spikeRowOf(platform)[SPIKE_FORMAT_OF[(facts?.format ?? '').toLowerCase()] ?? 'm4a'] * MB
+=======
+export const SPIKE_BYTES_PER_MINUTE = { m4a: 120 * MB, mp4: 120 * MB, aac: 120 * MB, wav: 35 * MB, aiff: 35 * MB, aif: 35 * MB }
+export const DEFAULT_SPIKE_BYTES_PER_MINUTE = 60 * MB
+const UNKNOWN_DURATION_SEC = 600
+
+export function predictedSpikeBytes(facts) {
+  const minutes = (facts?.durationSec && facts.durationSec > 0 ? facts.durationSec : UNKNOWN_DURATION_SEC) / 60
+  const perMinute = SPIKE_BYTES_PER_MINUTE[(facts?.format ?? '').toLowerCase()] ?? DEFAULT_SPIKE_BYTES_PER_MINUTE
+>>>>>>> origin/main
   return HELPER_BASE_BYTES + Math.round(minutes * perMinute) + Math.max(0, facts?.sizeBytes ?? 0)
 }
 
 /** Issue #16, "Risk: estimates drift": the report flags a format whose measured factor is this far off the estimate. */
 export const DRIFT_FLAG_SHARE = 0.2
+<<<<<<< HEAD
 /**
  * The estimate is the free-memory gate's upper bound (#16 step 10e), so a single preparation above it matters even
  * when the median is well inside 20%: the highest measured factor is flagged once it is more than this above the
  * estimate.
  */
 export const UNDER_PREDICTION_SHARE = 0.03
+=======
+>>>>>>> origin/main
 
 /** WAV and AIFF are decoded at the file's own rate (src/renderer/src/audio/decode.ts); the rest at the context rate. */
 const decodesAtFileRate = (format) => ['wav', 'aiff', 'aif'].includes((format ?? '').toLowerCase())
@@ -787,6 +824,7 @@ const decodesAtFileRate = (format) => ['wav', 'aiff', 'aif'].includes((format ??
  * The platform-decode factor per format, measured this run (issue #16: "the benchmark re-measures it every nightly
  * run, and the report flags a drift above 20%"): the decode helper's peak during a deck preparation over the bytes of
  * the record decoded whole (seconds × decode rate × channels × 4), against the same ratio for the helper's predicted
+<<<<<<< HEAD
  * spike (`predictedSpikeBytes`, on the platform the run was measured on). Only preparations that ran in the helper
  * with the decoder to themselves count (an overlapping audition or analysis decode would add its own memory).
  * `records` gives each record's facts as the library knows them: { format, sizeBytes, durationSec, sampleRate,
@@ -796,6 +834,15 @@ const decodesAtFileRate = (format) => ['wav', 'aiff', 'aif'].includes((format ??
  * from), and the highest factor is reported beside it: a highest above the estimate is flagged on its own.
  */
 export function decodeFactors(preparations, records, { contextRate = 48000, platform = process.platform } = {}) {
+=======
+ * spike (`predictedSpikeBytes`). Only preparations that ran in the helper with the decoder to themselves count (an
+ * overlapping audition or analysis decode would add its own memory). `records` gives each record's facts as the
+ * library knows them: { format, sizeBytes, durationSec, sampleRate, channels }. A drift above zero means the helper
+ * needed more than the gate assumed (the risk: a launch on too little free memory); below zero, less (the gate waits
+ * longer than it needs to). Both are flagged past 20%; neither fails a run.
+ */
+export function decodeFactors(preparations, records, { contextRate = 48000 } = {}) {
+>>>>>>> origin/main
   if (!records) return null
   const byFormat = new Map()
   for (const event of preparations) {
@@ -804,9 +851,14 @@ export function decodeFactors(preparations, records, { contextRate = 48000, plat
     const format = (facts.format ?? event.format ?? '').toLowerCase()
     const rate = decodesAtFileRate(format) ? facts.sampleRate || contextRate : contextRate
     const decodedBytes = facts.durationSec * rate * (facts.channels || 2) * 4
+<<<<<<< HEAD
     const predictedBytes = predictedSpikeBytes(facts, platform)
     const list = byFormat.get(format) ?? []
     list.push({ measured: event.helperPeak / decodedBytes, predicted: predictedBytes / decodedBytes, helperPeak: event.helperPeak, predictedBytes, decodedBytes })
+=======
+    const list = byFormat.get(format) ?? []
+    list.push({ measured: event.helperPeak / decodedBytes, predicted: predictedSpikeBytes(facts) / decodedBytes, helperPeak: event.helperPeak, predictedBytes: predictedSpikeBytes(facts), decodedBytes })
+>>>>>>> origin/main
     byFormat.set(format, list)
   }
   const median = (values) => quantile([...values].sort((a, b) => a - b), 0.5)
@@ -816,15 +868,19 @@ export function decodeFactors(preparations, records, { contextRate = 48000, plat
       const measured = median(list.map((entry) => entry.measured))
       const predicted = median(list.map((entry) => entry.predicted))
       const drift = measured / predicted - 1
+<<<<<<< HEAD
       // The preparation that came closest to (or went over) its own estimate.
       const worst = list.reduce((top, entry) => (entry.measured / entry.predicted > top.measured / top.predicted ? entry : top))
       const highestDrift = worst.measured / worst.predicted - 1
       const underPredicted = highestDrift > UNDER_PREDICTION_SHARE
+=======
+>>>>>>> origin/main
       return {
         format,
         preparations: list.length,
         decodedBytes: median(list.map((entry) => entry.decodedBytes)),
         helperPeak: median(list.map((entry) => entry.helperPeak)),
+<<<<<<< HEAD
         highestPeak: Math.max(...list.map((entry) => entry.helperPeak)),
         predictedBytes: median(list.map((entry) => entry.predictedBytes)),
         measured,
@@ -834,6 +890,13 @@ export function decodeFactors(preparations, records, { contextRate = 48000, plat
         highestDrift,
         underPredicted,
         flagged: Math.abs(drift) > DRIFT_FLAG_SHARE || underPredicted,
+=======
+        predictedBytes: median(list.map((entry) => entry.predictedBytes)),
+        measured,
+        predicted,
+        drift,
+        flagged: Math.abs(drift) > DRIFT_FLAG_SHARE,
+>>>>>>> origin/main
       }
     })
 }
@@ -842,6 +905,7 @@ export function decodeFactors(preparations, records, { contextRate = 48000, plat
 export const driftFlags = (factors) =>
   (factors ?? [])
     .filter((row) => row.flagged)
+<<<<<<< HEAD
     .map((row) =>
       Math.abs(row.drift) > DRIFT_FLAG_SHARE
         ? `${row.format}: measured ${row.measured.toFixed(2)}× the decoded bytes, estimated ${row.predicted.toFixed(2)}× (${signed(row.drift)}; the helper ${row.drift > 0 ? 'needed more than' : 'needed less than'} the free-memory gate assumes)`
@@ -850,6 +914,9 @@ export const driftFlags = (factors) =>
 
 /** A share as a signed percentage: +32%, -42%. */
 const signed = (share) => `${share > 0 ? '+' : ''}${(share * 100).toFixed(0)}%`
+=======
+    .map((row) => `${row.format}: measured ${row.measured.toFixed(2)}× the decoded bytes, estimated ${row.predicted.toFixed(2)}× (${row.drift > 0 ? '+' : ''}${(row.drift * 100).toFixed(0)}%; the helper ${row.drift > 0 ? 'needed more than' : 'needed less than'} the free-memory gate assumes)`)
+>>>>>>> origin/main
 
 /**
  * Every audio-memory wait the session log reports (the engine logs each wait over a second, MixEngine; Prepare's
@@ -940,8 +1007,13 @@ export function renderCombined(combined, gates, title) {
   else {
     lines.push(
       flagged
+<<<<<<< HEAD
         ? `**Decode-factor drift above ${DRIFT_FLAG_SHARE * 100}%, or a preparation over the estimate (flagged, not failed).** The decode helper's median peak over the decoded record's bytes, against the helper's estimate (\`predictSpikeBytes\`, an upper bound): + means it needed more than estimated (a launch on too little free memory), − less; "highest" is the preparation closest to its estimate.`
         : `Decode-factor drift: within ${DRIFT_FLAG_SHARE * 100}% of the helper's estimate for every format measured, and no preparation over it.`,
+=======
+        ? `**Decode-factor drift above ${DRIFT_FLAG_SHARE * 100}% (flagged, not failed).** The decode helper's peak over the decoded record's bytes, against the helper's estimate (\`predictSpikeBytes\`): + means it needed more than estimated (a launch on too little free memory), − less.`
+        : `Decode-factor drift: within ${DRIFT_FLAG_SHARE * 100}% of the helper's estimate for every format measured.`,
+>>>>>>> origin/main
     )
     lines.push('')
     lines.push(`| format | ${gates.map((_, index) => `run ${index + 1}`).join(' | ')} |`)
@@ -950,7 +1022,11 @@ export function renderCombined(combined, gates, title) {
       const cells = gates.map((gate) => {
         const row = (gate.decodeFactors ?? []).find((candidate) => candidate.format === format)
         if (!row) return '—'
+<<<<<<< HEAD
         const text = `${row.drift > 0 ? '+' : '−'}${Math.abs(row.drift * 100).toFixed(0)}% (${row.measured.toFixed(2)}× vs ${row.predicted.toFixed(2)}×${row.highestDrift === undefined ? '' : `; highest ${row.highestDrift > 0 ? '+' : '−'}${Math.abs(row.highestDrift * 100).toFixed(0)}%`})`
+=======
+        const text = `${row.drift > 0 ? '+' : '−'}${Math.abs(row.drift * 100).toFixed(0)}% (${row.measured.toFixed(2)}× vs ${row.predicted.toFixed(2)}×)`
+>>>>>>> origin/main
         return row.flagged ? `**${text}**` : text
       })
       lines.push(`| ${format} | ${cells.join(' | ')} |`)
