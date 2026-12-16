@@ -30,7 +30,6 @@ channels × 4), per format, against the same ratio for the spike the helper's fr
 (`predictSpikeBytes`, src/main/deckBuilder.ts; copied in memory-report.mjs and checked against it by a unit test).
 A drift above 20% either way is flagged, not failed (#16, "Risk: estimates drift"). Since step 4b this is the only
 estimate of Chromium's decoder memory the app makes: the renderer's ledger (`estimatePreparationBytes`) holds the
-<<<<<<< HEAD
 app's own buffers and no longer models the platform decoder, which runs in the helper. Since step 10e the estimate
 is per platform, each run is judged against the estimate of the platform it ran on, and the report shows the highest
 factor beside the median: the estimate is an upper bound, so a single preparation more than 3% over it is flagged too.
@@ -99,9 +98,6 @@ What the figures do not settle:
 The table is kept in `src/main/deckBuilder.ts` (`SPIKE_MB_PER_MINUTE`, with the same table in its comment) and copied
 in `scripts/memory-report.mjs`; unit tests check the copy on every platform and that the estimate stays at least 3%
 above each platform's highest measured peak per format and at most 15% above it.
-=======
-app's own buffers and no longer models the platform decoder, which runs in the helper.
->>>>>>> origin/main
 
 ## Soak (`.github/workflows/soak.yml`, `verify-memory.mjs --soak`)
 
