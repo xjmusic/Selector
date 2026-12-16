@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactElement } from 'react'
+import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { getWindowShown, subscribeWindowShown } from '../state/windowShown'
 
 /**
  * The welcome's picture of XJ Selector's kind of DJing: three records on three
@@ -9,6 +10,11 @@ import { useEffect, useState, type ReactElement } from 'react'
  * colours and tags, so the live screen looks familiar later.
  *
  * Under reduced motion nothing moves: the playhead stands in the first overlap.
+ *
+ * The motion is SMIL, which the app's own "render nothing while the window cannot be seen" (state/windowShown.ts) does
+ * not reach: an SVG animation keeps asking for a frame of its own every vsync behind `content-visibility: hidden`.
+ * So the picture's clock is paused while the window is hidden or minimised (issue #16 step 10f: the welcome left open
+ * in a hidden window rendered 30 frames a second for as long as it stayed open).
  */
 
 const W = 720
@@ -73,10 +79,28 @@ function Lit({ x, w }: { x: number; w: number }) {
   return <animate attributeName="opacity" dur={`${CYCLE_S}s`} repeatCount="indefinite" calcMode="discrete" keyTimes={`0;${a.toFixed(4)};${b.toFixed(4)}`} values="0.5;1;0.5" />
 }
 
+/** Pauses the SMIL clock of `svg` while the window cannot be seen, and lets it run again when it can. */
+export function pauseWhileUnseen(svg: Pick<SVGSVGElement, 'pauseAnimations' | 'unpauseAnimations' | 'animationsPaused'>, shown: () => boolean, subscribe: (listener: () => void) => () => void): () => void {
+  const follow = (): void => {
+    const paused = svg.animationsPaused()
+    if (shown() && paused) svg.unpauseAnimations()
+    else if (!shown() && !paused) svg.pauseAnimations()
+  }
+  follow()
+  return subscribe(follow)
+}
+
 export function FlowDiagram() {
   const reduced = usePrefersReducedMotion()
+  const ref = useRef<SVGSVGElement>(null)
+  useEffect(() => {
+    const svg = ref.current
+    if (!svg || reduced) return
+    return pauseWhileUnseen(svg, getWindowShown, subscribeWindowShown)
+  }, [reduced])
   return (
     <svg
+      ref={ref}
       className="flow-diagram"
       viewBox={`0 0 ${W} ${H}`}
       width="100%"

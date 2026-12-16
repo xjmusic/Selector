@@ -35,6 +35,7 @@
 //   --gate-json <file>  also write the gate's figures and verdict as JSON (what scripts/memory-gate.mjs combines)
 //   --no-input        do not press Shift at the start of the set (by default it is pressed, as a DJ's first click
 //                     would be: see the session below)
+//   --keep-welcome    leave the first-launch welcome open through the set (before step 10f every run did: see below)
 //   --window <mode>   hidden (default), visible, or minimized (shown, then minimised at once)
 //   --screen <name>   the screen the set is played on (default perform)
 //   --diagnose <dir>  issue #16 step 10d, for finding the cause of growth, never for a report's figures: every minute
@@ -362,6 +363,15 @@ try {
     }
   } else {
     notes.push(`This machine has no second audio output (${outputs.devices.length} listed), so Prepare was not opened with a cue output mid-set.`)
+  }
+
+  // The first-launch welcome (onboarding/WelcomeFlow.tsx) is a modal a DJ has to close before anything else can be
+  // clicked; this run drives the app around it, so until step 10f of #16 it stayed open over every set. Its picture
+  // animates (SMIL), which asked for 30 frames a second in the hidden window for hours, nothing a DJ's set ever has.
+  // Closed here as a DJ closes it, with Skip; --keep-welcome leaves it open.
+  if (!flag('--keep-welcome')) {
+    const closed = await page(`(() => { const skip = document.querySelector('[data-testid="welcome-skip"]'); skip?.click(); return !!skip })()`)
+    if (closed) log('closed the first-launch welcome (Skip)')
   }
 
   // The idle app: the crate imported and confirmed, nothing loaded. Confirming left the last record decoded for grid
