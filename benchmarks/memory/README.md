@@ -100,6 +100,12 @@ What is left: 2.21 ± 0.39 MB/h, above the 1 MB/h target. Over 45 minutes with d
 in steps (4 to 20 MB) and in earlier runs also came back down. A shown window, which presents its frames, was not
 soaked: the desktop was in use, and a minimised window (`--window minimized`) was not soaked for long either.
 
+On the hosted runners, with the fix (soak.yml run 49709285256 at 90ae4c4: 3 hours, 30-minute warm-up), the
+renderer less the audio the app holds grew 1.91 ± 0.19 MB/h on Linux (21.8 ± 1.2 in step 10b's 75-minute run),
+10.93 ± 0.27 MB/h on Windows (6.1 ± 2.0) and 16.29 ± 0.26 MB/h on macOS (not measured before). Every runner missed
+the 1 MB/h gate and passed peak, lock-ins and the ledger. Linux behaves like this machine; the Windows and macOS
+runners (no GPU, software compositing) grow by something step 10d did not find, and have not been diagnosed.
+
 The 15-minute runs before and after (`2026-12-16-windows-step10d-{before,after}.md`, origin/main 5909436 against
 90ae4c4, run at the same time): median 220 against 191 MB, 95th percentile 328 against 268 MB, peak 464 against
 446 MB, 0% above 500 MB in both, steady state 259 against 191 MB (everything but audio 139 against 122 MB), GPU
