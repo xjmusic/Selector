@@ -151,6 +151,7 @@ export async function createDiagnoser({ cdp, eventHandlers, dir, log, port }) {
             dialogs: [...document.querySelectorAll('[role="dialog"], dialog[open]')].map(name),
             outsideRoot: [...document.body.children].filter((el) => el !== root && !el.contains(root) && el.tagName !== 'SCRIPT').map(name),
             rootStyle: root?.getAttribute('style') ?? null,
+            reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
           }
         })()`,
       }).catch((error) => ({ result: { value: { error: error.message } } }))

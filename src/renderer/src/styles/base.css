@@ -115,12 +115,22 @@ code {
   background-color: var(--border-strong);
 }
 
+/*
+ * Reduced motion: no transitions and no animations at all. This used to set both durations to 1 ms, which does not
+ * switch them off: every element's transition-property defaults to "all", so every style change anywhere started a
+ * 1 ms transition of every property it touched, and an infinite animation (the spinner, the progress bar) restarted
+ * every frame. Behind the hidden or minimised window's content-visibility: hidden (state/windowShown.ts) such a
+ * transition never gets to finish, and asks for a frame at every vsync for as long as the window is out of sight:
+ * found on the hosted macOS and Windows runners, whose systems prefer reduced motion, as 50-60 rendered frames a
+ * second in the hidden window and a renderer growing 11-16 MB an hour (issue #16 step 10f).
+ */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
-    animation-duration: 1ms !important;
-    transition-duration: 1ms !important;
+    transition: none !important;
+    animation-duration: 0s !important;
+    animation-iteration-count: 1 !important;
   }
 }
 
