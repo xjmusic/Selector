@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 /**
@@ -8,8 +7,10 @@ import { describe, expect, it } from 'vitest'
  * hidden window (content-visibility: hidden) those never finished and asked for a frame at every vsync for hours.
  * The rule must switch them off, not shorten them.
  */
+// Here rather than beside base.css: the renderer's tests are type-checked without Node's types, and this reads a file.
+const css = readFileSync(new URL('../src/renderer/src/styles/base.css', import.meta.url), 'utf8')
+
 describe('base.css prefers-reduced-motion', () => {
-  const css = readFileSync(join(__dirname, 'base.css'), 'utf8')
   const block = /@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? ''
 
   it('switches transitions off and lets an animation run no time, once', () => {
