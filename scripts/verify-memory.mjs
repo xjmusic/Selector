@@ -35,12 +35,17 @@
 //   --gate-json <file>  also write the gate's figures and verdict as JSON (what scripts/memory-gate.mjs combines)
 //   --no-input        do not press Shift at the start of the set (by default it is pressed, as a DJ's first click
 //                     would be: see the session below)
+//   --reduced-motion  the page prefers reduced motion (DevTools media emulation), as on the hosted macOS and Windows
+//                     runners, whose systems have animations turned off (step 10f)
+//   --keep-welcome    leave the first-launch welcome open through the set (before step 10f every run did: see below)
 //   --window <mode>   hidden (default), visible, or minimized (shown, then minimised at once)
 //   --screen <name>   the screen the set is played on (default perform)
 //   --diagnose <dir>  issue #16 step 10d, for finding the cause of growth, never for a report's figures: every minute
 //                     the page's metrics (Performance.getMetrics), each worker's JS heap and a memory-infra dump of
 //                     every process (scripts/memory-diagnose.mjs) into <dir>; --heap-at <min,min,…> heap snapshots
-//                     (compare them with scripts/heap-diff.mjs); --gc-dump-every <min> a dump after a full collection
+//                     (compare them with scripts/heap-diff.mjs); --gc-dump-every <min> a dump after a full collection;
+//                     --trace-at <min,min,…> a 10-second trace of every process summarised by event (step 10f: what still
+//                     runs while the window is hidden). Each dump also holds Oilpan's live objects per type.
 //
 //   --soak            the soak of issue #16 / #2 workstream 5 (C10, C11): play the set for --hours (default 12),
 //                     sampling every 10 s (--interval), a Reroll every 30 s (--reroll) and Prepare opened for 20 s every
@@ -106,6 +111,7 @@ if (!['hidden', 'visible', 'minimized'].includes(windowMode)) {
 const diagnoseDir = option('--diagnose')
 const gcDumpEvery = Number(option('--gc-dump-every', '0'))
 const heapAtMinutes = (option('--heap-at', '') ?? '').split(',').filter((text) => text.trim() !== '').map(Number)
+const traceAtMinutes = (option('--trace-at', '') ?? '').split(',').filter((text) => text.trim() !== '').map(Number)
 if (prepareAhead !== undefined && prepareAhead !== 'off' && !(Number(prepareAhead) >= 0)) {
   console.error('verify-memory: --prepare-ahead must be a number of beats or off')
   process.exit(2)
@@ -361,6 +367,18 @@ try {
     notes.push(`This machine has no second audio output (${outputs.devices.length} listed), so Prepare was not opened with a cue output mid-set.`)
   }
 
+  if (flag('--reduced-motion')) await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
+  notes.push(`The page ${(await page(`matchMedia('(prefers-reduced-motion: reduce)').matches`)) ? 'prefers' : 'does not prefer'} reduced motion${flag('--reduced-motion') ? ' (emulated: --reduced-motion)' : ''}.`)
+
+  // The first-launch welcome (onboarding/WelcomeFlow.tsx) is a modal a DJ has to close before anything else can be
+  // clicked; this run drives the app around it, so until step 10f of #16 it stayed open over every set. Its picture
+  // animates (SMIL), which asked for 30 frames a second in the hidden window for hours, nothing a DJ's set ever has.
+  // Closed here as a DJ closes it, with Skip; --keep-welcome leaves it open.
+  if (!flag('--keep-welcome')) {
+    const closed = await page(`(() => { const skip = document.querySelector('[data-testid="welcome-skip"]'); skip?.click(); return !!skip })()`)
+    if (closed) log('closed the first-launch welcome (Skip)')
+  }
+
   // The idle app: the crate imported and confirmed, nothing loaded. Confirming left the last record decoded for grid
   // nudges (45 s); a session start lets go of it too, so it is not counted in the idle figure either.
   await probe('releaseDecoded()')
@@ -413,6 +431,7 @@ try {
   let nextProgress = sessionStartMs + 10 * 60_000
   let nextDiagnose = sessionStartMs + 60_000
   const heapAt = heapAtMinutes.map((at) => sessionStartMs + at * 60_000).sort((a, b) => a - b)
+  const traceAt = traceAtMinutes.map((at) => sessionStartMs + at * 60_000).sort((a, b) => a - b)
   while (Date.now() < endAt) {
     await sleep(Math.min(pollMs, Math.max(0, endAt - Date.now())))
     await drain()
@@ -472,6 +491,10 @@ try {
     if (diagnoser && heapAt.length > 0 && now >= heapAt[0]) {
       heapAt.shift()
       await diagnoser.heapSnapshot(`min${String(Math.round((now - sessionStartMs) / 60_000)).padStart(4, '0')}`)
+    }
+    if (diagnoser && traceAt.length > 0 && now >= traceAt[0]) {
+      traceAt.shift()
+      await diagnoser.trace(`min${String(Math.round((now - sessionStartMs) / 60_000)).padStart(4, '0')}`)
     }
     if (session.status === 'error' || session.status === 'stopped' || session.status === 'idle') throw new Error(`the session ended by itself (status ${session.status})`)
   }

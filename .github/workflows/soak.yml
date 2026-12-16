@@ -29,6 +29,26 @@ on:
         required: false
         default: "60"
         type: string
+      diagnose:
+        description: Also record where the renderer's memory goes (verify-memory --diagnose; evidence, not figures). Off by default
+        required: false
+        default: false
+        type: boolean
+      heap_at:
+        description: With diagnose, heap snapshots at these session minutes (comma-separated)
+        required: false
+        default: "30,120"
+        type: string
+      trace_at:
+        description: With diagnose, a 10-second trace of every process at these session minutes (comma-separated)
+        required: false
+        default: "5,60,150"
+        type: string
+      gc_dump_every:
+        description: With diagnose, a memory-infra dump after a full collection every this many minutes
+        required: false
+        default: "10"
+        type: string
 
 permissions:
   contents: read
@@ -41,6 +61,8 @@ env:
   NODE_VERSION: "22"
   HOURS: ${{ inputs.hours || '5' }}
   WARMUP_MINUTES: ${{ inputs.warmup_minutes || '60' }}
+  # Issue #16 step 10f: --diagnose on a dispatched soak, for finding what grows on a runner. Never on the weekly run.
+  DIAGNOSE_ARGS: ${{ inputs.diagnose && format('--diagnose soak-diagnose --heap-at {0} --trace-at {1} --gc-dump-every {2}', inputs.heap_at, inputs.trace_at, inputs.gc_dump_every) || '' }}
 
 jobs:
   soak:
@@ -109,7 +131,7 @@ jobs:
           mkdir -p soak-report
           $RUN_APP node scripts/verify-memory.mjs --soak --hours "$HOURS" --warmup-minutes "$WARMUP_MINUTES" \
             --fixture "$RUNNER_TEMP/crate" --out "soak-report/${{ matrix.os }}-soak.md" \
-            --summary soak-report/gate.md --gate --raw "soak-report/${{ matrix.os }}-soak.samples.jsonl"
+            --summary soak-report/gate.md --gate --raw "soak-report/${{ matrix.os }}-soak.samples.jsonl" $DIAGNOSE_ARGS
 
       - name: Summary
         if: always()
@@ -131,3 +153,12 @@ jobs:
           path: soak-report/
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Upload the diagnosis
+        if: always() && inputs.diagnose
+        uses: actions/upload-artifact@v7
+        with:
+          name: soak-diagnose-${{ matrix.os }}
+          path: soak-diagnose/
+          if-no-files-found: warn
+          retention-days: 14

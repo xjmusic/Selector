@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { onFrame } from '../perform/frame'
 import { virtualAnchorRect } from './anchorRegistry'
+import { watchAnchor } from './anchorWatch'
 import type { Coach, VirtualAnchorId } from './model'
 import { placeCallout, type Box, type Obstacle, type Placement } from './placement'
 import { collapseCallout, useOnboarding } from './store'
@@ -82,7 +83,8 @@ const sameBox = (a: Box | null, b: Box | null): boolean =>
 /**
  * Where a DOM target is, kept up to date without a polling loop per frame:
  * DOM changes, resizes and scrolls schedule one measurement in the next
- * animation frame; React state changes only when the box really moved.
+ * animation frame (anchorWatch.ts); React state changes only when the box
+ * really moved.
  */
 function useDomAnchor(selector: string | null, edge: Coach['edge']): Box | null {
   const [box, setBox] = useState<Box | null>(null)
@@ -91,47 +93,20 @@ function useDomAnchor(selector: string | null, edge: Coach['edge']): Box | null 
       setBox(null)
       return
     }
-    let frame = 0
-    let fallback: ReturnType<typeof setTimeout> | null = null
     let current: Box | null = null
-    const measure = (): void => {
-      if (frame !== 0) cancelAnimationFrame(frame)
-      if (fallback !== null) clearTimeout(fallback)
-      frame = 0
-      fallback = null
-      const next = measureSelector(selector, edge)
-      if (!sameBox(current, next)) {
-        current = next
-        setBox(next)
-      }
-      // The target itself may only appear later; its own size changes are watched once it is there.
-      resize.disconnect()
-      resize.observe(document.documentElement)
-      for (const element of document.querySelectorAll(selector)) resize.observe(element)
-    }
-    const schedule = (): void => {
-      if (frame !== 0 || fallback !== null) return
-      frame = requestAnimationFrame(measure)
-      // A window that is not being rendered (hidden, minimised) gets no animation frames.
-      fallback = setTimeout(measure, 120)
-    }
-    const resize = new ResizeObserver(schedule)
-    const mutations = new MutationObserver(schedule)
-    const root = document.querySelector('.app') ?? document.body
-    mutations.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-tutorial', 'data-record-id', 'disabled', 'class'] })
-    window.addEventListener('scroll', schedule, { capture: true, passive: true })
-    window.addEventListener('resize', schedule)
-    const timer = setInterval(schedule, REMEASURE_MS)
-    schedule()
-    return () => {
-      if (frame !== 0) cancelAnimationFrame(frame)
-      if (fallback !== null) clearTimeout(fallback)
-      resize.disconnect()
-      mutations.disconnect()
-      window.removeEventListener('scroll', schedule, { capture: true })
-      window.removeEventListener('resize', schedule)
-      clearInterval(timer)
-    }
+    return watchAnchor({
+      measure() {
+        const next = measureSelector(selector, edge)
+        if (!sameBox(current, next)) {
+          current = next
+          setBox(next)
+        }
+      },
+      targets: () => [document.documentElement, ...document.querySelectorAll(selector)],
+      remeasureMs: REMEASURE_MS,
+      // A window that is not being rendered gets no animation frames.
+      fallbackMs: 120,
+    })
   }, [selector, edge])
   return box
 }

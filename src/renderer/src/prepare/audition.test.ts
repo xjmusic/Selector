@@ -20,7 +20,7 @@ vi.mock('../audio/decoderClient', () => ({
 }))
 
 import { sharedAudioMemory } from '../engine/audioMemory'
-import { Audition } from './audition'
+import { Audition, disposeNode } from './audition'
 
 const FRAMES = 4096
 const decoded = () => ({ pcm: [new Int16Array(FRAMES).fill(100), new Int16Array(FRAMES).fill(300)], scales: new Float32Array(FRAMES / 256).fill(1 / 32768), sampleRate: 48000, durationSec: FRAMES / 48000, peak: 0.01 })
@@ -100,5 +100,46 @@ describe("Audition.load when a set's deck takes the slot back (#16)", () => {
     expect(ledger.snapshot().entries.filter((entry) => entry.kind === 'audition')).toHaveLength(1)
     audition.dispose()
     expect(ledger.snapshot().usedBytes).toBe(0)
+  })
+})
+
+describe('disposeNode (issue #16 step 10f)', () => {
+  /** A worklet node whose port answers 'dispose' as the deck worklet does, or not at all. */
+  function fakeNode(answers: boolean) {
+    const sent: unknown[] = []
+    const node = {
+      disconnected: false,
+      sent,
+      port: {
+        onmessage: null as ((event: MessageEvent) => void) | null,
+        postMessage(message: unknown) {
+          sent.push(message)
+          if (answers) setTimeout(() => node.port.onmessage?.({ data: { type: 'returned', arrays: [new Int16Array(8)] } } as MessageEvent), 5)
+        },
+      },
+      disconnect() {
+        node.disconnected = true
+      },
+    }
+    return node
+  }
+
+  it('resolves once the worklet has handed the record back, so the context is closed only after that', async () => {
+    const node = fakeNode(true)
+    let settled = false
+    const done = disposeNode(node as unknown as AudioWorkletNode, 10_000).then(() => (settled = true))
+    expect(node.sent).toEqual([{ type: 'dispose' }])
+    expect(node.disconnected).toBe(true)
+    expect(settled).toBe(false)
+    await done
+    expect(settled).toBe(true)
+    expect(node.port.onmessage).toBeNull()
+  })
+
+  it('does not wait for ever on a worklet that does not answer', async () => {
+    const node = fakeNode(false)
+    const started = Date.now()
+    await disposeNode(node as unknown as AudioWorkletNode, 50)
+    expect(Date.now() - started).toBeGreaterThanOrEqual(40)
   })
 })

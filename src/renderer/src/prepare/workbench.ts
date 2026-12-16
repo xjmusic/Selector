@@ -4,6 +4,8 @@
  * when the preparation changes; scrolling, zooming and the moving playhead only
  * ever repaint canvases.
  */
+import { canBeSeen } from '../perform/frame'
+import { subscribeWindowShown } from '../state/windowShown'
 import { Audition } from './audition'
 import { centerOn, clampView, fitView, follow, panBy, reveal, showRange, zoomAt, type View } from './view'
 
@@ -19,9 +21,14 @@ export class Workbench {
   private disposed = false
   private readonly painters = new Set<() => void>()
   private readonly unsubscribe: () => void
+  private readonly unwatchShown: () => void
+  private readonly onVisibility = (): void => this.invalidate()
 
   constructor() {
     this.unsubscribe = this.audition.subscribe(() => this.invalidate())
+    // Back in sight: one paint brings both canvases up to date (nothing is painted while the window cannot be seen).
+    this.unwatchShown = subscribeWindowShown(this.onVisibility)
+    document.addEventListener('visibilitychange', this.onVisibility)
   }
 
   /** Registers something to repaint each frame. Returns the unregister function. */
@@ -31,15 +38,19 @@ export class Workbench {
     return () => this.painters.delete(painter)
   }
 
-  /** Requests one repaint; while the transport runs the loop keeps itself going. */
+  /**
+   * Requests one repaint; while the transport runs the loop keeps itself going. Not while the window cannot be seen
+   * (hidden or minimised, which the page's own visibility does not say: perform/frame.ts): a frame rendered into a
+   * window that is never drawn leaves a timing record behind (issue #16 steps 10d and 10f).
+   */
   invalidate(): void {
-    if (this.frame !== 0 || this.disposed) return
+    if (this.frame !== 0 || this.disposed || !canBeSeen()) return
     this.frame = requestAnimationFrame(() => {
       this.frame = 0
       if (this.disposed) return
       const playing = this.audition.playing
-      // Nothing to show while the window is hidden; the next invalidate() or visibility change paints again.
-      if (!document.hidden) {
+      // Nothing to show while the window cannot be seen; the next invalidate() or its coming back paints again.
+      if (canBeSeen()) {
         if (playing && !this.dragging) this.applyView(follow(this.view, this.audition.audiblePosition(), this.detailWidth, this.durationSec))
         for (const painter of [...this.painters]) painter()
       }
@@ -124,6 +135,8 @@ export class Workbench {
     if (this.frame !== 0) cancelAnimationFrame(this.frame)
     this.frame = 0
     this.unsubscribe()
+    this.unwatchShown()
+    document.removeEventListener('visibilitychange', this.onVisibility)
     this.painters.clear()
     this.audition.dispose()
   }

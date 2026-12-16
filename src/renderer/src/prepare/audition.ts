@@ -308,8 +308,11 @@ export class Audition {
     return this.audio
   }
 
-  /** Lets go of the record: the copy here, and the worklet's (handed back to be freed at once). */
-  private dropAudio(): void {
+  /**
+   * Lets go of the record: the copy here, and the worklet's (handed back to be freed at once). Resolves when the
+   * worklet has handed it back (or could not), which is when the audio context may be closed.
+   */
+  private dropAudio(): Promise<void> {
     this.audio = null
     holding.delete(this)
     if (this.pending) discardBuffers(deckSourceArrays(this.pending))
@@ -318,7 +321,7 @@ export class Audition {
     const node = this.node
     this.node = null
     this.nodeLoading = null
-    if (node) disposeNode(node)
+    return node ? disposeNode(node) : Promise.resolve()
   }
 
   /** The worklet playing the current record, created (and handed the record) on the first play after a load. */
@@ -515,14 +518,23 @@ export class Audition {
     this.pause()
     this.disposed = true
     this.loadToken++
-    this.dropAudio()
+    const returned = this.dropAudio()
     this.releaseMemory()
     this.listeners.clear()
     const context = this.context
     this.context = null
     this.unregisterSink?.()
     this.unregisterSink = null
-    if (context) void context.close().catch(() => undefined)
+    // Closed only once the worklet has handed the record back. Closed at once, as before step 10f of #16, the worklet
+    // never answered: the record (173 MB for a ten-minute one) stayed in the closed context's worklet scope until the
+    // page's collector got to the context, measured on the 7 GB macOS runner as 0 to 140 MB still held minutes after
+    // Prepare was closed, and up to 2% of a set above 500 MB.
+    // Whatever became of the hand-back, the context is closed: a context left open keeps its audio thread and device.
+    if (context)
+      void returned
+        .catch(() => undefined)
+        .then(() => context.close())
+        .catch(() => undefined)
   }
 }
 
@@ -533,17 +545,28 @@ function send(node: AudioWorkletNode, command: DeckCommand, transfer: Transferab
   node.port.postMessage(command, transfer)
 }
 
-/** Takes a worklet down; it hands the record back, which is freed at once rather than at its scope's next collection. */
-function disposeNode(node: AudioWorkletNode): void {
-  node.port.onmessage = (event: MessageEvent<DeckReport>) => {
-    if (event.data.type !== 'returned') return
-    node.port.onmessage = null
-    discardBuffers(event.data.arrays)
-  }
-  send(node, { type: 'dispose' })
-  try {
-    node.disconnect()
-  } catch {
-    /* already disconnected */
-  }
+/** Longest wait for a worklet to hand its record back (it answers within a render quantum or two when running). */
+export const RETURN_WAIT_MS = 1000
+
+/**
+ * Takes a worklet down; it hands the record back, which is freed at once rather than at its scope's next collection.
+ * Resolves when that has happened, or after RETURN_WAIT_MS (a worklet that holds nothing does not answer).
+ */
+export function disposeNode(node: Pick<AudioWorkletNode, 'port' | 'disconnect'>, waitMs = RETURN_WAIT_MS): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, waitMs)
+    node.port.onmessage = (event: MessageEvent<DeckReport>) => {
+      if (event.data.type !== 'returned') return
+      node.port.onmessage = null
+      discardBuffers(event.data.arrays)
+      clearTimeout(timer)
+      resolve()
+    }
+    node.port.postMessage({ type: 'dispose' } satisfies DeckCommand)
+    try {
+      node.disconnect()
+    } catch {
+      /* already disconnected */
+    }
+  })
 }
