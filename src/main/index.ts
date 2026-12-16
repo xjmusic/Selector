@@ -6,13 +6,14 @@ import { appWindowIcon, installAppIcon } from './appIcon'
 import { broadcast, handle, registerHandlers, trustWindow } from './ipc'
 import { installMediaProtocol, registerMediaScheme } from './media'
 import { PRODUCT_NAME, installAppMenu, setTipsVisibleInMenu } from './menu'
-import type { MenuCommand } from '@shared/ipc'
+import { EVENT_CHANNEL, type AppEvent, type MenuCommand } from '@shared/ipc'
 import type { OnboardingPatch } from '@shared/types'
 import { SmokeRun } from './smoke'
 import { LibraryStore } from './store/LibraryStore'
 import { SecretStore } from './store/SecretStore'
 import { SettingsStore } from './store/SettingsStore'
 import { createMainWindow, hardenSessions } from './window'
+import { watchWindowShown } from './windowShown'
 import { installDecoder } from './decoderService'
 import type { DeckBuilder } from './deckBuilder'
 
@@ -69,6 +70,10 @@ function openMainWindow(): BrowserWindow {
     ...(isSmoke ? {} : { stateFile: join(app.getPath('userData'), 'window-state.json') }),
   })
   mainWindow = win
+  // The renderer stops painting frames nobody can see (windowShown.ts); it asks for the state once it is up.
+  watchWindowShown(win, (shown) => {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(EVENT_CHANNEL, { type: 'window-shown', shown } satisfies AppEvent)
+  })
   if (isMinimized) {
     win.once('ready-to-show', () => {
       win.showInactive()
