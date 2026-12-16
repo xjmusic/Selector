@@ -33,6 +33,14 @@
 //   --summary <file>  also write the renderer, helper and whole-app figures and the gate's verdict as a short
 //                     Markdown table (the nightly job appends it to its summary page)
 //   --gate-json <file>  also write the gate's figures and verdict as JSON (what scripts/memory-gate.mjs combines)
+//   --no-input        do not press Shift at the start of the set (by default it is pressed, as a DJ's first click
+//                     would be: see the session below)
+//   --window <mode>   hidden (default), visible, or minimized (shown, then minimised at once)
+//   --screen <name>   the screen the set is played on (default perform)
+//   --diagnose <dir>  issue #16 step 10d, for finding the cause of growth, never for a report's figures: every minute
+//                     the page's metrics (Performance.getMetrics), each worker's JS heap and a memory-infra dump of
+//                     every process (scripts/memory-diagnose.mjs) into <dir>; --heap-at <min,min,…> heap snapshots
+//                     (compare them with scripts/heap-diff.mjs); --gc-dump-every <min> a dump after a full collection
 //
 //   --soak            the soak of issue #16 / #2 workstream 5 (C10, C11): play the set for --hours (default 12),
 //                     sampling every 10 s (--interval), a Reroll every 30 s (--reroll) and Prepare opened for 20 s every
@@ -86,6 +94,8 @@ const prepareAhead = option('--prepare-ahead')
 const summaryPath = option('--summary')
 // hidden (default): never shown; visible: shown as a DJ would have it; minimized: shown, then minimised at once.
 const windowMode = option('--window', 'hidden')
+// The screen the set is played on (default the Perform screen); another one is for finding out what painting costs.
+const setScreen = option('--screen', 'perform')
 if (!['hidden', 'visible', 'minimized'].includes(windowMode)) {
   console.error('verify-memory: --window must be hidden, visible or minimized')
   process.exit(2)
@@ -365,9 +375,15 @@ try {
   await sleep(IDLE_SEC * 1000)
   await drain()
 
-  // On the Perform screen, where a DJ plays a set (the window is hidden, so nothing is painted).
-  await probe(`go('perform')`)
-  if (flag('--input')) {
+  // On the Perform screen, where a DJ plays a set. The window is hidden; since issue #16 step 10d the Perform screen
+  // knows it (src/main/windowShown.ts) and paints no animation frames into it. Before that it painted 60 frames a
+  // second that were never presented.
+  await probe(`go('${setScreen}')`)
+  // A DJ starts a set with a click or a key; this run otherwise never gives the page any input. Chromium records the
+  // paint of every new piece of text for Largest Contentful Paint until the first input, and in a window that is not
+  // drawn each record waits for a presentation time that never comes: about 2,500 of them in the first five minutes
+  // (step 10d). One Shift key (no shortcut of its own) ends that, as a DJ's first click does. --no-input leaves it out.
+  if (!flag('--no-input')) {
     for (const type of ['rawKeyDown', 'keyUp']) await cdp('Input.dispatchKeyEvent', { type, key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16, modifiers: type === 'rawKeyDown' ? 8 : 0 })
   }
   log(
@@ -419,7 +435,7 @@ try {
       }
     }
     if (prepareOpen && now >= prepareOpen.atMs + PREPARE_OPEN_SEC * 1000) {
-      await probe(`go('perform')`)
+      await probe(`go('${setScreen}')`)
       prepareOpen.toMs = Date.now() + 2000
       events.push(prepareOpen)
       prepareOpen = null
