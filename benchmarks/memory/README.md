@@ -30,7 +30,81 @@ channels × 4), per format, against the same ratio for the spike the helper's fr
 (`predictSpikeBytes`, src/main/deckBuilder.ts; copied in memory-report.mjs and checked against it by a unit test).
 A drift above 20% either way is flagged, not failed (#16, "Risk: estimates drift"). Since step 4b this is the only
 estimate of Chromium's decoder memory the app makes: the renderer's ledger (`estimatePreparationBytes`) holds the
-app's own buffers and no longer models the platform decoder, which runs in the helper.
+app's own buffers and no longer models the platform decoder, which runs in the helper. Since step 10e the estimate
+is per platform, each run is judged against the estimate of the platform it ran on, and the report shows the highest
+factor beside the median: the estimate is an upper bound, so a single preparation more than 3% over it is flagged too.
+
+### The spike estimate, re-derived (step 10e)
+
+`predictSpikeBytes` is what the helper's free-memory gate waits for before a decode starts: an empty helper (60 MB),
+a per-format, per-platform figure per minute of audio, and the file (read whole first). Step 10b's drift flag showed
+the old single table (M4A 120 MB/min, WAV/AIFF 35, the rest 60) too low by 22–39% for MP3, FLAC and Ogg on the 7 GB
+macOS runner, the kind of machine the gate is there for, and 25–51% too high on Windows and Linux. Step 10e derived
+it again from every measurement there is since decks became Int16 (step 6b), because the helper's job has not changed
+since: the raw samples of 17 local Windows runs (i9-14900HX, 64 GiB; steps 6b to 10b) and of the nightly job on the hosted runners: run 49631583308 on main, the step 9 branch runs 49588039016 and 49597554564, the step 10b runs 49653911253 (three per runner) and 49644312500 (macOS, three 5-minute runs), and the 10a + 10b run 49677876503 (three per runner) — 584 preparations in all. Run 49677876503 finished after the values were chosen: all of its 92 preparations are below them, so it doubles as an out-of-sample check. A preparation counts only when it ran in the helper with no other decode beside it (an
+audition or analysis decode would add its own memory). Every record is ten minutes long.
+
+| format | OS | preparations | helper peak, median / highest (MB) | factor, median / highest | old estimate (factor) | needed per minute at +3% | chosen (MB/min) | new estimate (factor) | median / highest vs new |
+|---|---|---|---|---|---|---|---|---|---|
+| M4A | macOS | 16 | 1463 / 1483 | 6.35 / 6.44 | 5.55 | 144.8 | **145** | 6.64 | −4% / −3% |
+| M4A | Windows | 46 | 1185 / 1190 | 5.14 / 5.60 | 5.56 | 114.5 | **115** | 5.34 | −4% / −3% |
+| M4A | Linux | 13 | 664 / 695 | 3.14 / 3.28 | 6.05 | 63.5 | **65** | 3.45 | −9% / −5% |
+| FLAC | macOS | 24 | 923 / 1044 | 4.00 / 4.53 | 3.10 | 96.0 | **100** | 4.84 | −17% / −6% |
+| FLAC | Windows | 94 | 619 / 646 | 2.69 / 3.05 | 3.11 | 55.0 | **55** | 2.89 | −7% / −3% |
+| FLAC | Linux | 20 | 506 / 526 | 2.39 / 2.48 | 3.38 | 42.6 | **45** | 2.67 | −11% / −7% |
+| MP3 | macOS | 28 | 870 / 952 | 3.77 / 4.13 | 2.97 | 90.1 | **95** | 4.49 | −16% / −8% |
+| MP3 | Windows | 68 | 586 / 596 | 2.56 / 2.70 | 2.97 | 53.0 | **55** | 2.75 | −7% / −6% |
+| MP3 | Linux | 25 | 472 / 504 | 2.23 / 2.38 | 3.23 | 43.5 | **45** | 2.52 | −12% / −6% |
+| Ogg | macOS | 21 | 861 / 988 | 3.74 / 4.29 | 2.94 | 94.4 | **95** | 4.46 | −16% / −3% |
+| Ogg | Windows | 86 | 587 / 615 | 2.64 / 2.91 | 2.94 | 56.0 | **60** | 2.94 | −10% / −9% |
+| Ogg | Linux | 20 | 503 / 540 | 2.37 / 2.55 | 3.18 | 48.2 | **50** | 2.71 | −12% / −6% |
+| WAV/AIFF | macOS | 23 | 369 / 475 | 1.75 / 2.24 | 2.44 | 32.3 | **35** | 2.44 | −28% / −8% |
+| WAV/AIFF | Windows | 80 | 294 / 391 | 1.39 / 1.85 | 2.44 | 23.7 | **25** | 1.96 | −29% / −6% |
+| WAV/AIFF | Linux | 19 | 264 / 373 | 1.25 / 1.76 | 2.44 | 21.9 | **25** | 1.96 | −37% / −10% |
+
+The factor is the helper's peak over the bytes of the record decoded whole (Windows CI and every Linux and WAV/AIFF
+decode at 44.1 kHz: 212 MB; local Windows and macOS at 48 kHz: 230 MB). "Needed" is the per-minute figure that puts
+the estimate 3% above the highest peak; the chosen value is the next multiple of 5 MB/min. The last column is the
+measured median and the highest single preparation against the new estimate: no preparation is above it, the
+highest is 3–10% below it, the typical one 4–17% below it (WAV/AIFF: 28–37%).
+
+Why per platform: one file needs up to twice as much on one system as on another (M4A: 695 MB on Linux, 1,190 MB on
+Windows, 1,483 MB on macOS). The decoders differ, and so do the figures: Windows counts private bytes (committed
+memory), macOS the private footprint, Linux the resident anonymous memory. Each is the memory that platform's free
+memory is spent from, so each platform gets its own row. A platform never measured (FreeBSD, …) takes the highest
+row value of any platform; a record whose format is unknown, its platform's M4A value.
+
+What the figures do not settle:
+
+- **WAV and AIFF** are read in windows by the app's own decoder (step 4), so their peak follows the play's window,
+  which the facts the gate sees (format, size, duration) do not carry. The value covers the longest window measured;
+  the typical preparation is 28–37% below it, so their median drift stays flagged at about −30% on every OS. That is
+  the cost of an upper bound, not drift.
+- **Missed peaks on the Windows runner.** Some Windows CI preparations measured about 450 MB where the same record
+  measured about 615 MB in the other runs (M4A 813–872 against 1,181–1,186). Every one of those had a gap of about
+  940 ms between samples while decoding (the page that samples stalls on the runner), against 50–170 ms in the
+  others: the decoder's peak fell between two samples. Those runs show −22% to −34% median drift; their highest
+  preparations are within 10% of the estimate.
+- **One measurement left out:** an AIFF preparation on macOS (run 49644312500, 5-minute run 3) read
+  1,047 MB because the M4A helper before it had not exited when the AIFF job began, and the harness adds up every
+  helper process alive. The AIFF's own helper peaked at 488 MB in that window.
+- **Analysis decodes** (Float32, at import) are not in any session's samples; they decode the same file through the
+  same decoder, so the same estimate is used. Prepare's audition decodes (Int16) were in the samples and peaked at
+  the same figures as the deck preparations (M4A 1,463 MB macOS, 1,189 Windows, 683 Linux).
+- **The 8 GB laptop and other hardware** were not measured: the figures are three hosted runner types and one
+  Windows workstation. The nightly flag (median beyond ±20%, or any preparation over the estimate) is the tripwire
+  for a machine or a Chromium update that needs more.
+
+The table is kept in `src/main/deckBuilder.ts` (`SPIKE_MB_PER_MINUTE`, with the same table in its comment) and copied
+in `scripts/memory-report.mjs`; unit tests check the copy on every platform and that the estimate stays at least 3%
+above each platform's highest measured peak per format and at most 15% above it.
+
+**On CI** (`nightly-memory.yml` dispatched on the step 10e branch, run 49687938381, 3 × 15 minutes per runner): no
+preparation needed more than its estimate on any OS, and every "highest" drift was −3% or lower. Every median was
+within 20%, except WAV/AIFF (−17% to −37%, as above) and one Linux Ogg run (−37%; its samples were ~950 ms apart
+while decoding). Lock-ins were 9 of 9 on every runner, and the gate log shows no launch held for memory during any
+session. The renderer gates passed on Windows and Linux. On macOS one run of three was over on time above 500 MB
+(2.2%): 8:02–8:10 after Prepare had closed, and 13:11–13:39 in a blend, with no decode running at either time.
 
 ## Soak (`.github/workflows/soak.yml`, `verify-memory.mjs --soak`)
 

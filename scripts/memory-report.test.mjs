@@ -8,6 +8,7 @@ import {
   ledgerWaits,
   mergeLog,
   predictedSpikeBytes,
+  platformOfOs,
   renderCombined,
   slopeOf,
   soakGrowth,
@@ -351,10 +352,18 @@ describe('gateOf (issue #16, step 9)', () => {
   })
 })
 
-describe('the decode-factor drift flag (issue #16 C32, step 10b)', () => {
-  it("copies the decode helper's predicted spike exactly (src/main/deckBuilder.ts predictSpikeBytes)", () => {
-    const cases = [undefined, {}, { format: 'mp3' }, { format: 'M4A', durationSec: 600, sizeBytes: 19_000_000 }, { format: 'wav', durationSec: 75.5, sizeBytes: 13e6 }, { format: 'aif' }, { format: 'ogg', durationSec: -1, sizeBytes: -5 }, { format: 'flac', durationSec: 3600 }]
+describe('the decode-factor drift flag (issue #16 C32, step 10b; per platform since step 10e)', () => {
+  it("copies the decode helper's predicted spike exactly (src/main/deckBuilder.ts predictSpikeBytes), on every platform", () => {
+    const cases = [undefined, {}, { format: 'mp3' }, { format: 'M4A', durationSec: 600, sizeBytes: 19_000_000 }, { format: 'wav', durationSec: 75.5, sizeBytes: 13e6 }, { format: 'aif' }, { format: 'aac' }, { format: 'opus' }, { format: 'ogg', durationSec: -1, sizeBytes: -5 }, { format: 'flac', durationSec: 3600 }, { format: 'constructor' }, { format: 'toString' }, { format: '__proto__' }]
+    for (const platform of ['win32', 'darwin', 'linux', 'freebsd', 'constructor'])
+      for (const facts of cases) expect(predictedSpikeBytes(facts, platform), `${platform} ${JSON.stringify(facts)}`).toBe(predictSpikeBytes(facts, platform))
     for (const facts of cases) expect(predictedSpikeBytes(facts)).toBe(predictSpikeBytes(facts))
+  })
+
+  it('maps a report\'s OS name to the platform its estimate is for', () => {
+    expect(['windows', 'macos', 'linux'].map(platformOfOs)).toEqual(['win32', 'darwin', 'linux'])
+    // Not a key of the map: passed through, never a property of Object.prototype.
+    expect(['freebsd', 'constructor'].map(platformOfOs)).toEqual(['freebsd', 'constructor'])
   })
 
   const prep = (recordId, helperPeakMb, extra = {}) => ({ recordId, format: 'mp3', ran: true, inHelper: true, otherDecode: false, helperPeak: helperPeakMb * MB, ...extra })
@@ -363,35 +372,53 @@ describe('the decode-factor drift flag (issue #16 C32, step 10b)', () => {
     w: { format: 'wav', sizeBytes: 106 * MB, durationSec: 600, sampleRate: 44100, channels: 2 },
   }
 
-  it('measures the helper peak over the decoded bytes per format, against the estimate, and flags a drift above 20%', () => {
-    // MP3, ten minutes at a 48 kHz context: 230.4 MB decoded; predicted 60 + 600 + 24 = 684 MB.
-    const factors = decodeFactors([prep('a', 680), prep('a', 700), prep('a', 900, { otherDecode: true }), prep('w', 300, { format: 'wav' })], records, { contextRate: 48000 })
+  it('measures the helper peak over the decoded bytes per format, against the estimate on the run\'s platform, and flags a drift above 20%', () => {
+    // MP3 on Windows, ten minutes at a 48 kHz context: 230.4 MB decoded; predicted 60 + 550 + 24 = 634 MB.
+    const factors = decodeFactors([prep('a', 580), prep('a', 600), prep('a', 900, { otherDecode: true }), prep('w', 300, { format: 'wav' })], records, { contextRate: 48000, platform: 'win32' })
     expect(factors.map((row) => row.format)).toEqual(['mp3', 'wav'])
     const [mp3, wav] = factors
     expect(mp3.preparations).toBe(2)
     expect(mp3.decodedBytes).toBeCloseTo(230.4 * MB, 0)
-    expect(mp3.predictedBytes).toBe(684 * MB)
-    expect(mp3.measured).toBeCloseTo((680 * MB) / (230.4 * MB), 6)
+    expect(mp3.predictedBytes).toBe(634 * MB)
+    expect(mp3.measured).toBeCloseTo((580 * MB) / (230.4 * MB), 6)
+    expect(mp3.highest).toBeCloseTo((600 * MB) / (230.4 * MB), 6)
+    expect(mp3.highestPeak).toBe(600 * MB)
+    expect(mp3.highestDrift).toBeCloseTo(600 / 634 - 1, 6)
     expect(mp3.flagged).toBe(false)
-    // WAV is decoded at the file's rate (44.1 kHz: 211.7 MB); predicted 60 + 350 + 106 = 516 MB, measured 300: -42%.
+    // WAV is decoded at the file's rate (44.1 kHz: 211.7 MB); predicted 60 + 250 + 106 = 416 MB, measured 300: -28%.
     expect(wav.decodedBytes).toBeCloseTo(600 * 44100 * 8, 0)
-    expect(wav.drift).toBeCloseTo(300 / 516 - 1, 6)
+    expect(wav.drift).toBeCloseTo(300 / 416 - 1, 6)
     expect(wav.flagged).toBe(true)
-    expect(driftFlags(factors)).toEqual([expect.stringMatching(/^wav: .*\(-42%; the helper needed less than/)])
+    expect(driftFlags(factors)).toEqual([expect.stringMatching(/^wav: .*\(-28%; the helper needed less than/)])
+    // The same peaks against the macOS row: 60 + 950 + 24 = 1,034 MB for the MP3.
+    expect(decodeFactors([prep('a', 580)], records, { platform: 'darwin' })[0].predictedBytes).toBe(1034 * MB)
   })
 
   it('flags a helper that needed more than estimated, and leaves out preparations it cannot judge', () => {
     const factors = decodeFactors(
       [prep('a', 900), prep('a', 900, { inHelper: false }), prep('a', 900, { ran: false }), prep('a', undefined, { helperPeak: undefined }), prep('nobody', 900)],
       records,
-      { contextRate: 48000 },
+      { contextRate: 48000, platform: 'win32' },
     )
     expect(factors).toHaveLength(1)
     expect(factors[0].preparations).toBe(1)
-    expect(factors[0].drift).toBeCloseTo(900 / 684 - 1, 6)
-    expect(driftFlags(factors)[0]).toMatch(/\+32%; the helper needed more than/)
+    expect(factors[0].drift).toBeCloseTo(900 / 634 - 1, 6)
+    expect(driftFlags(factors)[0]).toMatch(/\+42%; the helper needed more than/)
     // A run without the records' facts (reports from before step 10b) has no factor at all.
     expect(decodeFactors([prep('a', 900)], undefined)).toBeNull()
+  })
+
+  it('flags one preparation over the upper bound even when the median is well inside 20%', () => {
+    // Five MP3 preparations on Linux (estimate 60 + 450 + 24 = 534 MB): the median 470 MB is -12%, one at 560 is +5%.
+    const factors = decodeFactors([460, 465, 470, 475, 560].map((peak) => prep('a', peak)), records, { platform: 'linux' })
+    const [mp3] = factors
+    expect(mp3.drift).toBeCloseTo(470 / 534 - 1, 6)
+    expect(mp3.highestDrift).toBeCloseTo(560 / 534 - 1, 6)
+    expect(mp3.underPredicted).toBe(true)
+    expect(mp3.flagged).toBe(true)
+    expect(driftFlags(factors)).toEqual([expect.stringMatching(/^mp3: the highest preparation .* \+5% over its estimate .* the median, -12%, is within 20%/)])
+    // 3% over is tolerated: the derivation itself leaves at least 3% above every peak measured.
+    expect(decodeFactors([460, 470, 549].map((peak) => prep('a', peak)), records, { platform: 'linux' })[0].flagged).toBe(false)
   })
 })
 
@@ -497,12 +524,14 @@ describe('combineRuns: the nightly gate over three runs (issue #16 C31, step 10b
   })
 
   it('lists the drift flags of every run without failing on them', () => {
-    const drifting = { ...gate(200), decodeFactors: [{ format: 'm4a', measured: 6, predicted: 4, drift: 0.5, flagged: true }] }
+    const drifting = { ...gate(200), decodeFactors: [{ format: 'm4a', measured: 6, predicted: 4, drift: 0.5, highestDrift: 0.6, flagged: true }] }
+    // A gate JSON written before step 10e has no highest factor: its cell leaves it out.
+    const older = { ...gate(205), decodeFactors: [{ format: 'm4a', measured: 3, predicted: 4, drift: -0.25, flagged: true }] }
     const combined = combineRuns([drifting])
     expect(combined.failures).toEqual([])
-    const text = renderCombined(combined, [drifting, gate(210)], 'x')
-    expect(text).toContain('**Decode-factor drift above 20% (flagged, not failed).**')
-    expect(text).toContain('| m4a | **+50% (6.00× vs 4.00×)** | — |')
+    const text = renderCombined(combined, [drifting, gate(210), older], 'x')
+    expect(text).toContain('**Decode-factor drift above 20%, or a preparation more than 3% over the estimate (flagged, not failed).**')
+    expect(text).toContain('| m4a | **+50% (6.00× vs 4.00×; highest +60%)** | — | **−25% (3.00× vs 4.00×)** |')
     expect(renderCombined(combineRuns([gate(200)]), [gate(200)], 'x')).toContain('no preparation had the decode helper to itself')
   })
 })
