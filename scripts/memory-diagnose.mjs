@@ -137,6 +137,24 @@ export async function createDiagnoser({ cdp, eventHandlers, dir, log, port }) {
     /** One line of metrics.jsonl: the page's metrics and each attached worker's JS heap. */
     async minute(sessionMs, extra = {}) {
       const page = Object.fromEntries((await cdp('Performance.getMetrics')).metrics.map((metric) => [metric.name, metric.value]))
+      // What can still ask for frames in a window that is not drawn (step 10f): running animations (CSS, Web Animations;
+      // SMIL counted separately, with whether its SVG's clock is paused), dialogs, and what sits outside the app root.
+      const visual = await cdp('Runtime.evaluate', {
+        returnByValue: true,
+        expression: `(() => {
+          const name = (el) => !el ? '?' : el.tagName.toLowerCase() + (el.getAttribute('data-testid') ? '[' + el.getAttribute('data-testid') + ']' : '') + (typeof el.className === 'string' && el.className ? '.' + el.className.trim().split(/\\s+/).slice(0, 3).join('.') : '')
+          const root = document.querySelector('[data-testid="app-root"]')
+          return {
+            animations: document.getAnimations().slice(0, 20).map((a) => (a.animationName ?? a.transitionProperty ?? a.constructor.name) + ' ' + a.playState + ' on ' + name(a.effect?.target)),
+            smil: [...document.querySelectorAll('animate, animateTransform, animateMotion, set')].length,
+            smilRunning: [...document.querySelectorAll('svg')].filter((svg) => svg.querySelector('animate, animateTransform, animateMotion, set') && !svg.animationsPaused()).map(name),
+            dialogs: [...document.querySelectorAll('[role="dialog"], dialog[open]')].map(name),
+            outsideRoot: [...document.body.children].filter((el) => el !== root && !el.contains(root) && el.tagName !== 'SCRIPT').map(name),
+            rootStyle: root?.getAttribute('style') ?? null,
+          }
+        })()`,
+      }).catch((error) => ({ result: { value: { error: error.message } } }))
+      extra = { ...extra, visual: visual.result?.value }
       const workers = []
       for (const [sessionId, target] of targets) {
         try {
