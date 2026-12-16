@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from 'react'
+import { useEffect, useState, useSyncExternalStore, type ReactElement } from 'react'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { Icon, type IconName } from './components/Icon'
 import { controlKeepsKey, modalIsOpen } from './components/keyTarget'
@@ -16,6 +16,7 @@ import { LibraryScreen } from './screens/library/LibraryScreen'
 import { SettingsScreen } from './screens/settings/SettingsScreen'
 import { useLibrary } from './state/library'
 import { pruneRestoredNav, useNav, type Screen } from './state/nav'
+import { getWindowShown, restoreFocusAfterShown, subscribeWindowShown } from './state/windowShown'
 import xjSymbol from './assets/xj-symbol.png'
 
 /**
@@ -96,11 +97,19 @@ function Main() {
   )
 }
 
+/** How the app's root skips its rendering while the window cannot be seen. */
+const HIDDEN_WINDOW_STYLE = { contentVisibility: 'hidden' } as const
+
 export function App() {
   const init = useLibrary((s) => s.init)
+  const windowShown = useSyncExternalStore(subscribeWindowShown, getWindowShown)
   useEffect(() => {
     void init()
   }, [init])
+  // After the commit that renders the tree again, the focus goes back where it was (state/windowShown.ts).
+  useEffect(() => {
+    if (windowShown) restoreFocusAfterShown()
+  }, [windowShown])
 
   // The view restored from the last launch may name a playlist or record that is gone from the library since.
   const loaded = useLibrary((s) => s.loaded)
@@ -156,7 +165,9 @@ export function App() {
   )
 
   return (
-    <div className="app" data-testid="app-root">
+    // Nothing is rendered while the window cannot be seen (hidden or minimised): see state/windowShown.ts. The tree
+    // stays mounted and keeps working; its rendering is skipped, and done again in one go when the window comes back.
+    <div className="app" data-testid="app-root" style={windowShown ? undefined : HIDDEN_WINDOW_STYLE}>
       <ErrorBoundary area="XJ Selector">
         <Rail />
         <main className="app-main">

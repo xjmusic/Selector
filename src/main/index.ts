@@ -6,13 +6,14 @@ import { appWindowIcon, installAppIcon } from './appIcon'
 import { broadcast, handle, registerHandlers, trustWindow } from './ipc'
 import { installMediaProtocol, registerMediaScheme } from './media'
 import { PRODUCT_NAME, installAppMenu, setTipsVisibleInMenu } from './menu'
-import type { MenuCommand } from '@shared/ipc'
+import { EVENT_CHANNEL, type AppEvent, type MenuCommand } from '@shared/ipc'
 import type { OnboardingPatch } from '@shared/types'
 import { SmokeRun } from './smoke'
 import { LibraryStore } from './store/LibraryStore'
 import { SecretStore } from './store/SecretStore'
 import { SettingsStore } from './store/SettingsStore'
 import { createMainWindow, hardenSessions } from './window'
+import { watchWindowShown } from './windowShown'
 import { installDecoder } from './decoderService'
 import type { DeckBuilder } from './deckBuilder'
 
@@ -24,6 +25,9 @@ const userDataOverride = process.env.SELECTOR_USER_DATA
 // thing over the DevTools protocol (scripts/verify-formats.mjs). Honoured only together with SELECTOR_USER_DATA,
 // so it can never hide the window of someone's own library.
 const isHidden = process.env.SELECTOR_HIDDEN === '1' && !!userDataOverride
+// SELECTOR_HIDDEN=minimized: the window is shown without focus and minimised at once (scripts/verify-memory.mjs
+// --window minimized, issue #16 step 10d: what a DJ's minimised window does to memory over a long set).
+const isMinimized = process.env.SELECTOR_HIDDEN === 'minimized' && !!userDataOverride
 // The renderer installs its memory probe (scripts/verify-memory.mjs drives a session through it). Under the same
 // condition as the hidden window, so it can never be switched on for someone's own library.
 const isMemoryProbe = process.env.SELECTOR_MEMORY_PROBE === '1' && !!userDataOverride
@@ -62,10 +66,20 @@ let decoder: DeckBuilder<Electron.WebContents> | null = null
 function openMainWindow(): BrowserWindow {
   // The smoke run always gets the default window and leaves no state behind.
   const win = createMainWindow({
-    show: !isSmoke && !isHidden,
+    show: !isSmoke && !isHidden && !isMinimized,
     ...(isSmoke ? {} : { stateFile: join(app.getPath('userData'), 'window-state.json') }),
   })
   mainWindow = win
+  // The renderer stops painting frames nobody can see (windowShown.ts); it asks for the state once it is up.
+  if (!isSmoke) watchWindowShown(win, (shown) => {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(EVENT_CHANNEL, { type: 'window-shown', shown } satisfies AppEvent)
+  })
+  if (isMinimized) {
+    win.once('ready-to-show', () => {
+      win.showInactive()
+      win.minimize()
+    })
+  }
   trustWindow(win)
   smoke?.watch(win)
   // An icon file the build failed to ship loads as an empty image, and the window silently falls back to Electron's.
