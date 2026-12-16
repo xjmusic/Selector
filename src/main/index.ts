@@ -24,6 +24,9 @@ const userDataOverride = process.env.SELECTOR_USER_DATA
 // thing over the DevTools protocol (scripts/verify-formats.mjs). Honoured only together with SELECTOR_USER_DATA,
 // so it can never hide the window of someone's own library.
 const isHidden = process.env.SELECTOR_HIDDEN === '1' && !!userDataOverride
+// SELECTOR_HIDDEN=minimized: the window is shown without focus and minimised at once (scripts/verify-memory.mjs
+// --window minimized, issue #16 step 10d: what a DJ's minimised window does to memory over a long set).
+const isMinimized = process.env.SELECTOR_HIDDEN === 'minimized' && !!userDataOverride
 // The renderer installs its memory probe (scripts/verify-memory.mjs drives a session through it). Under the same
 // condition as the hidden window, so it can never be switched on for someone's own library.
 const isMemoryProbe = process.env.SELECTOR_MEMORY_PROBE === '1' && !!userDataOverride
@@ -62,10 +65,16 @@ let decoder: DeckBuilder<Electron.WebContents> | null = null
 function openMainWindow(): BrowserWindow {
   // The smoke run always gets the default window and leaves no state behind.
   const win = createMainWindow({
-    show: !isSmoke && !isHidden,
+    show: !isSmoke && !isHidden && !isMinimized,
     ...(isSmoke ? {} : { stateFile: join(app.getPath('userData'), 'window-state.json') }),
   })
   mainWindow = win
+  if (isMinimized) {
+    win.once('ready-to-show', () => {
+      win.showInactive()
+      win.minimize()
+    })
+  }
   trustWindow(win)
   smoke?.watch(win)
   // An icon file the build failed to ship loads as an empty image, and the window silently falls back to Electron's.
