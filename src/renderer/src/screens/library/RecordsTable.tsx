@@ -178,6 +178,8 @@ const RecordRow = memo(function RecordRow({ record, actions, selected, onToggle,
   const bpm = displayBpmOf(record)
   const tagBpm = tagBpmHintOf(record)
   const tagKey = record.tagHints?.key
+  const fromSerato = record.serato?.bpm !== undefined
+  const seratoCues = (record.serato?.cues.length ?? 0) + (record.serato?.loops.length ?? 0)
 
   const menu: MenuAction[] = [
     // Buying is for a record that has no audio yet. For a file that is already here it only invited a second purchase.
@@ -296,8 +298,8 @@ const RecordRow = memo(function RecordRow({ record, actions, selected, onToggle,
           <span className="faint">—</span>
         )}
         {tagBpm !== undefined && (
-          <div className="cell-hint" title={`The file's tag says ${formatBpm(tagBpm)} BPM`}>
-            tag {formatBpm(tagBpm)}
+          <div className="cell-hint" title={fromSerato ? `Serato's beat grid in this file is at ${formatBpm(tagBpm)} BPM` : `The file's tag says ${formatBpm(tagBpm)} BPM`}>
+            {fromSerato ? 'Serato' : 'tag'} {formatBpm(tagBpm)}
           </div>
         )}
       </td>
@@ -317,7 +319,13 @@ const RecordRow = memo(function RecordRow({ record, actions, selected, onToggle,
             {analysis.message}
           </div>
         ) : record.prep.markers.length === 0 ? (
-          <span className="faint">—</span>
+          seratoCues > 0 ? (
+            <span className="cell-hint" data-testid="record-serato-cues" title="Cue points and loops you saved in Serato. Prepare uses them to suggest this record's Drops and Breaks.">
+              {seratoCues} Serato {seratoCues === 1 ? 'cue' : 'cues'}
+            </span>
+          ) : (
+            <span className="faint">—</span>
+          )
         ) : (
           <span className="row gap-2" title={`${markers.drops} drops, ${markers.breaks} breaks${markers.hasPrime ? ', Prime Drop set' : ', no Prime Drop'}`}>
             <span className="pill pill-drop num">{markers.drops} D</span>

@@ -15,6 +15,7 @@
  */
 import type { Marker, MarkerKind, Meter, RecordAnalysis } from '@shared/types'
 import { PATTERN_STEPS_PER_BEAT } from '@shared/types'
+import type { CueHint } from './cueHints'
 
 export interface SuggestOptions {
   /** Bars either side of a bar line that are compared to measure novelty. */
@@ -27,6 +28,13 @@ export interface SuggestOptions {
   noveltyRelative?: number
   /** A segment is a Drop when its fullness is at least this share of the fullest long segment. */
   dropShare?: number
+  /**
+   * The DJ's own cue points (see cueHints.ts). One on a bar line is a section
+   * boundary whatever the audio says, and a Drop that carries one is more
+   * likely the Prime Drop. When the bar phase is not given and most of them
+   * agree on one, the bar lines are theirs.
+   */
+  cues?: readonly CueHint[]
 }
 
 export interface SuggestedBoundary {
@@ -38,6 +46,8 @@ export interface SuggestedBoundary {
   fullness: number
   /** True when the audio does not clearly change to a break here: the label is a mix point on a phrase line, to be checked by ear. */
   inferred: boolean
+  /** The DJ's cue point this label stands on, when there is one. */
+  cue?: CueHint
 }
 
 export interface PrimeCandidate {
@@ -70,7 +80,12 @@ export const LOW_CONFIDENCE = 0.4
 /** The bar phase is only taken from the audio when this share of the evidence agrees on it. */
 export const DOWNBEAT_TRUST = 0.6
 
-const DEFAULTS: Required<SuggestOptions> = { windowBars: 4, minSectionBars: 4, noveltyFloor: 0.1, noveltyRelative: 0.3, dropShare: 0.8 }
+/** Cues need this share of their votes (and two of them) on one beat of the bar to set the bar phase. */
+export const CUE_DOWNBEAT_SHARE = 0.6
+/** A Drop the DJ put a cue on is this much more likely the one they play the record for. */
+const CUE_PRIME_BOOST = 1.25
+
+const DEFAULTS: Required<Omit<SuggestOptions, 'cues'>> = { windowBars: 4, minSectionBars: 4, noveltyFloor: 0.1, noveltyRelative: 0.3, dropShare: 0.8 }
 /** Weights of each feature in the novelty measure (sum 1). */
 const WEIGHT: Record<'low' | 'kick' | 'bass' | 'mid' | 'high', number> = { low: 0.2, kick: 0.15, bass: 0.15, mid: 0.25, high: 0.25 }
 type Feature = keyof typeof WEIGHT
@@ -175,6 +190,20 @@ export function estimateDownbeat(features: Record<Feature, number[]>, beatCount:
 }
 
 
+/**
+ * DJs set cues on the first beat of a bar. Two or more that agree, with a clear majority, say where the bar
+ * lines are more reliably than the audio does.
+ */
+export function downbeatOfCues(cues: readonly CueHint[], beatsPerBar: number): { offset: number; confidence: number } | undefined {
+  if (beatsPerBar <= 1 || cues.length < 2) return undefined
+  const votes = new Array<number>(beatsPerBar).fill(0)
+  for (const cue of cues) votes[cue.beat % beatsPerBar]++
+  let offset = 0
+  for (let i = 1; i < beatsPerBar; i++) if (votes[i] > votes[offset]) offset = i
+  const share = votes[offset] / cues.length
+  return votes[offset] >= 2 && share >= CUE_DOWNBEAT_SHARE ? { offset, confidence: share } : undefined
+}
+
 /** Bars in the phrase unit sections are built from. */
 const PHRASE_BARS = 4
 /** A Break is placed this far before a Drop that has none (and this far before the end after one), when the audio offers no better line. */
@@ -244,10 +273,11 @@ export function suggestStructure(
   const beat = beatFeatures(analysis)
   const n = Math.max(0, Math.floor(analysis.beatCount))
 
+  const cues = (options.cues ?? []).filter((c) => Number.isInteger(c.beat) && c.beat >= 0 && c.beat < n)
   const downbeat =
     meterHint?.downbeatOffset !== undefined
       ? { offset: ((Math.round(meterHint.downbeatOffset) % beatsPerBar) + beatsPerBar) % beatsPerBar, confidence: 1 }
-      : estimateDownbeat(beat, n, beatsPerBar)
+      : (downbeatOfCues(cues, beatsPerBar) ?? estimateDownbeat(beat, n, beatsPerBar))
   const meter: Meter = { beatsPerBar, beatUnit, downbeatOffset: downbeat.offset }
   const empty: StructureSuggestion = { meter, downbeatConfidence: downbeat.confidence, boundaries: [], markers: [], primeCandidates: [], confidence: 0, notes }
 
@@ -278,17 +308,31 @@ export function suggestStructure(
     novelty[k] = Math.max(noveltyAt(bar, k, opt.windowBars, bars), fullnessStep)
   }
   const top = Math.max(...novelty)
+  // The DJ's cues that stand on a bar line, by bar. One over the intro's first bars or the last bars is not a boundary.
+  const cueAtBar = new Map<number, CueHint>()
+  for (const cue of cues) {
+    const offsetBeats = cue.beat - downbeat.offset
+    if (offsetBeats % beatsPerBar !== 0) continue
+    const k = offsetBeats / beatsPerBar
+    if (k >= opt.minSectionBars && bars - k >= Math.min(opt.minSectionBars, 2) && !cueAtBar.has(k)) cueAtBar.set(k, cue)
+  }
   const pickCuts = (threshold: number): Map<number, number> => {
     const candidates: number[] = []
-    for (let k = 1; k < bars; k++) if (novelty[k] >= threshold) candidates.push(k)
+    for (let k = 1; k < bars; k++) if (novelty[k] >= threshold && !cueAtBar.has(k)) candidates.push(k)
     // Strongest first; a boundary silences its neighbours closer than the minimum section length.
     candidates.sort((a, b) => novelty[b] - novelty[a] || a - b)
+    // A cue is a boundary first: what the audio suggests a bar or two away from one is the same change, heard less exactly.
+    const fixed = [...cueAtBar.keys()]
     const cut: number[] = []
     for (const k of candidates) {
       const room = k >= opt.minSectionBars && bars - k >= Math.min(opt.minSectionBars, 2)
-      if (room && cut.every((other) => Math.abs(other - k) >= opt.minSectionBars)) cut.push(k)
+      if (room && [...fixed, ...cut].every((other) => Math.abs(other - k) >= opt.minSectionBars)) cut.push(k)
     }
-    return snapToPhrases(cut, novelty, bars)
+    const snapped = snapToPhrases(cut, novelty, bars)
+    // Snapping must not walk a heard boundary into a cue's section, nor move a cue.
+    for (const k of [...snapped.keys()]) if (fixed.some((other) => Math.abs(other - k) < opt.minSectionBars)) snapped.delete(k)
+    for (const k of fixed) snapped.set(k, novelty[k])
+    return snapped
   }
 
   // --- segments and their class -----------------------------------------------------------
@@ -308,6 +352,12 @@ export function suggestStructure(
     // The kick of the full sections is the yardstick: a section with under half of it has lost its kick.
     const dropKick = Math.max(0, ...segments.filter(isDrop).map((s) => s.kick))
     for (const s of segments) s.klass = isDrop(s) ? 'drop' : s.kick < 0.5 * dropKick ? 'empty' : 'groove'
+    // A cue the DJ named "drop" or "break" is that, whatever its section measures.
+    for (const s of segments) {
+      const named = cueAtBar.get(s.startBar)?.kind
+      if (named === 'drop') s.klass = 'drop'
+      else if (named === 'break' && s.klass === 'drop') s.klass = 'groove'
+    }
     const lowFullness = Math.min(...segments.map((s) => s.fullness))
     const contrast = topFullness > 0 ? Math.min(1, Math.max(0, (topFullness - lowFullness) / topFullness)) : 0
     return { segments, topFullness, confidence: contrast * (cuts.size >= 2 ? 1 : 0.3) }
@@ -336,8 +386,13 @@ export function suggestStructure(
     else if (s.klass === 'empty') kind = previous === 'empty' ? undefined : 'break'
     // Drums that carry on after a Drop are the way out of it. Drums after a break or after the intro are a build, not a section.
     else kind = previous === 'drop' ? 'break' : undefined
-    if (kind) boundaries.push({ beat: beatOfBar(s.startBar), kind, strength: Math.min(1, s.strength), fullness: relative(s), inferred: false })
+    const cue = cueAtBar.get(s.startBar)
+    // A cue where the sound does not turn into a Drop is where the DJ mixes: the start of a build, or the way out.
+    if (!kind && cue) kind = 'break'
+    if (kind) boundaries.push({ beat: beatOfBar(s.startBar), kind, strength: Math.min(1, s.strength), fullness: relative(s), inferred: false, ...(cue ? { cue } : {}) })
   })
+  const fromCues = boundaries.filter((b) => b.cue).length
+  if (fromCues > 0) notes.unshift(`${fromCues} of these ${fromCues === 1 ? 'is' : 'are'} on your Serato cue points.`)
 
   // --- every suggested Drop gets a Break before and after it (README 8d) --------------------------
   const dropIndexes = segments.map((s, i) => i).filter((i) => i > 0 && segments[i].klass === 'drop')
@@ -376,7 +431,7 @@ export function suggestStructure(
   if (inferredAny) notes.push('No clear break was found on one side of a Drop, so a mix point was placed on a phrase line. Check it by ear.')
   if (dropIndexes.length === 0) notes.push('No section stood out as a Drop.')
 
-  const markers: Marker[] = boundaries.map((b, i) => ({ id: `suggested-${i + 1}`, beat: b.beat, kind: b.kind, suggested: true }))
+  const markers: Marker[] = boundaries.map((b, i) => ({ id: `suggested-${i + 1}`, beat: b.beat, kind: b.kind, ...(b.cue?.name ? { label: b.cue.name } : {}), suggested: true }))
   const idAt = (atBeat: number): string => markers.find((m) => m.beat === atBeat)?.id ?? ''
 
   // --- Prime Drop candidates: long, full, out of a deep break, past the first third ----------------
@@ -395,6 +450,7 @@ export function suggestStructure(
       const preprime = [...boundaries].reverse().find((b) => b.kind === 'break' && b.beat < startBeat)
       if (preprime && (startBeat - preprime.beat) / beatsPerBar < 8) score *= 0.85
       if (preprime?.inferred) score *= 0.8
+      if (cueAtBar.has(s.startBar)) score *= CUE_PRIME_BOOST
       return { markerId: idAt(startBeat), beat: startBeat, score: Math.round(score * 1000) / 1000, bars: lengthBars }
     })
     .sort((a, b) => b.score - a.score || a.beat - b.beat)

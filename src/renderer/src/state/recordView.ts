@@ -129,10 +129,11 @@ export function displayBpmOf(record: Pick<SelectorRecord, 'prep' | 'detectedBpm'
  * The tag's tempo when it says something else than what is shown: beside a
  * detected 70 a tagged 140 is exactly the hint that saves a trip through the
  * grid panel. Within 1% (126 against 126.02) it is the same tempo and not worth a line.
+ * The tempo of Serato's beat grid, when the file has one, stands for the tag: a DJ has played the record at it.
  */
-export function tagBpmHintOf(record: Pick<SelectorRecord, 'prep' | 'detectedBpm' | 'tagHints'>): number | undefined {
+export function tagBpmHintOf(record: Pick<SelectorRecord, 'prep' | 'detectedBpm' | 'tagHints' | 'serato'>): number | undefined {
   const shown = displayBpmOf(record)
-  const tag = record.tagHints?.bpm
+  const tag = record.serato?.bpm ?? record.tagHints?.bpm
   if (!shown || shown.source === 'tag' || tag === undefined || !Number.isFinite(tag) || tag <= 0) return undefined
   return Math.abs(tag - shown.bpm) / shown.bpm > 0.01 ? tag : undefined
 }

@@ -9,6 +9,7 @@
  * are never confirmed by the app, and the Prime Drop is always the human's
  * choice — `pickPrime` is that choice made with one key.
  */
+import type { CueHint } from '@core/cueHints'
 import { DOWNBEAT_TRUST, suggestStructure, type StructureSuggestion } from '@core/suggest'
 import type { Marker, MarkerId, Meter, Preparation, RecordAnalysis } from '@shared/types'
 import { DEFAULT_METER, newMarkerId, touched } from './prepEdit'
@@ -28,14 +29,16 @@ export const suggestedMarkers = (prep: Preparation): Marker[] => prep.markers.fi
  * The suggestion for this record. The bar phase is taken from the audio only
  * when the human has not set one and the evidence is clear; otherwise the
  * suggestions are made on the bar lines the human already sees, so they never
- * land between them.
+ * land between them. `cues` are the DJ's own cue points on this grid
+ * (core `cueHintsOf`): they count as evidence for both.
  */
-export function suggestFor(analysis: SuggestInput, meter: Meter, estimateDownbeat: boolean): StructureSuggestion {
+export function suggestFor(analysis: SuggestInput, meter: Meter, estimateDownbeat: boolean, cues: readonly CueHint[] = []): StructureSuggestion {
+  const options = cues.length > 0 ? { cues } : {}
   if (estimateDownbeat) {
-    const free = suggestStructure(analysis, { beatsPerBar: meter.beatsPerBar, beatUnit: meter.beatUnit })
+    const free = suggestStructure(analysis, { beatsPerBar: meter.beatsPerBar, beatUnit: meter.beatUnit }, options)
     if (free.downbeatConfidence >= DOWNBEAT_TRUST) return free
   }
-  return suggestStructure(analysis, meter)
+  return suggestStructure(analysis, meter, options)
 }
 
 /**
@@ -48,7 +51,7 @@ export function suggestFor(analysis: SuggestInput, meter: Meter, estimateDownbea
 export function applySuggestion(prep: Preparation, suggestion: StructureSuggestion, makeId: () => MarkerId = newMarkerId): Preparation {
   const kept = prep.markers.filter((m) => !m.suggested)
   const taken = new Set(kept.map((m) => m.beat))
-  const added: Marker[] = suggestion.markers.filter((m) => !taken.has(m.beat)).map((m) => ({ id: makeId(), beat: m.beat, kind: m.kind, suggested: true }))
+  const added: Marker[] = suggestion.markers.filter((m) => !taken.has(m.beat)).map((m) => ({ id: makeId(), beat: m.beat, kind: m.kind, ...(m.label ? { label: m.label } : {}), suggested: true }))
   const current = prep.meter ?? DEFAULT_METER
   const sameMeter = current.beatsPerBar === suggestion.meter.beatsPerBar && current.beatUnit === suggestion.meter.beatUnit && current.downbeatOffset === suggestion.meter.downbeatOffset
   const before = suggestedMarkers(prep)

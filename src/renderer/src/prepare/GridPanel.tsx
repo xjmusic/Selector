@@ -20,6 +20,8 @@ interface GridPanelProps {
   recordId: RecordId
   /** The tempo in the file's tags when it disagrees with the grid (`tagBpmHintOf`): offered as a one-click correction. */
   tagBpm?: number
+  /** That tempo is the one of Serato's beat grid in the file, not of a plain BPM tag. */
+  tagIsSerato?: boolean
 }
 
 /** Holding a nudge button or key makes one undo step, not twenty. */
@@ -33,7 +35,7 @@ function detectedGridOf(analysis: RecordAnalysis | null): BeatGrid | null {
   return suggestion ? { bpm: roundBpm(suggestion.bpm), firstBeatSec: suggestion.firstBeatSec } : null
 }
 
-export function GridPanel({ prep, analysis, commands, tapSignal, recordId, tagBpm }: GridPanelProps) {
+export function GridPanel({ prep, analysis, commands, tapSignal, recordId, tagBpm, tagIsSerato }: GridPanelProps) {
   const grid = prep.grid
   const meter = prep.meter ?? DEFAULT_METER
   const [bpmText, setBpmText] = useState(grid ? grid.bpm.toFixed(2) : '')
@@ -224,7 +226,7 @@ export function GridPanel({ prep, analysis, commands, tapSignal, recordId, tagBp
 
         {tagBpm !== undefined && tagBpm >= MIN_BPM && tagBpm <= MAX_BPM && (
           <div className="prep-tool-row prep-detected" data-testid="prepare-tag-bpm">
-            <span className="prep-tool-label">File tag</span>
+            <span className="prep-tool-label">{tagIsSerato ? 'Serato' : 'File tag'}</span>
             <span className="num prep-tool-value">
               {Number.isInteger(tagBpm) ? tagBpm : tagBpm.toFixed(2)} <span className="prep-warn">· differs</span>
             </span>
@@ -232,10 +234,10 @@ export function GridPanel({ prep, analysis, commands, tapSignal, recordId, tagBp
               type="button"
               className="btn btn-sm"
               onClick={() => correctTempo(roundBpm(tagBpm), 'bpm-tag')}
-              title="Use the tempo written in the file's tags: the labels keep their place in the audio and the beats are found again at that tempo"
+              title={`Use the tempo ${tagIsSerato ? "of Serato's beat grid in this file" : "written in the file's tags"}: the labels keep their place in the audio and the beats are found again at that tempo`}
               data-testid="prepare-use-tag-bpm"
             >
-              Use tag BPM ({Number.isInteger(tagBpm) ? tagBpm : tagBpm.toFixed(2)})
+              Use {tagIsSerato ? 'Serato' : 'tag'} BPM ({Number.isInteger(tagBpm) ? tagBpm : tagBpm.toFixed(2)})
             </button>
           </div>
         )}

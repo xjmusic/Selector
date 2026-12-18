@@ -5,7 +5,8 @@ import { NO_STRUCTURE, REALISTIC_CASES, arrange } from '@dsp/testing/arrangement
 import { PATTERN_STEPS_PER_BEAT } from '@shared/types'
 import type { BeatGrid, Marker, Meter, RecordAnalysis } from '@shared/types'
 import { analyzeStructure } from './structure'
-import { DOWNBEAT_TRUST, LOW_CONFIDENCE, suggestStructure, type StructureSuggestion } from './suggest'
+import type { CueHint } from './cueHints'
+import { DOWNBEAT_TRUST, LOW_CONFIDENCE, downbeatOfCues, suggestStructure, type StructureSuggestion } from './suggest'
 import { seededRng } from './testing/fixtures'
 
 type Kind = 'drums' | 'break' | 'drop'
@@ -173,6 +174,108 @@ describe('suggestStructure on exact features', () => {
       // A little measurement noise, so sections are not perfectly flat.
       for (const band of ['low', 'mid', 'high'] as const) analysis.beatEnergy[band] = analysis.beatEnergy[band].map((v) => Math.max(0, Math.min(1, v + (rng() - 0.5) * 0.08)))
       const suggestion = suggestStructure(analysis, { beatsPerBar })
+      const beats = suggestion.markers.map((m) => m.beat)
+      expect(new Set(beats).size).toBe(beats.length)
+      expect([...beats].sort((a, b) => a - b)).toEqual(beats)
+      expect(beats.every((b) => Number.isInteger(b) && b >= 0 && b < analysis.beatCount && (b - suggestion.meter.downbeatOffset) % beatsPerBar === 0)).toBe(true)
+      expect(suggestion.primeCandidates.length).toBe(suggestion.markers.filter((m) => m.kind === 'drop').length)
+      expectEveryDropToValidate(suggestion, analysis.beatCount)
+    }
+  })
+})
+
+describe('suggestStructure with the DJ\'s cue points', () => {
+  const classic: [Kind, number][] = [
+    ['drums', 16],
+    ['break', 8],
+    ['drop', 16],
+    ['break', 8],
+    ['drop', 32],
+    ['break', 8],
+    ['drums', 16],
+  ]
+  const atBar = (bar: number, name?: string, kind?: 'drop' | 'break'): CueHint => ({ beat: bar * 4, ...(name ? { name } : {}), ...(kind ? { kind } : {}) })
+
+  it('changes nothing when the cues stand where the audio already changes, and says they were used', () => {
+    const analysis = features(classic)
+    const suggestion = suggestStructure(analysis, undefined, { cues: [atBar(24), atBar(40)] })
+    expect(shape(suggestion)).toBe('b16 d24 b40 d48 b80')
+    expect(suggestion.boundaries.filter((b) => b.cue).map((b) => b.beat)).toEqual([96, 160])
+    expect(suggestion.notes[0]).toBe('2 of these are on your Serato cue points.')
+    expectEveryDropToValidate(suggestion, analysis.beatCount)
+  })
+
+  it('makes a cue a Break where the sound does not turn into a Drop: that is where the DJ mixes', () => {
+    const analysis = features(classic)
+    const suggestion = suggestStructure(analysis, undefined, { cues: [atBar(8, 'mix here')] })
+    expect(shape(suggestion)).toBe('b8 b16 d24 b40 d48 b80')
+    expect(suggestion.markers[0]).toEqual({ id: 'suggested-1', beat: 32, kind: 'break', label: 'mix here', suggested: true })
+    expectEveryDropToValidate(suggestion, analysis.beatCount)
+  })
+
+  it('takes the cue over a boundary heard a bar away', () => {
+    const analysis = features(classic)
+    const suggestion = suggestStructure(analysis, undefined, { cues: [atBar(41)] })
+    expect(shape(suggestion)).toBe('b16 d24 b41 d48 b80')
+    expectEveryDropToValidate(suggestion, analysis.beatCount)
+  })
+
+  it('believes a cue named after a Drop or a Break over what its section measures', () => {
+    const analysis = features(classic)
+    const named = suggestStructure(analysis, undefined, { cues: [atBar(8, 'Drop', 'drop'), atBar(64, 'breakdown', 'break')] })
+    expect(named.boundaries.find((b) => b.beat === 32)?.kind).toBe('drop')
+    expect(named.boundaries.find((b) => b.beat === 256)?.kind).toBe('break')
+    expectEveryDropToValidate(named, analysis.beatCount)
+  })
+
+  it('ranks a Drop with a cue on it higher as the Prime Drop', () => {
+    const analysis = features(classic)
+    const plain = suggestStructure(analysis)
+    const first = plain.primeCandidates.find((c) => c.beat === 96)
+    const cued = suggestStructure(analysis, undefined, { cues: [atBar(24)] }).primeCandidates.find((c) => c.beat === 96)
+    expect(first && cued && cued.score).toBeCloseTo((first?.score ?? 0) * 1.25, 2)
+  })
+
+  it('takes the bar phase from cues that agree, and ignores cues that do not', () => {
+    // One groove from start to end: the audio has no opinion about where the bar starts.
+    const flat = features([['drop', 64]], 4, 0)
+    expect(suggestStructure(flat).downbeatConfidence).toBeLessThan(DOWNBEAT_TRUST)
+    const agreeing = suggestStructure(flat, undefined, { cues: [{ beat: 2 + 64 }, { beat: 2 + 128 }, { beat: 2 + 160 }, { beat: 77 }] })
+    expect(agreeing.meter.downbeatOffset).toBe(2)
+    expect(agreeing.downbeatConfidence).toBe(0.75)
+    expect(downbeatOfCues([{ beat: 64 }, { beat: 65 }, { beat: 130 }], 4)).toBeUndefined()
+    expect(downbeatOfCues([{ beat: 64 }], 4)).toBeUndefined()
+    // A downbeat the human set is not the cues' to change.
+    expect(suggestStructure(flat, { beatsPerBar: 4, downbeatOffset: 0 }, { cues: [{ beat: 2 + 64 }, { beat: 2 + 128 }] }).meter.downbeatOffset).toBe(0)
+  })
+
+  it('ignores cues off the bar lines, in the first bars, past the end, or not on a beat', () => {
+    const analysis = features(classic)
+    const cues: CueHint[] = [{ beat: 0 }, { beat: 8 }, { beat: 33 }, { beat: 34 }, { beat: 35 }, { beat: 12.5 }, { beat: 99_999 }, { beat: -4 }]
+    const suggestion = suggestStructure(analysis, { beatsPerBar: 4, downbeatOffset: 0 }, { cues })
+    expect(shape(suggestion)).toBe('b16 d24 b40 d48 b80')
+    expect(suggestion.boundaries.some((b) => b.cue)).toBe(false)
+  })
+
+  it('every suggested Drop still validates as the Prime Drop with random cues (300 random records)', () => {
+    const rng = seededRng(20261218)
+    const kinds: Kind[] = ['drums', 'break', 'drop']
+    const lengths = [4, 4, 8, 8, 12, 16, 16, 32, 5, 7]
+    const names: [string | undefined, 'drop' | 'break' | undefined][] = [[undefined, undefined], [undefined, undefined], ['Drop', 'drop'], ['break', 'break'], ['vox', undefined]]
+    for (let round = 0; round < 300; round++) {
+      const sections: [Kind, number][] = []
+      const count = 2 + Math.floor(rng() * 9)
+      for (let i = 0; i < count; i++) sections.push([kinds[Math.floor(rng() * 3)], lengths[Math.floor(rng() * lengths.length)]])
+      const beatsPerBar = [3, 4, 4, 4, 6][Math.floor(rng() * 5)]
+      const analysis = features(sections, beatsPerBar, Math.floor(rng() * beatsPerBar))
+      const cues: CueHint[] = []
+      for (let i = Math.floor(rng() * 9); i > 0; i--) {
+        const [name, kind] = names[Math.floor(rng() * names.length)]
+        // Mostly on a bar of some phase, sometimes anywhere.
+        const beat = rng() < 0.8 ? Math.floor(rng() * (analysis.beatCount / beatsPerBar)) * beatsPerBar + (rng() < 0.7 ? 0 : 1) : Math.floor(rng() * analysis.beatCount)
+        cues.push({ beat, ...(name ? { name } : {}), ...(kind ? { kind } : {}) })
+      }
+      const suggestion = suggestStructure(analysis, { beatsPerBar }, { cues })
       const beats = suggestion.markers.map((m) => m.beat)
       expect(new Set(beats).size).toBe(beats.length)
       expect([...beats].sort((a, b) => a - b)).toEqual(beats)

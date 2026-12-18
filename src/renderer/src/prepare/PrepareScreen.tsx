@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { barNumberOf, beatCountFor, gridKey, isUsableGrid, secToBeat } from '@core/grid'
+import { cueHintsOf } from '@core/cueHints'
 import { analyzeStructure } from '@core/structure'
 import type { MarkerId, RecordId, SectionRole, SelectorRecord } from '@shared/types'
 import { analysisNeedOf } from '../audio/analysisCache'
@@ -243,9 +244,9 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
   // README 8c: suggested Drops and Breaks, from the analysis made against the grid in use. Only a draft is
   // ever placed, and only on a record that has no labels; the human accepts, moves, deletes or redoes them.
   const proposal = useMemo(
-    () => (analysisCurrent && analysis ? suggestFor(analysis, meter, !meterIsHumans) : null),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the meter by value: a new object with the same numbers suggests the same
-    [analysisCurrent, analysis, meter.beatsPerBar, meter.beatUnit, meter.downbeatOffset, meterIsHumans],
+    () => (analysisCurrent && analysis ? suggestFor(analysis, meter, !meterIsHumans, cueHintsOf(record.serato, grid)) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the meter and grid by value: new objects with the same numbers suggest the same
+    [analysisCurrent, analysis, meter.beatsPerBar, meter.beatUnit, meter.downbeatOffset, meterIsHumans, record.serato, grid?.bpm, grid?.firstBeatSec],
   )
   useEffect(() => {
     if (proposal && !suggestionsPlaced && prep.markers.length === 0 && !prep.confirmed) placeSuggestions(record.id, proposal)
@@ -621,7 +622,7 @@ function RecordWorkbench({ record, onNextUnprepared }: WorkbenchProps) {
           </div>
           <Transport bench={bench} facts={facts} commands={commands} snapToBar={snapToBar} canPlay={audio.status === 'ready'} />
           <div className={`prep-panels ${wide ? 'is-wide' : ''}`}>
-            <GridPanel prep={prep} analysis={analysis} commands={commands} tapSignal={tapSignal} recordId={record.id} tagBpm={tagBpmHintOf({ ...record, prep })} />
+            <GridPanel prep={prep} analysis={analysis} commands={commands} tapSignal={tapSignal} recordId={record.id} tagBpm={tagBpmHintOf({ ...record, prep })} tagIsSerato={record.serato?.bpm !== undefined} />
             {!wide && (
               <div className="prep-tabbed">
                 <div className="tabs prep-tabs" role="tablist">

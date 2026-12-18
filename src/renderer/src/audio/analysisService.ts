@@ -434,7 +434,11 @@ export function analyzeRecordNow(recordId: RecordId, options: { grid?: BeatGrid 
 }
 
 /** The tag tempo the detector may use to choose between related readings of the pulse. */
-const hintOf = (record: SelectorRecord): { hintBpm?: number } => (record.tagHints?.bpm !== undefined ? { hintBpm: record.tagHints.bpm } : {})
+const hintOf = (record: SelectorRecord): { hintBpm?: number } => {
+  // Serato's grid is a tempo a DJ has played the record at; the plain BPM tag is whatever some tool wrote.
+  const bpm = record.serato?.bpm ?? record.tagHints?.bpm
+  return bpm !== undefined ? { hintBpm: bpm } : {}
+}
 
 /**
  * Where the beats fall for a tempo the human chose (typed, or taken from the tags): the grid at that BPM whose
