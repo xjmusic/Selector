@@ -32,6 +32,7 @@ import {
   type LoadedAudio,
   type SecondsWindow,
 } from '../src/audio/decode'
+import { discardBuffers } from '../src/audio/discard'
 import { atDeckRate, cutForStretch, decodeWindowFor, playSpanSeconds, windowForConversion } from '../src/engine/prepare'
 
 export interface JobDeps {
@@ -113,6 +114,9 @@ export async function runDecoderJob(job: DecoderJob, deps: JobDeps = {}): Promis
   const decodedFrames = audio.channels[0]?.length ?? 0
   // At the deck's rate, converted once at Chromium's quality (a WAV, AIFF or streamed MP3 at the file's own rate).
   const atRate = atDeckRate(audio, job.contextRate)
+  // The decoded audio at the file's rate is done with: freed now rather than whenever the collector gets to it, so the
+  // helper does not hold it next to the stretch (the job's alone, transferred out of nothing).
+  if (atRate !== audio) discardBuffers(audio.channels)
   // The decoded record is this job's alone: it is handed to the stretch as it is, which cuts the span out of it.
   const cut = cutForStretch(job.record, job.play, job.targetBpm, atRate, { take: true })
   const input = takeSpan(cut.channels, cut.skipFrames, cut.frames)

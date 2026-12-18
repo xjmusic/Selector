@@ -76,12 +76,13 @@ const JOB_PREDICTED = `${Math.round(predictSpikeBytes({ format: 'mp3', durationS
  * The highest decode-helper peak measured per platform and format for a ten-minute record of the reference crate,
  * with that record's file size (#16 step 10e: every verify:memory run since step 6b, local Windows and the CI nightly
  * on three OSes; benchmarks/memory/README.md). The estimate must stay at or above each: it is the free-memory gate's
- * upper bound. Re-measure and extend this table when a decoder or the job changes, never lower it by hand.
+ * upper bound. Re-measure and extend this table when a decoder or the job changes, never lower it by hand. WAV/AIFF
+ * re-measured in 0.1.3, when the helper started converting decks to the device rate (@dsp/resample).
  */
 const HIGHEST_MEASURED: Record<'darwin' | 'win32' | 'linux', Array<[format: string, peakMb: number, fileMb: number]>> = {
-  darwin: [['m4a', 1483, 19], ['flac', 1044, 55], ['mp3', 952, 20], ['ogg', 988, 18], ['aiff', 475, 106], ['wav', 459, 106]],
-  win32: [['m4a', 1190, 21], ['flac', 646, 56], ['mp3', 596, 24], ['ogg', 615, 18], ['aiff', 390, 106], ['wav', 391, 106]],
-  linux: [['m4a', 695, 21], ['flac', 526, 56], ['mp3', 504, 24], ['ogg', 540, 18], ['aiff', 355, 106], ['wav', 373, 106]],
+  darwin: [['m4a', 1483, 19], ['flac', 1044, 55], ['mp3', 952, 20], ['ogg', 988, 18], ['aiff', 646, 106], ['wav', 648, 106]],
+  win32: [['m4a', 1190, 21], ['flac', 646, 56], ['mp3', 596, 24], ['ogg', 615, 18], ['aiff', 542, 106], ['wav', 475, 106]],
+  linux: [['m4a', 695, 21], ['flac', 526, 56], ['mp3', 504, 24], ['ogg', 540, 18], ['aiff', 372, 106], ['wav', 374, 106]],
 }
 
 describe('predictSpikeBytes and jobTimeoutMs', () => {

@@ -749,8 +749,8 @@ export const HELPER_BASE_BYTES = 60 * MB
 const SPIKE_FORMAT_OF = { m4a: 'm4a', mp4: 'm4a', aac: 'm4a', mp3: 'mp3', flac: 'flac', ogg: 'ogg', wav: 'pcm', aiff: 'pcm', aif: 'pcm' }
 /** MB per minute of audio, per platform and format (#16 step 10e; the derivation is in benchmarks/memory/README.md). */
 export const SPIKE_MB_PER_MINUTE = {
-  darwin: { m4a: 145, flac: 100, mp3: 95, ogg: 95, pcm: 35 },
-  win32: { m4a: 115, flac: 55, mp3: 55, ogg: 60, pcm: 25 },
+  darwin: { m4a: 145, flac: 100, mp3: 95, ogg: 95, pcm: 52 },
+  win32: { m4a: 115, flac: 55, mp3: 55, ogg: 60, pcm: 40 },
   linux: { m4a: 65, flac: 45, mp3: 45, ogg: 50, pcm: 25 },
 }
 const UNKNOWN_DURATION_SEC = 600

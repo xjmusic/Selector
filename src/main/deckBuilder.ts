@@ -89,6 +89,10 @@ const SPIKE_FORMAT_OF: Record<string, SpikeFormat> = { m4a: 'm4a', mp4: 'm4a', a
  *
  * WAV and AIFF are read in windows by the app's own decoders (step 4), so their peak follows the play's window, which
  * these facts do not carry: the value covers the longest window measured (the typical one is 25–35% lower).
+ * Since 0.1.3 a WAV or AIFF deck (and a streamed MP3 one) is converted to the device rate in the helper (@dsp/resample),
+ * which holds the converted span next to the decoded one: about 15 MB more per minute of record (the span at 48 kHz,
+ * stereo Float32). Measured with it (a local Windows run and nightly run 50274376135): highest WAV/AIFF peaks 542 MB on
+ * Windows (was 391), 648 MB on macOS (was 475), 374 MB on Linux (unchanged); the PCM row is 40, 52 and 25 MB/min.
  * MP3 keeps Chromium's figure although the streaming decoder (#16 step 5, released in 0.1.3) holds about 30% less
  * (Windows, ten minutes: 413–419 MB against 586–595 MB): the helper cannot know before decoding whether the demuxer
  * will refuse the file and hand it to Chromium's whole-file decoder, which needs all of it. The memory report flags
@@ -97,8 +101,8 @@ const SPIKE_FORMAT_OF: Record<string, SpikeFormat> = { m4a: 'm4a', mp4: 'm4a', a
  * M4A value (the job's facts say "unknown is assumed large").
  */
 export const SPIKE_MB_PER_MINUTE: Record<'darwin' | 'win32' | 'linux', Record<SpikeFormat, number>> = {
-  darwin: { m4a: 145, flac: 100, mp3: 95, ogg: 95, pcm: 35 },
-  win32: { m4a: 115, flac: 55, mp3: 55, ogg: 60, pcm: 25 },
+  darwin: { m4a: 145, flac: 100, mp3: 95, ogg: 95, pcm: 52 },
+  win32: { m4a: 115, flac: 55, mp3: 55, ogg: 60, pcm: 40 },
   linux: { m4a: 65, flac: 45, mp3: 45, ogg: 50, pcm: 25 },
 }
 
