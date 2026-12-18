@@ -614,7 +614,9 @@ dummy devices run at 44.1 kHz, so nothing is converted there and the MP3 decks a
 
 Every run passed its gate with every lock-in ready (9 of 9 per system). The slowest preparation of a ten-minute record
 on any runner was 3.7 s (an MP3 on macOS; 3.4 s on main), under the 8 s for which Reroll and the manual pick close
-before a lock-in.
+before a lock-in. A further nightly run after the converter was made about 40% faster (50285070539, 796b5aa) passed
+too, every lock-in ready; its slowest preparation was 4.5 s (an MP3 on macOS; WAV/AIFF at most 3.3 s there), which
+says how much these timings vary from runner to runner (v0.1.2's slowest seen was 4.8 s).
 
 **Sound.** `pnpm verify:decode` decodes 21 MP3 files both ways in the built app. Streamed, every one it accepts is
 Chromium's decode to the sample (same length, 0 samples of offset, every sample identical, every window identical to
