@@ -87,6 +87,22 @@ describe('quickPreparation', () => {
     expect(structure.prime?.primeDropBeat).toBe(48 * 4)
   })
 
+  it('uses the cues a DJ saved in Serato: the Drop with a cue on it is the Prime Drop, a cue in the intro is a Break', () => {
+    const analysis = analysisOf(CLASSIC)
+    const secOfBar = (bar: number): number => DETECTED.firstBeatSec + (bar * 4 * 60) / DETECTED.bpm
+    // Positions 40 ms late, as on Serato's MP3 timeline.
+    const serato = { bpm: 124, cues: [{ index: 0, sec: secOfBar(8) + 0.04, name: 'mix in' }, { index: 1, sec: secOfBar(24) + 0.04 }], loops: [] }
+    const result = quickPreparation(recordOf({ serato }), analysis, DETECTED)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const structure = analyzeStructure(result.prep, analysis.beatCount, analysis)
+    expect(structure.valid).toBe(true)
+    expect(structure.prime?.primeDropBeat).toBe(24 * 4)
+    expect(result.prep.markers.find((m) => m.beat === 8 * 4)).toEqual({ id: expect.any(String), beat: 32, kind: 'break', label: 'mix in' })
+    // Serato's tempo counts as the tag's: one that disagrees with the grid sends the record to Prepare.
+    expect(quickPreparation(recordOf({ serato: { ...serato, bpm: 93 } }), analysis, DETECTED)).toEqual({ ok: false, reason: expect.stringMatching(/tag says 93 BPM/) })
+  })
+
   it('refuses a record whose tempo does not hold, or whose tag disagrees, and says why', () => {
     const shaky = quickPreparation(recordOf(), analysisOf(CLASSIC, 0.5), DETECTED)
     expect(shaky).toEqual({ ok: false, reason: expect.stringMatching(/does not hold steadily/) })

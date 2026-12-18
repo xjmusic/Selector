@@ -77,6 +77,40 @@ export interface TagHints {
   key?: string
 }
 
+/** A hot cue saved by Serato DJ in the file's tags. */
+export interface SeratoCue {
+  /** Serato's cue slot, 0-based (0..7). */
+  index: number
+  /** Position in seconds on Serato's timeline: for MP3 that can be some tens of milliseconds off ours. */
+  sec: number
+  name?: string
+}
+
+/** A saved loop from Serato DJ's tags. */
+export interface SeratoLoop {
+  index: number
+  startSec: number
+  endSec: number
+  name?: string
+}
+
+/**
+ * What Serato DJ wrote into the imported file's tags: the DJ's own beat grid,
+ * hot cues and saved loops. Hints only, like `TagHints`: the tempo steers the
+ * detector, the cues become suggested Drops and Breaks. Nothing here is ever
+ * used unchecked: positions are snapped to our own beat grid.
+ */
+export interface SeratoHints {
+  /** Tempo of Serato's beat grid (its last marker), else of Serato's analysis. */
+  bpm?: number
+  /** Where Serato's grid puts a beat, seconds (the last grid marker). */
+  beatSec?: number
+  /** Grid markers Serato holds: more than one means the DJ's grid changes tempo. */
+  gridMarkers?: number
+  cues: SeratoCue[]
+  loops: SeratoLoop[]
+}
+
 /** Why the automatic analysis of a record's audio failed, remembered so the Library can say so after a restart. */
 export interface AnalysisFailure {
   message: string
@@ -164,6 +198,8 @@ export interface SelectorRecord {
   artworkFile?: string
   /** Tempo and key as tagged in the imported file (hints only). */
   tagHints?: TagHints
+  /** Serato DJ's grid, cues and loops as found in the imported file's tags (hints only). */
+  serato?: SeratoHints
   sources: RecordSource[]
   audio?: RecordAudio
   prep: Preparation

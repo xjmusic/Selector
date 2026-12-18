@@ -12,6 +12,7 @@ import type {
   RecordId,
   RemoteTrack,
   SelectorRecord,
+  SeratoHints,
   SyncProvider,
   WaveformData,
 } from '@shared/types'
@@ -27,6 +28,7 @@ import {
 } from '../validate'
 import { SerialQueue, backupPathOf, moveFile, pathExists, readJsonWithBackup, writeFileAtomic } from './atomicFile'
 import { audioFormatOf, guessTagsFromFileName, sanitiseFileName } from './audioFiles'
+import { readAudioTagsOfBytes } from './audioTags'
 import {
   LIBRARY_SCHEMA_VERSION,
   NewerSchemaError,
@@ -111,6 +113,11 @@ export interface StagedImport {
 export interface ImportLink {
   recordId: RecordId
   target: StagedImport['target']
+  /**
+   * Serato's grid and cues read from the file that was met again. The record takes them when it has none:
+   * that is how a library imported before the app read them gets them, by importing the same folder again.
+   */
+  serato?: SeratoHints
 }
 
 export interface ImportCommit {
@@ -788,12 +795,16 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
         commit.committed.push(record.id)
         used(playlist)
       }
-      for (const { recordId, target } of links) {
+      for (const { recordId, target, serato } of links) {
         const record = tx.lib.records.find((r) => r.id === recordId)
         const playlist = record && resolveTarget(target)
         if (!record || !playlist) continue
         commit.linked.push(recordId)
         used(playlist)
+        if (serato && record.audio && !record.serato) {
+          record.serato = serato
+          touch(record)
+        }
         if (playlist.recordIds.includes(recordId)) continue
         playlist.recordIds.push(recordId)
         const local = record.sources.find((source) => source.provider === 'local')
@@ -821,11 +832,14 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
     const dir = this.recordDirOf(id)
     try {
       await writeFileAtomic(join(dir, fileName), bytes)
+      // Bytes made in the app carry no tags worth reading, except what a check puts there on purpose: Serato's objects.
+      const { serato } = await readAudioTagsOfBytes(bytes)
       const now = new Date().toISOString()
       const record: SelectorRecord = {
         id,
         title,
         artists,
+        ...(serato ? { serato } : {}),
         sources: [{ provider: 'local', trackId: randomUUID(), playlistIds: [playlistId] }],
         audio: { fileName, format, sizeBytes: bytes.byteLength, importedAt: now, origin: 'manual' },
         prep: { markers: [], confirmed: false },
@@ -1261,6 +1275,7 @@ function forgetDerivedFromAudio(record: SelectorRecord): string | undefined {
   delete record.detectedBpm
   delete record.analysisError
   delete record.tagHints
+  delete record.serato
   const cover = record.artworkFile
   if (cover === undefined) return undefined
   delete record.artworkFile

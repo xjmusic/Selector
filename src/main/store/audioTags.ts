@@ -11,6 +11,8 @@
  * `{}` at worst. Nothing here throws for bad content; only I/O errors on open propagate.
  */
 import { open, type FileHandle } from 'node:fs/promises'
+import type { SeratoHints } from '@shared/types'
+import { SeratoCollector, seratoObjectOf } from './seratoTags'
 
 export interface TagArtwork {
   mime: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif'
@@ -29,6 +31,8 @@ export interface AudioTags {
   key?: string
   isrc?: string
   artwork?: TagArtwork
+  /** Serato DJ's beat grid, hot cues and loops, when the file carries them (see seratoTags.ts). */
+  serato?: SeratoHints
   /** Which containers contributed, for diagnostics: 'id3v2.3', 'flac', 'mp4', 'riff-info', 'ogg', 'id3v1'… */
   sources: string[]
 }
@@ -100,7 +104,7 @@ function artworkOf(data: Uint8Array): TagArtwork | undefined {
 /** Fills only what is still missing: earlier (richer) sources win. */
 function merge(into: AudioTags, from: Partial<AudioTags>, source: string): void {
   let used = false
-  const fill = <K extends 'title' | 'artists' | 'album' | 'bpm' | 'key' | 'isrc' | 'artwork'>(key: K): void => {
+  const fill = <K extends 'title' | 'artists' | 'album' | 'bpm' | 'key' | 'isrc' | 'artwork' | 'serato'>(key: K): void => {
     const value = from[key]
     if (value === undefined || into[key] !== undefined) return
     if (Array.isArray(value) && value.length === 0) return
@@ -114,6 +118,7 @@ function merge(into: AudioTags, from: Partial<AudioTags>, source: string): void 
   fill('key')
   fill('isrc')
   fill('artwork')
+  fill('serato')
   if (used) into.sources.push(source)
 }
 
@@ -220,6 +225,7 @@ export function parseId3v2(tag: Uint8Array): { tags: Partial<AudioTags>; version
   const headerLength = major === 2 ? 6 : 10
   const out: Partial<AudioTags> = {}
   let otherPicture: TagArtwork | undefined
+  const serato = new SeratoCollector()
   for (let count = 0; count < MAX_FRAMES && at + headerLength <= body.length; count++) {
     if (body[at] === 0 || !isFrameId(body, at, idLength)) break // padding or garbage: the frames are over
     let id = ascii(body, at, idLength)
@@ -272,6 +278,17 @@ export function parseId3v2(tag: Uint8Array): { tags: Partial<AudioTags>; version
       else otherPicture ??= art
       continue
     }
+    if (id === 'GEOB' || id === 'GEO') {
+      // General object: MIME type (Latin-1), file name and description (in the frame's encoding), then the bytes.
+      const encoding = data[0]
+      if (encoding > 3) continue
+      const mime = id3String(data, 1, 0, true)
+      const fileName = id3String(data, mime.next, encoding, true)
+      const description = id3String(data, fileName.next, encoding, true)
+      const kind = seratoObjectOf(description.text)
+      if (kind && description.text.toLowerCase().startsWith('serato') && description.next < data.length) serato.add(kind, data.subarray(description.next))
+      continue
+    }
     if (id[0] !== 'T') continue
     const encoding = data[0]
     if (encoding > 3) continue
@@ -296,6 +313,8 @@ export function parseId3v2(tag: Uint8Array): { tags: Partial<AudioTags>; version
     else if (id === 'TSRC') out.isrc ??= value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12) || undefined
   }
   out.artwork ??= otherPicture
+  const seratoHints = serato.result()
+  if (seratoHints) out.serato = seratoHints
   return { tags: out, version: `2.${major}` }
 }
 
@@ -355,6 +374,7 @@ export function parseVorbisComment(b: Uint8Array): Partial<AudioTags> {
   const count = Math.min(u32le(b, p), MAX_FRAMES)
   p += 4
   const artists: string[] = []
+  const serato = new SeratoCollector()
   for (let i = 0; i < count && p + 4 <= b.length; i++) {
     const length = u32le(b, p)
     p += 4
@@ -370,6 +390,11 @@ export function parseVorbisComment(b: Uint8Array): Partial<AudioTags> {
       if (bytes) out.artwork = parseFlacPicture(bytes)
       continue
     }
+    if (name.startsWith('SERATO_')) {
+      const kind = seratoObjectOf(name)
+      if (kind) serato.addEncoded(kind, latin1.decode(entry.subarray(eq + 1)))
+      continue
+    }
     if (length > 8192) continue
     const value = clean(utf8.decode(entry.subarray(eq + 1)))
     if (!value) continue
@@ -381,6 +406,8 @@ export function parseVorbisComment(b: Uint8Array): Partial<AudioTags> {
     else if (name === 'ISRC') out.isrc ??= value
   }
   if (artists.length) out.artists = [...new Set(artists)].slice(0, 20)
+  const seratoHints = serato.result()
+  if (seratoHints) out.serato = seratoHints
   return out
 }
 
@@ -507,6 +534,7 @@ export function parseMoov(moov: Uint8Array): Partial<AudioTags> {
     if (!p || p.data.length > 8192) return undefined
     return clean(p.type === 2 ? utf16be.decode(p.data) : utf8.decode(p.data))
   }
+  const serato = new SeratoCollector()
   for (const item of atoms(moov, ilst.start, ilst.end, budget)) {
     switch (item.type) {
       case '\u00a9nam': out.title ??= text(item); break
@@ -519,6 +547,13 @@ export function parseMoov(moov: Uint8Array): Partial<AudioTags> {
         const name = atoms(moov, item.start, item.end, budget).find((a) => a.type === 'name')
         if (!name) break
         const field = latin1.decode(moov.subarray(name.start + 4, Math.min(name.end, name.start + 4 + 64))).toUpperCase()
+        const mean = atoms(moov, item.start, item.end, budget).find((a) => a.type === 'mean')
+        if (mean && latin1.decode(moov.subarray(mean.start + 4, Math.min(mean.end, mean.start + 4 + 64))).toLowerCase() === 'com.serato.dj') {
+          const kind = seratoObjectOf(field)
+          const p = payload(item)
+          if (kind && p) serato.addEncoded(kind, latin1.decode(p.data))
+          break
+        }
         const value = text(item)
         if (!value) break
         if (field === 'INITIALKEY' || field === 'KEY' || field === 'INITIAL KEY') out.key ??= value
@@ -528,6 +563,8 @@ export function parseMoov(moov: Uint8Array): Partial<AudioTags> {
       }
     }
   }
+  const seratoHints = serato.result()
+  if (seratoHints) out.serato = seratoHints
   return out
 }
 

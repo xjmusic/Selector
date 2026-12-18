@@ -11,6 +11,7 @@ import {
   type RecordAnalysis,
   type RemoteTrack,
   type SelectorRecord,
+  type SeratoHints,
   type SyncProvider,
   type WaveformData,
 } from '@shared/types'
@@ -288,6 +289,37 @@ export interface LibraryFile {
   playlists: Playlist[]
 }
 
+/** Serato's hints as stored at import: anything out of shape is dropped, entry by entry. */
+function cleanSerato(value: unknown): SeratoHints | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const raw = value as Record<string, unknown>
+  const isSec = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= -60 && v <= 24 * 3600
+  const isIndex = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < 64
+  const named = (v: unknown): { name?: string } => (typeof v === 'string' && v !== '' && v.length <= 64 ? { name: v } : {})
+  const cues: SeratoHints['cues'] = []
+  for (const item of Array.isArray(raw.cues) ? raw.cues.slice(0, 64) : []) {
+    const cue = (typeof item === 'object' && item !== null ? item : {}) as Record<string, unknown>
+    if (isIndex(cue.index) && isSec(cue.sec)) cues.push({ index: cue.index, sec: cue.sec, ...named(cue.name) })
+  }
+  const loops: SeratoHints['loops'] = []
+  for (const item of Array.isArray(raw.loops) ? raw.loops.slice(0, 64) : []) {
+    const loop = (typeof item === 'object' && item !== null ? item : {}) as Record<string, unknown>
+    if (isIndex(loop.index) && isSec(loop.startSec) && isSec(loop.endSec) && loop.endSec > loop.startSec) {
+      loops.push({ index: loop.index, startSec: loop.startSec, endSec: loop.endSec, ...named(loop.name) })
+    }
+  }
+  const bpm = typeof raw.bpm === 'number' && Number.isFinite(raw.bpm) && raw.bpm > 0 && raw.bpm < 1000 ? raw.bpm : undefined
+  if (bpm === undefined && cues.length === 0 && loops.length === 0) return undefined
+  const gridMarkers = typeof raw.gridMarkers === 'number' && Number.isInteger(raw.gridMarkers) && raw.gridMarkers > 0 && raw.gridMarkers <= 4096 ? raw.gridMarkers : undefined
+  return {
+    ...(bpm !== undefined ? { bpm } : {}),
+    ...(bpm !== undefined && isSec(raw.beatSec) ? { beatSec: raw.beatSec } : {}),
+    ...(gridMarkers !== undefined ? { gridMarkers } : {}),
+    cues,
+    loops,
+  }
+}
+
 /**
  * The optional fields v0.1.1 added to a record (tag hints, detected tempo,
  * analysis failure, cover file, content key). They are conveniences: one that
@@ -309,6 +341,12 @@ function scrubImportFields(record: Record<string, unknown>): void {
     if (isText(hints.key, 32)) cleaned.key = hints.key
     if (cleaned.bpm === undefined && cleaned.key === undefined) delete record.tagHints
     else record.tagHints = cleaned
+  }
+
+  if (record.serato !== undefined) {
+    const cleaned = cleanSerato(record.serato)
+    if (cleaned) record.serato = cleaned
+    else delete record.serato
   }
 
   if (record.analysisError !== undefined) {

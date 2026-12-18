@@ -9,8 +9,10 @@
 import { beatCountFor, beatToSec } from '@core/grid'
 import { analyzeStructure } from '@core/structure'
 import type { RecordId, SelectorRecord } from '@shared/types'
-import { getAnalysisCached, getWaveformCached, loadWaveform } from '../audio/analysisService'
-import { createDemoRecords, type DemoSpec } from '../audio/demo'
+import { seratoBeatGrid, seratoMarkers2, wavWithSerato } from '@shared/testing/seratoFixtures'
+import { analyzeRecordNow, getAnalysisCached, getWaveformCached, loadWaveform } from '../audio/analysisService'
+import { createDemoRecords, demoSynthOptions, type DemoSpec } from '../audio/demo'
+import { getDspClient } from '../audio/dspClient'
 import { registerSmokeCheck, smokeAssert, smokeWaitFor } from '../smoke'
 import { statusOf, useLibrary } from '../state/library'
 import { useNav } from '../state/nav'
@@ -360,6 +362,89 @@ registerSmokeCheck(
       await smokeWaitFor('the Prepare screen to say the record was accepted unheard', () => document.querySelector('[data-testid="prepare-quick-notice"]'), 10000)
       smokeAssert(document.querySelector<HTMLElement>('[data-tutorial="prepare-steps"]')?.dataset.step === 'grid', 'a record accepted unheard shows its grid as checked')
     } finally {
+      useNav.getState().go(navBefore.screen, { recordId: navBefore.recordId })
+      await flushSave().catch(() => false)
+      closeRecord()
+      if (playlistId) {
+        const playlist = (await api.get()).playlists.find((p) => p.id === playlistId)
+        for (const id of playlist?.recordIds ?? []) await api.deleteRecord(id).catch(() => undefined)
+        await api.deletePlaylist(playlistId).catch(() => undefined)
+      }
+    }
+  },
+  60000,
+)
+
+/**
+ * A record that carries what Serato DJ wrote into its file: its tempo is offered in Prepare, and the DJ's
+ * cue points become the suggested labels. The cue in the middle of the intro is the proof: the audio does
+ * not change there, so nothing but the cue can have put a label on that bar.
+ */
+registerSmokeCheck(
+  'serato-import',
+  async () => {
+    const api = window.selector.library
+    await useLibrary.getState().init()
+    const spec: DemoSpec = {
+      title: 'Smoke Serato',
+      bpm: 126,
+      keyTonic: 5,
+      mode: 'minor',
+      seed: 31,
+      structure: [
+        { kind: 'intro', bars: 16 },
+        { kind: 'break', bars: 8 },
+        { kind: 'drop', bars: 16, prime: true },
+        { kind: 'break', bars: 8 },
+        { kind: 'drop', bars: 16 },
+        { kind: 'outro', bars: 8 },
+      ],
+    }
+    const autoNextBefore = usePrepare.getState().autoNext
+    const nav = useNav.getState()
+    const navBefore = { screen: nav.screen, recordId: nav.recordId }
+    let playlistId: string | undefined
+    try {
+      const track = await getDspClient().synth(demoSynthOptions(spec), { wav: true })
+      smokeAssert(track.wav && track.primeDropBeat !== undefined, 'the test record could not be synthesized')
+      const beatsPerBar = 4
+      // On Serato's MP3 timeline positions sit some tens of milliseconds late; the app must still find the beat.
+      const lateMs = 40
+      const msOfBeat = (beat: number): number => Math.round(beatToSec(track.grid, beat) * 1000) + lateMs
+      const mixInBeat = 8 * beatsPerBar
+      const tagged = wavWithSerato(new Uint8Array(track.wav), {
+        'Serato BeatGrid': seratoBeatGrid({ sec: track.grid.firstBeatSec + lateMs / 1000, bpm: track.grid.bpm }),
+        'Serato Markers2': seratoMarkers2([
+          { index: 0, ms: msOfBeat(mixInBeat), name: 'mix in' },
+          { index: 1, ms: msOfBeat(track.primeDropBeat) },
+        ]),
+      })
+      const playlist = await api.createLocalPlaylist(`Smoke serato ${Date.now()}`)
+      playlistId = playlist.id
+      const imported = await api.importBuffer(playlist.id, { fileName: 'Smoke Serato.wav', data: tagged.buffer.slice(tagged.byteOffset, tagged.byteOffset + tagged.byteLength) as ArrayBuffer, title: spec.title, artists: ['Selector'] })
+      const recordId = imported.id
+      smokeAssert(imported.serato?.bpm === track.grid.bpm, `Serato's tempo was not read at import: ${JSON.stringify(imported.serato)}`)
+      smokeAssert(imported.serato.cues.length === 2 && imported.serato.cues[0].name === 'mix in', `Serato's cues were not read at import: ${JSON.stringify(imported.serato.cues)}`)
+      await smokeWaitFor('the record with Serato data to reach the library', () => recordOf(recordId)?.serato !== undefined)
+
+      await analyzeRecordNow(recordId)
+      setAutoNext(false)
+      useNav.getState().go('prepare', { recordId })
+      const rows = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('[data-testid="prepare-markers"] tbody tr')]
+      await smokeWaitFor('suggestions to be placed on the record from Serato', () => usePrepare.getState().recordId === recordId && rows().length >= 3, 30000)
+      const prep = currentPrep()
+      const grid = prep.grid
+      smokeAssert(grid && Math.abs(grid.bpm - track.grid.bpm) < 0.05, `the grid in Prepare is at ${grid?.bpm} BPM, expected ${track.grid.bpm}`)
+      const beatOf = (trueBeat: number): number => Math.round(((beatToSec(track.grid, trueBeat) - grid.firstBeatSec) * grid.bpm) / 60)
+      const said = prep.markers.map((m) => `${m.kind}@${m.beat}${m.label ? `(${m.label})` : ''}`).join(' ')
+      const mixIn = prep.markers.find((m) => m.beat === beatOf(mixInBeat))
+      smokeAssert(mixIn?.kind === 'break' && mixIn.label === 'mix in' && mixIn.suggested, `the cue named "mix in" did not become a suggested Break on its beat (${beatOf(mixInBeat)}): ${said}`)
+      smokeAssert(prep.markers.some((m) => m.kind === 'drop' && m.beat === beatOf(track.primeDropBeat as number)), `no Drop on the beat of the second cue (${beatOf(track.primeDropBeat)}): ${said}`)
+      smokeAssert(prep.primeDropMarkerId === undefined && !prep.confirmed, 'cue points chose a Prime Drop or confirmed the record: only the human may')
+      const bar = document.querySelector<HTMLElement>('[data-testid="prepare-suggest-bar"]')
+      smokeAssert(bar?.textContent?.includes('2 of these are on your Serato cue points'), `the suggestion bar does not say the cues were used: "${bar?.textContent ?? ''}"`)
+    } finally {
+      setAutoNext(autoNextBefore)
       useNav.getState().go(navBefore.screen, { recordId: navBefore.recordId })
       await flushSave().catch(() => false)
       closeRecord()

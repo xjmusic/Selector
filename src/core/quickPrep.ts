@@ -16,6 +16,7 @@ import { ANALYSIS_VERSION } from '@shared/types'
 import type { BeatGrid, Meter, Preparation, RecordAnalysis, SelectorRecord } from '@shared/types'
 import { isUsableGrid } from './grid'
 import { analyzeStructure, isUsableMeter } from './structure'
+import { cueHintsOf } from './cueHints'
 import { DOWNBEAT_TRUST, LOW_CONFIDENCE, suggestStructure } from './suggest'
 
 /** A file's tag and the detected tempo are taken to agree within this share (a tagged 124 against a detected 124.4). */
@@ -61,7 +62,7 @@ export function quickPreparation(record: SelectorRecord, analysis: RecordAnalysi
   if (!ownGrid && (!detected || detected.confidence < STEADY_GRID_CONFIDENCE)) {
     return { ok: false, reason: `the tempo (${grid.bpm.toFixed(2)} BPM) does not hold steadily: check the grid by ear` }
   }
-  const tagBpm = record.tagHints?.bpm
+  const tagBpm = record.serato?.bpm ?? record.tagHints?.bpm
   if (!tagAgrees(tagBpm, grid.bpm)) {
     return { ok: false, reason: `the file's tag says ${formatTag(tagBpm)} BPM but ${grid.bpm.toFixed(2)} was detected: check the grid by ear` }
   }
@@ -80,8 +81,10 @@ export function quickPreparation(record: SelectorRecord, analysis: RecordAnalysi
   // The same suggestion the Prepare screen would place: the bar phase from the audio only when the evidence is clear.
   const humanMeter = isUsableMeter(prep.meter) && (prep.meter.beatsPerBar !== DEFAULT_METER.beatsPerBar || prep.meter.downbeatOffset !== DEFAULT_METER.downbeatOffset)
   const hint = humanMeter && prep.meter ? prep.meter : DEFAULT_METER
-  let suggestion = suggestStructure(analysis, { beatsPerBar: hint.beatsPerBar, beatUnit: hint.beatUnit })
-  if (humanMeter || suggestion.downbeatConfidence < DOWNBEAT_TRUST) suggestion = suggestStructure(analysis, hint)
+  const cues = cueHintsOf(record.serato, grid)
+  const options = cues.length > 0 ? { cues } : {}
+  let suggestion = suggestStructure(analysis, { beatsPerBar: hint.beatsPerBar, beatUnit: hint.beatUnit }, options)
+  if (humanMeter || suggestion.downbeatConfidence < DOWNBEAT_TRUST) suggestion = suggestStructure(analysis, hint, options)
   if (suggestion.confidence < LOW_CONFIDENCE) return { ok: false, reason: 'no clear contrast between full and reduced sections: mark the drop by ear' }
   const candidate = suggestion.primeCandidates[0]
   if (!candidate || !candidate.markerId) return { ok: false, reason: 'no drop stood out: mark it by ear' }

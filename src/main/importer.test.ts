@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ImportProgress, ImportSkipReason } from '@shared/types'
 import { Importer, articleFor, contentKeyOf } from './importer'
 import { LibraryStore } from './store/LibraryStore'
+import { seratoBeatGrid, seratoMarkers2, wavWithSerato } from '@shared/testing/seratoFixtures'
 
 /** File-name endings whose sniff is held back this many ms, to make the workers finish out of file order. */
 const slowSniff = vi.hoisted(() => new Map<string, number>())
@@ -37,6 +38,16 @@ function wav(seed: number, title?: string): Buffer {
   const info = title ? chunk('LIST', [...text('INFO'), ...chunk('INAM', [...text(title), 0]), ...chunk('IART', [...text('Tagged Artist'), 0])]) : []
   const body = [...text('WAVE'), ...fmt, ...data, ...info]
   return Buffer.from([...text('RIFF'), ...le32(body.length), ...body])
+}
+
+/** The same WAV with an `id3 ` chunk holding what Serato DJ writes: a beat grid, two cues and a loop. */
+function wavFromSerato(seed: number): Buffer {
+  return Buffer.from(
+    wavWithSerato(wav(seed), {
+      'Serato BeatGrid': seratoBeatGrid({ sec: 0.37, bpm: 126 }),
+      'Serato Markers2': seratoMarkers2([{ index: 0, ms: 370 }, { index: 1, ms: 61_325, name: 'Drop' }], [{ index: 0, startMs: 30_847, endMs: 38_467 }]),
+    }),
+  )
 }
 
 /** An .m4a whose only track is Apple Lossless. */
@@ -213,6 +224,44 @@ describe('Importer', () => {
     const result = await importer.run([source], { importId: 'a' })
     expect(result.imported).toEqual([])
     expect(result.alreadyInLibrary).toEqual([legacy.id])
+  })
+
+  it('keeps the beat grid, cues and loops Serato wrote into the file, and they survive a restart', async () => {
+    const source = put('Crate/played out.wav', wavFromSerato(4))
+    const result = await importer.run([join(root, 'music', 'Crate')], { importId: 'a' })
+    const expected = {
+      bpm: 126,
+      beatSec: 0.37,
+      gridMarkers: 1,
+      cues: [
+        { index: 0, sec: 0.37 },
+        { index: 1, sec: 61.325, name: 'Drop' },
+      ],
+      loops: [{ index: 0, startSec: 30.847, endSec: 38.467 }],
+    }
+    expect(library.getRecord(result.imported[0])?.serato).toEqual(expected)
+    await library.flush()
+    const reopened = await LibraryStore.open(join(root, 'library'))
+    expect(reopened.getRecord(result.imported[0])?.serato).toEqual(expected)
+    await reopened.flush()
+    // A file without them has no such field.
+    const plain = await importer.run([put('plain.wav', wav(5))], { importId: 'b' })
+    expect(library.getRecord(plain.imported[0])?.serato).toBeUndefined()
+    expect(source).toBeTruthy()
+  })
+
+  it('gives a record that was imported before Serato data was read its cues when the file is imported again', async () => {
+    const playlist = await library.createLocalPlaylist('Old')
+    const source = put('old serato.wav', wavFromSerato(6))
+    const [legacy] = await library.importFiles(playlist.id, [source])
+    expect(legacy.serato).toBeUndefined()
+    const result = await importer.run([source], { importId: 'a' })
+    expect(result.imported).toEqual([])
+    expect(result.alreadyInLibrary).toEqual([legacy.id])
+    expect(library.getRecord(legacy.id)?.serato?.cues.map((cue) => cue.sec)).toEqual([0.37, 61.325])
+    // Replacing the audio forgets them: they described the old file.
+    await library.attachAudio(legacy.id, put('other.wav', wav(7)))
+    expect(library.getRecord(legacy.id)?.serato).toBeUndefined()
   })
 
   it('stores embedded cover art beside the audio and points the record at it', async () => {

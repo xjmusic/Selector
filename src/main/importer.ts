@@ -201,7 +201,12 @@ export class Importer {
         const contentKey = await contentKeyOf(file.path, file.sizeBytes)
         const target = targetOf(file)
         const existing = await findExisting(contentKey, file.sizeBytes)
-        if (existing) return { kind: 'link', link: { recordId: existing, target }, name }
+        if (existing) {
+          // The same bytes are already in the library. Its Serato data is read here only when the record has none yet.
+          const known = this.library.getRecord(existing)
+          const serato = known && !known.serato ? (await readAudioTags(file.path).catch(() => undefined))?.serato : undefined
+          return { kind: 'link', link: { recordId: existing, target, ...(serato ? { serato } : {}) }, name }
+        }
         // Claims are made in file order: without waiting, a later copy of the same content whose hash happened to finish
         // first would become the record, with its own name, and the folder's playlist would lose its order.
         await earlierTurns
@@ -239,6 +244,7 @@ export class Importer {
           ...(tags.isrc ? { isrc: tags.isrc.slice(0, 32) } : {}),
           ...(artworkFile ? { artworkFile, artworkUrl: artworkUrl(id, now) } : {}),
           ...(Object.keys(tagHints).length > 0 ? { tagHints } : {}),
+          ...(tags.serato ? { serato: tags.serato } : {}),
           sources: [{ provider: 'local', trackId: randomUUID(), playlistIds: [] }],
           audio: { fileName, format, sizeBytes: file.sizeBytes, importedAt: now, origin: 'manual', contentKey },
           prep: { markers: [], confirmed: false },
