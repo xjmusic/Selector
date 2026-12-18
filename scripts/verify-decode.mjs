@@ -269,7 +269,7 @@ try {
       continue
     }
     log(
-      `${result.failures.length === 0 ? 'ok  ' : 'FAIL'} ${entry.name}: ${result.streamFrames ?? '?'}/${result.platformFrames ?? '?'} frames, lag ${result.lagSamples ?? '?'}, level ${result.levelDiffDb?.toFixed(5) ?? '?'} dB, max diff ${result.maxAbsDiff ?? '?'}, ${result.windows?.length ?? 0} windows; at 48 kHz against before: lag ${result.device?.lagSamples ?? '?'}, ${result.device?.snrDb?.toFixed(1) ?? '?'} dB, level ${result.device?.levelDiffDb?.toFixed(3) ?? '?'} dB${result.failures.length ? ` — ${result.failures.join('; ')}` : ''}`,
+      `${result.failures.length === 0 ? 'ok  ' : 'FAIL'} ${entry.name}: ${result.streamFrames ?? '?'}/${result.platformFrames ?? '?'} frames, lag ${result.lagSamples ?? '?'}, level ${result.levelDiffDb?.toFixed(5) ?? '?'} dB, max diff ${result.maxAbsDiff ?? '?'}, ${result.windows?.length ?? 0} windows; at 48 kHz against before: lag ${result.device?.lagSamples ?? '?'}, ${result.device ? (result.device.snrDb === null ? 'identical' : `${result.device.snrDb.toFixed(1)} dB`) : '?'}, level ${result.device?.levelDiffDb?.toFixed(3) ?? '?'} dB${result.failures.length ? ` — ${result.failures.join('; ')}` : ''}`,
     )
   }
 } catch (error) {
@@ -288,7 +288,7 @@ if (flag('--markdown')) {
     }
     const windows = row.windows ? `${row.windows.filter((w) => w.maxAbsDiff === 0).length} of ${row.windows.length}` : '—'
     console.log(
-      `| ${row.name} (${row.about}) | ${row.streamFrames ?? '—'} / ${row.platformFrames ?? '—'} | ${row.lagSamples ?? '—'} | ${row.levelDiffDb !== undefined ? `${row.levelDiffDb.toFixed(5)} dB` : '—'} | ${row.maxAbsDiff ?? '—'} | ${windows} | ${row.streamMs ?? '—'} / ${row.platformMs ?? '—'} | ${row.device ? `${row.device.lagSamples}, ${row.device.snrDb.toFixed(1)} dB, ${row.device.levelDiffDb.toFixed(3)} dB` : '—'} |`,
+      `| ${row.name} (${row.about}) | ${row.streamFrames ?? '—'} / ${row.platformFrames ?? '—'} | ${row.lagSamples ?? '—'} | ${row.levelDiffDb !== undefined ? `${row.levelDiffDb.toFixed(5)} dB` : '—'} | ${row.maxAbsDiff ?? '—'} | ${windows} | ${row.streamMs ?? '—'} / ${row.platformMs ?? '—'} | ${row.device ? `${row.device.lagSamples}, ${row.device.snrDb === null ? 'identical (no conversion)' : `${row.device.snrDb.toFixed(1)} dB`}, ${row.device.levelDiffDb.toFixed(3)} dB` : '—'} |`,
     )
   }
 }
