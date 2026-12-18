@@ -5,6 +5,7 @@ import { attempt, toast } from '@renderer/state/toasts'
 import { Icon } from '@renderer/components/Icon'
 import { CueOutputPicker, OutputPicker } from '@renderer/components/OutputPicker'
 import { sessionActions } from '@renderer/session/store'
+import { CHOICE_LOAD_LEAD_SEC } from '@renderer/session/controller'
 import xjSymbol from '@renderer/assets/xj-symbol.png'
 import { SETTING_LIMITS, excludedCount, gainToDb, normalizeSetting, parseSettingInput, pickNumeric, type NumericSetting } from './settingsFields'
 
@@ -189,7 +190,7 @@ export function SettingsScreen() {
                 setting="lockLeadBeats"
                 label="Lock-in lead"
                 unit="beats"
-                hint={`The next record and its transition can be changed until this many beats before it starts (${(settings.lockLeadBeats / 4).toFixed(settings.lockLeadBeats % 4 ? 2 : 0)} bars of 4/4).`}
+                hint={`The next record and its transition can be changed until this many beats before it starts (${(settings.lockLeadBeats / 4).toFixed(settings.lockLeadBeats % 4 ? 2 : 0)} bars of 4/4), less the ${CHOICE_LOAD_LEAD_SEC} s a newly chosen record needs to load.`}
                 value={settings.lockLeadBeats}
                 onCommit={(lockLeadBeats) => void save({ lockLeadBeats })}
               />

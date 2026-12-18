@@ -27,6 +27,11 @@ export interface LockInfo {
   transitionId: string
   /** README 10: no longer enough time to change the choice of record. */
   locked: boolean
+  /**
+   * The choice of record can no longer change: locked, or so close to the lock-in that another record could not be
+   * loaded before it (`SessionPlanner.choiceClosed`, #16). The lock-in itself, its countdown and its marker do not move.
+   */
+  choiceClosed: boolean
   /** Master beat from which the upcoming record is locked in. */
   lockMasterBeat: number
   /** Master beat on which the transition starts (the upcoming Preprime Break). */
@@ -46,6 +51,7 @@ export function lockInfoOf(
   lockLeadBeats: number,
   nowMasterBeat: number,
   targetBpm: number,
+  loadLeadBeats = 0,
 ): LockInfo | null {
   if (!upcoming || !transition) return null
   const secPerBeat = targetBpm > 0 ? 60 / targetBpm : 0
@@ -56,6 +62,7 @@ export function lockInfoOf(
     playId: upcoming.id,
     transitionId: transition.id,
     locked: nowMasterBeat >= lockMasterBeat,
+    choiceClosed: nowMasterBeat >= lockMasterBeat - Math.max(0, loadLeadBeats),
     lockMasterBeat,
     startMasterBeat: transition.startMasterBeat,
     beatsUntilLock,

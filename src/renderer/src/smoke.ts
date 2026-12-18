@@ -13,7 +13,7 @@ import { analysisKeyFor } from '@shared/grid'
 import { audioUrl } from '@shared/ipc'
 import type { SelectorRecord } from '@shared/types'
 import { statusOf, useLibrary } from '@renderer/state/library'
-import { MB, MemoryWatch, memoryGateFailures } from '@renderer/diagnostics/memoryWatch'
+import { MB, MemoryWatch, memoryGateFailures, type MemoryWatchSummary } from '@renderer/diagnostics/memoryWatch'
 
 export interface SmokeResult {
   ok: boolean
@@ -33,7 +33,8 @@ interface SmokeCheck {
 
 declare global {
   interface Window {
-    __selectorSmoke?: () => Promise<SmokeResult>
+    /** `only`: run just these checks, by name (SELECTOR_SMOKE_ONLY, src/main/smoke.ts); null or absent: all of them. */
+    __selectorSmoke?: (only?: readonly string[] | null) => Promise<SmokeResult>
   }
 }
 
@@ -66,8 +67,25 @@ let runningCheck: string | null = null
 /** Often enough to see a decode helper (it lives for a second or two per job), rarely enough to cost nothing. */
 const MEMORY_SAMPLE_MS = 100
 
+/**
+ * A check's own memory figures: samples `diagnostics.getMemory()` every `intervalMs` from now until `stop()`, which
+ * takes one last sample and returns the summary (issue #16: 'memory-budget' gates its own session's renderer peak).
+ */
+export function watchCheckMemory(intervalMs = 50): { stop(): Promise<MemoryWatchSummary> } {
+  const watch = new MemoryWatch()
+  const stopSampling = sampleMemory(watch, intervalMs)
+  return {
+    async stop() {
+      stopSampling()
+      const bridge = typeof window.selector === 'object' && window.selector !== null ? window.selector.diagnostics : undefined
+      if (bridge) watch.add(await bridge.getMemory().catch(() => []))
+      return watch.summary()
+    },
+  }
+}
+
 /** Samples `diagnostics.getMemory()` into `watch` until the returned function is called. One request at a time. */
-function sampleMemory(watch: MemoryWatch): () => void {
+function sampleMemory(watch: MemoryWatch, intervalMs = MEMORY_SAMPLE_MS): () => void {
   const bridge = typeof window.selector === 'object' && window.selector !== null ? window.selector.diagnostics : undefined
   if (!bridge) return () => undefined
   let busy = false
@@ -79,7 +97,7 @@ function sampleMemory(watch: MemoryWatch): () => void {
       .then((processes) => watch.add(processes, runningCheck))
       .catch(() => undefined)
       .finally(() => (busy = false))
-  }, MEMORY_SAMPLE_MS)
+  }, intervalMs)
   return () => clearInterval(timer)
 }
 
@@ -98,14 +116,18 @@ async function collectGarbage(): Promise<boolean> {
 }
 
 /** Sequential, because checks share one library and must not see each other's half-done changes. */
-export async function runSmokeChecks(): Promise<SmokeResult> {
+export async function runSmokeChecks(only?: readonly string[] | null): Promise<SmokeResult> {
   const passed: string[] = []
   const errors: string[] = []
+  // A name nobody registered is an error, not an empty pass: a renamed check must not turn a CI step green by vanishing.
+  const unknown = (only ?? []).filter((name) => !checks.some((check) => check.name === name))
+  for (const name of unknown) errors.push(`${name}: no such smoke check`)
+  const selected = only && only.length > 0 ? checks.filter((check) => only.includes(check.name)) : checks
   runMemory = new MemoryWatch()
   const stopSampling = sampleMemory(runMemory)
   try {
     // Registration order, except that the checks about the whole run come after all the others.
-    for (const check of [...checks.filter((c) => !c.last), ...checks.filter((c) => c.last)]) {
+    for (const check of [...selected.filter((c) => !c.last), ...selected.filter((c) => c.last)]) {
       await collectGarbage()
       runningCheck = check.name
       try {

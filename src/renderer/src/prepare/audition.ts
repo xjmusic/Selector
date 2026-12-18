@@ -235,6 +235,13 @@ export class Audition {
     // is all this renderer ever holds; decoded here, the file and the Float32 record come first.
     const keptBytes = auditionBytesFor(estimate.decodedBytes / 4 / Math.max(1, facts.channels ?? 2), Math.min(2, facts.channels ?? 2))
     const inHelper = getDecoderClient().available
+    // A deck the set needs soon takes the slot back (memoryBudget.ts `onPreempt`): the decode is cancelled and this
+    // load asks again, behind the deck. Its own controller, so that being taken back is not mistaken for being
+    // overtaken by a newer load (which aborts `abort` and makes the load stale).
+    const decodeAbort = new AbortController()
+    const forward = (): void => decodeAbort.abort()
+    abort.signal.addEventListener('abort', forward, { once: true })
+    let preempted = false
     const admission = await ledger
       .admit({
         entry: {
@@ -247,6 +254,10 @@ export class Audition {
         priority: 'audition',
         platformDecode,
         signal: abort.signal,
+        onPreempt: () => {
+          preempted = true
+          decodeAbort.abort()
+        },
         ...(options.onWait ? { onWait: options.onWait } : {}),
         ...(options.mayExceed ? { mayExceed: options.mayExceed } : {}),
       })
@@ -257,33 +268,36 @@ export class Audition {
     if (!admission) return null
     if (admission.reasons.length > 0) ledger.log(`Prepare waited ${(admission.waitedMs / 1000).toFixed(1)} s to load "${title ?? 'a record'}" while the set needed the memory.`)
     this.memoryId = ledgerId
-    let decoded: Awaited<ReturnType<typeof loadRecordAudioInt16>>
+    let decoded: Awaited<ReturnType<typeof loadRecordAudioInt16>> | null = null
     let mono: Int16Array | null = null
     let ok = false
     decoding++
     try {
       try {
-        decoded = await loadRecordAudioInt16(recordId, cacheBust, title, { priority: 'audition', ...decoderFactsOf(facts), signal: abort.signal })
+        decoded = await loadRecordAudioInt16(recordId, cacheBust, title, { priority: 'audition', ...decoderFactsOf(facts), signal: decodeAbort.signal })
       } catch (error) {
         // Overtaken by a newer load or dispose, which cancelled this one's decode.
         if (stale()) return null
-        throw error
+        // Taken back for a deck: asked again below, once the slot is given back.
+        if (!preempted) throw error
       }
-      if (!stale()) mono = await monoOf(decoded.pcm, stale)
-      if (!mono || stale()) {
+      if (decoded && !stale()) mono = await monoOf(decoded.pcm, stale)
+      if (decoded && (!mono || stale())) {
         discardBuffers([...decoded.pcm, decoded.scales])
         return null
       }
-      ok = true
+      ok = decoded !== null && mono !== null
     } finally {
       decoding--
+      abort.signal.removeEventListener('abort', forward)
       admission.done()
-      // Overtaken, or failed: whatever was reserved for this load goes with it.
+      // Overtaken, taken back, or failed: whatever was reserved for this load goes with it.
       if (!ok) {
         ledger.release(ledgerId)
         if (this.memoryId === ledgerId) this.memoryId = null
       }
     }
+    if (!decoded || !mono) return stale() ? null : this.load(recordId, cacheBust, title, options)
     // From here on the audition holds the record: stereo for the worklet, mono for the waveform.
     // The scales are tiny (4 bytes per INT16_BLOCK frames): the worklet gets its own, as handing it over detaches them.
     this.pending = int16DeckSource(decoded.pcm, decoded.scales.slice())
@@ -296,8 +310,11 @@ export class Audition {
     return this.audio
   }
 
-  /** Lets go of the record: the copy here, and the worklet's (handed back to be freed at once). */
-  private dropAudio(): void {
+  /**
+   * Lets go of the record: the copy here, and the worklet's (handed back to be freed at once). Resolves when the
+   * worklet has handed it back (or could not), which is when the audio context may be closed.
+   */
+  private dropAudio(): Promise<void> {
     this.audio = null
     holding.delete(this)
     if (this.pending) discardBuffers(deckSourceArrays(this.pending))
@@ -306,7 +323,7 @@ export class Audition {
     const node = this.node
     this.node = null
     this.nodeLoading = null
-    if (node) disposeNode(node)
+    return node ? disposeNode(node) : Promise.resolve()
   }
 
   /** The worklet playing the current record, created (and handed the record) on the first play after a load. */
@@ -503,14 +520,23 @@ export class Audition {
     this.pause()
     this.disposed = true
     this.loadToken++
-    this.dropAudio()
+    const returned = this.dropAudio()
     this.releaseMemory()
     this.listeners.clear()
     const context = this.context
     this.context = null
     this.unregisterSink?.()
     this.unregisterSink = null
-    if (context) void context.close().catch(() => undefined)
+    // Closed only once the worklet has handed the record back. Closed at once, as before step 10f of #16, the worklet
+    // never answered: the record (173 MB for a ten-minute one) stayed in the closed context's worklet scope until the
+    // page's collector got to the context, measured on the 7 GB macOS runner as 0 to 140 MB still held minutes after
+    // Prepare was closed, and up to 2% of a set above 500 MB.
+    // Whatever became of the hand-back, the context is closed: a context left open keeps its audio thread and device.
+    if (context)
+      void returned
+        .catch(() => undefined)
+        .then(() => context.close())
+        .catch(() => undefined)
   }
 }
 
@@ -521,17 +547,28 @@ function send(node: AudioWorkletNode, command: DeckCommand, transfer: Transferab
   node.port.postMessage(command, transfer)
 }
 
-/** Takes a worklet down; it hands the record back, which is freed at once rather than at its scope's next collection. */
-function disposeNode(node: AudioWorkletNode): void {
-  node.port.onmessage = (event: MessageEvent<DeckReport>) => {
-    if (event.data.type !== 'returned') return
-    node.port.onmessage = null
-    discardBuffers(event.data.arrays)
-  }
-  send(node, { type: 'dispose' })
-  try {
-    node.disconnect()
-  } catch {
-    /* already disconnected */
-  }
+/** Longest wait for a worklet to hand its record back (it answers within a render quantum or two when running). */
+export const RETURN_WAIT_MS = 1000
+
+/**
+ * Takes a worklet down; it hands the record back, which is freed at once rather than at its scope's next collection.
+ * Resolves when that has happened, or after RETURN_WAIT_MS (a worklet that holds nothing does not answer).
+ */
+export function disposeNode(node: Pick<AudioWorkletNode, 'port' | 'disconnect'>, waitMs = RETURN_WAIT_MS): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, waitMs)
+    node.port.onmessage = (event: MessageEvent<DeckReport>) => {
+      if (event.data.type !== 'returned') return
+      node.port.onmessage = null
+      discardBuffers(event.data.arrays)
+      clearTimeout(timer)
+      resolve()
+    }
+    node.port.postMessage({ type: 'dispose' } satisfies DeckCommand)
+    try {
+      node.disconnect()
+    } catch {
+      /* already disconnected */
+    }
+  })
 }

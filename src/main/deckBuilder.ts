@@ -60,26 +60,64 @@ const UNKNOWN_DURATION_SEC = 600
 /** An empty helper page: the renderer process and V8 before any audio (measured about 40–60 MB). */
 const HELPER_BASE_BYTES = 60 * MB
 
-/**
- * What decoding a record costs the helper per minute of audio at its worst, from the per-format peaks step 1–3
- * measured in the renderer (ten-minute records: M4A ~1,125 MB, FLAC/MP3/Ogg ~540–560 MB, WAV/AIFF ~300 MB) and the
- * research's helper prototype (M4A 1,180 MB, MP3 589 MB). AAC in MP4 decodes through a path that keeps far more
- * working memory than the others; WAV and AIFF are read by the app's own decoders.
- */
-const SPIKE_BYTES_PER_MINUTE: Record<string, number> = {
-  m4a: 120 * MB,
-  mp4: 120 * MB,
-  aac: 120 * MB,
-  wav: 35 * MB,
-  aiff: 35 * MB,
-  aif: 35 * MB,
-}
-const DEFAULT_SPIKE_BYTES_PER_MINUTE = 60 * MB
+/** The formats the spike table knows; the library's AudioFormat plus the file extensions that map onto them. */
+type SpikeFormat = 'm4a' | 'mp3' | 'flac' | 'ogg' | 'pcm'
+const SPIKE_FORMAT_OF: Record<string, SpikeFormat> = { m4a: 'm4a', mp4: 'm4a', aac: 'm4a', mp3: 'mp3', flac: 'flac', ogg: 'ogg', wav: 'pcm', aiff: 'pcm', aif: 'pcm' }
 
-/** The most a helper is predicted to hold for a job: the gate's figure. */
-export function predictSpikeBytes(facts: DecoderJobFacts | undefined): number {
+/**
+ * What a deck preparation costs the decode helper per minute of audio at its worst, per platform, re-derived in #16
+ * step 10e from 584 measured preparations that had the helper to themselves (verify:memory raw samples of every run
+ * since step 6b's Int16 decks: 17 local Windows runs, 9 CI runs each on Windows and Linux, 12 on macOS;
+ * benchmarks/memory/README.md has the derivation and its table). The last nightly's 92 preparations were measured
+ * after the values were chosen and are all below them. The step 10b drift flag showed the old single table (M4A 120, WAV/AIFF 35, others 60
+ * MB/min) 22–39% too LOW on the 7 GB macOS runner for MP3, FLAC and Ogg, the machines the free-memory gate protects,
+ * and 25–51% too high on Windows and Linux. The platforms differ by up to 2× for one file (M4A: Linux 695, Windows
+ * 1,190, macOS 1,483 MB) because their decoders and their memory figures differ (Windows private bytes, macOS private
+ * footprint, Linux RssAnon; each is the figure that platform's free memory is spent from), so each platform has its own
+ * row. Each value is the smallest multiple of 5 MB/min for which `predictSpikeBytes` is at least 3% above every
+ * measured helper peak of that format on that platform: an upper bound (the gate must not start a decode on less
+ * memory than it takes), not a typical value, so the typical preparation sits 5–20% below it.
+ *
+ * Highest measured helper peak for a ten-minute record (MB), and the value chosen (MB per minute):
+ *
+ *   format     macOS (CI, low tier)   Windows (CI + local)   Linux (CI)
+ *   M4A        1,483 → 145            1,190 → 115            695 → 65
+ *   FLAC       1,044 → 100              646 → 55             526 → 45
+ *   MP3          952 → 95               596 → 55             504 → 45
+ *   Ogg          988 → 95               615 → 60             540 → 50
+ *   WAV/AIFF     475 → 35               391 → 25             373 → 25
+ *
+ * WAV and AIFF are read in windows by the app's own decoders (step 4), so their peak follows the play's window, which
+ * these facts do not carry: the value covers the longest window measured (the typical one is 25–35% lower).
+ * A platform not measured (FreeBSD, …) takes the highest value of any platform; a format not known, the platform's
+ * M4A value (the job's facts say "unknown is assumed large").
+ */
+export const SPIKE_MB_PER_MINUTE: Record<'darwin' | 'win32' | 'linux', Record<SpikeFormat, number>> = {
+  darwin: { m4a: 145, flac: 100, mp3: 95, ogg: 95, pcm: 35 },
+  win32: { m4a: 115, flac: 55, mp3: 55, ogg: 60, pcm: 25 },
+  linux: { m4a: 65, flac: 45, mp3: 45, ogg: 50, pcm: 25 },
+}
+
+/** The table's row for a platform: its own, or the highest of every measured platform. */
+function spikeRowOf(platform: string): Record<SpikeFormat, number> {
+  // Own properties only: a lookup by a name such as 'constructor' must not reach Object.prototype.
+  if (Object.hasOwn(SPIKE_MB_PER_MINUTE, platform)) return SPIKE_MB_PER_MINUTE[platform as keyof typeof SPIKE_MB_PER_MINUTE]
+  const rows = Object.values(SPIKE_MB_PER_MINUTE)
+  const highest = (format: SpikeFormat): number => Math.max(...rows.map((row) => row[format]))
+  return { m4a: highest('m4a'), flac: highest('flac'), mp3: highest('mp3'), ogg: highest('ogg'), pcm: highest('pcm') }
+}
+
+/**
+ * The most a helper is predicted to hold for a job: the gate's figure. An empty helper, the spike per minute of audio
+ * for the format on this platform, and the file, which is read whole before it is decoded.
+ */
+export function predictSpikeBytes(facts: DecoderJobFacts | undefined, platform: string = process.platform): number {
   const minutes = (facts?.durationSec && facts.durationSec > 0 ? facts.durationSec : UNKNOWN_DURATION_SEC) / 60
-  const perMinute = SPIKE_BYTES_PER_MINUTE[(facts?.format ?? '').toLowerCase()] ?? DEFAULT_SPIKE_BYTES_PER_MINUTE
+  const row = spikeRowOf(platform)
+  // The format comes from the library's database; anything the table does not own (including 'constructor',
+  // 'toString', …, which a plain lookup would find on Object.prototype and turn into NaN) is assumed large.
+  const name = (facts?.format ?? '').toLowerCase()
+  const perMinute = row[Object.hasOwn(SPIKE_FORMAT_OF, name) ? SPIKE_FORMAT_OF[name] : 'm4a'] * MB
   return HELPER_BASE_BYTES + Math.round(minutes * perMinute) + Math.max(0, facts?.sizeBytes ?? 0)
 }
 

@@ -72,7 +72,9 @@ export function DecisionPanel() {
   const transition = upcoming ? transitions.find((t) => t.toPlayId === upcoming.id) : undefined
   const byId = useMemo(() => new Map(library.records.map((r) => [r.id, r])), [library.records])
   const locked = Boolean(lock?.locked)
-  const canChange = Boolean(upcoming) && !locked
+  // A few seconds before the lock-in the choice closes already: another record could not be loaded in time (#16).
+  const closed = Boolean(lock?.choiceClosed)
+  const canChange = Boolean(upcoming) && !closed
   const targetBpm = useSession((s) => s.targetBpm)
   const intoCurrent = current ? transitions.find((t) => t.toPlayId === current.id) : undefined
   const choiceWindow = lock ? choiceWindowSec(lock.lockMasterBeat, intoCurrent?.endMasterBeat, targetBpm) : null
@@ -81,7 +83,9 @@ export function DecisionPanel() {
     ? 'No next record is planned yet.'
     : locked
       ? `Locked in: its transition starts in ${lock?.beatsUntilStart ?? 0} beats, too close to change the record. The fades stay editable on the timeline.`
-      : ''
+      : closed
+        ? `It locks in within ${lock?.secondsUntilLock ?? 0} s, too soon to load another record before it, so the choice is final. The fades stay editable on the timeline.`
+        : ''
 
   const pick = async (recordId: RecordId, confirmed = false): Promise<void> => {
     if (!canChange || busy) return
@@ -249,7 +253,7 @@ export function DecisionPanel() {
             onClose={() => setConfirmPick(null)}
           />
         )}
-        {upcoming && locked && <p className="pf-note pf-note-warn">{lockReason}</p>}
+        {upcoming && closed && <p className="pf-note pf-note-warn">{lockReason}</p>}
 
         <div className="pf-switch">
           <label className="pf-switch-label" htmlFor="pf-playlist-switch">

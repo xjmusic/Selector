@@ -183,34 +183,72 @@ XJ Selector is an XJ music product. XJ music is the property of Outright Mental 
 
 ## Status
 
-### Since v0.1.1: memory (issue #16)
+### v0.1.2 at a glance
 
-The app window's renderer now meets every #16 target. A decode no longer happens in it, and its decks hold 16-bit samples plus a stretch plan instead of stretched Float32 audio.
+v0.1.2 is about staying light and steady through a long set (issue #16). The app window's renderer now meets every memory target of #16 on Windows, macOS and Linux: decoding moved into a short-lived helper process, decks hold 16-bit samples plus a stretch plan, and the next record is prepared about a minute before its transition. The next record is ready at every lock-in, because Reroll and the manual pick now close 8 s before it (#32). Prepare can audition during a set on machines with 8 GB or less, and an audition seek is a cross-fade with no silent gap (#29). The steady growth while the window is hidden or minimised (#34) or with reduced motion on (#35) is fixed; a small residual remains (see "Known limitations"). Folder import keeps the first copy of a duplicate in folder order (#31), and every window shows the XJ icon (#18). The detail is in "v0.1.2: memory" below; in short:
 
-**Measured** with `pnpm verify:memory`: 15 minutes at 126 BPM on the 10-minute reference crate, a Reroll every 15 s, Prepare opened once mid-set with a cue output. Windows 11, private bytes, MB = 10^6 bytes. The v0.1.1 row is the step-1 baseline (`benchmarks/memory/2026-12-15-windows.md`); the other is main at step 9 (this branch at commit a692b47, `benchmarks/memory/2026-12-15-windows-step9.md`).
+- **Verified by automated checks** on every pull request: 1,693 unit tests (2 skipped), and `pnpm smoke`, which runs 27 self-checks in the built app headless, both on a real audio clock and on the simulated one (`SELECTOR_SMOKE_NO_AUDIO=1`; figures from #35). New since v0.1.1 among them: the decode helper's process isolation, `deck-source` (the audio null and SNR gates), `memory-budget` (the app window at most 700 MB with an audio device, the audio-memory ledger empty within 2 s of Stop) and `codec-support` (every supported format decodes; also run on its own in the packaging job on Windows, macOS and Linux). Every night `verify:memory` plays a 15-minute set three times on each of the three systems, and every week a 5-hour soak (see below).
+- **Measured** on one Windows 11 workstation (15-minute `verify:memory`) and on the hosted runners every night: the app window's median is 155–205 MB and its peak at most 447 MB on every system, against 533 MB and 1,698 MB in v0.1.1 (tables below).
+- **Not verified:**
+  - **Nobody has listened to it.** The sound is judged by the gates below: 0 differing samples on the Float32 path, at least 88 dB SNR on the 16-bit path, 0 samples of lag, no new discontinuities.
+  - **The low-memory tier on a real 8 GB laptop.** It runs every night on the 7 GB macOS runner, and was measured on a 64 GiB workstation told to use it (`SELECTOR_MEMORY_TIER=low`).
+  - A soak of a shown, drawing window (every soak so far used a hidden one). The redraw when a hidden or minimised window comes back is unit-tested, not checked by eye.
+  - **The audition giving the decode slot back to a set's next deck** (#32) has run in unit tests only. The decision panel's closed choice (Reroll and the manual pick disabled in the 8 s before a lock-in, with the reason) was not looked at on screen.
+  - Everything under "Not verified" in v0.1.1 still holds: real records, live services, macOS and Linux run by a person, hardware.
+- **Known limitations:** decoding a ten-minute M4A record needs about 1.2 GB (Windows) to 1.5 GB (macOS) in the helper for a second or two, so the whole app's peak is still about 1.0 GB (Linux runner) to 1.7 GB (the Windows workstation), counted by private memory (#28). A residual growth remains: over 12 hours on the workstation 1.15 ± 0.43 MB/h for the renderer (0.92 ± 0.07 less the app's audio), and 0.77–1.75 MB/h less the app's audio over 5 hours on the runners, whose 1 MB/h gate on the renderer's own slope is red within its noise (#2). Prepare's audition, opened while the set needs the memory (a transition), can wait for it: 15.7 s once in 12 hours. The 8 s before a lock-in is fixed, not adaptive: a preparation slower than that still misses. v0.1.1's known limitations still apply, except the note about memory.
+
+### v0.1.2: memory (issue #16)
+
+**Measured** with `pnpm verify:memory`: 15 minutes at 126 BPM on the 10-minute reference crate, a Reroll every 15 s, Prepare opened once mid-set with a cue output. Windows 11 (i9-14900HX, 64 GiB), private bytes, MB = 10^6 bytes. The v0.1.1 row is the step-1 baseline (`benchmarks/memory/2026-12-15-windows.md`); the v0.1.2 row is the "after" run of #35 (`benchmarks/memory/2026-12-16-windows-step10f-after.md`, run with one soak alongside).
 
 | | renderer median | p95 | peak | time above 500 MB | decode helper peak | whole app median | whole app peak |
 |---|---|---|---|---|---|---|---|
 | v0.1.1 | 533 MB | 770 MB | 1,698 MB | 75.4% | (decoded in the renderer) | 1,073 MB | 2,308 MB |
-| now | 205 MB | 286 MB | 456 MB | 0.0% | 1,184 MB | 737 MB | 1,760 MB |
+| v0.1.2 | 194 MB | 272 MB | 445 MB | 0.0% | 1,188 MB | 508 MB | 1,699 MB |
 | #16 target | ≤ 400 MB | | ≤ 700 MB | ≤ 1% | not a target | not a target | not a target |
 
-In the steady state, with nothing being decoded or prepared, the renderer holds 205 MB (median): one or two decks of about 72 MB each, plus everything else. A decode now happens in a short-lived helper process. Its spike (about 1.2 GB for an M4A record, about 0.6 GB for MP3, FLAC and Ogg, for a second or two) is the reason the whole app's peak is still 1.8–2.1 GB on this machine. The GPU process holds several hundred MB more. Bringing those down is the follow-up issue #28.
+In the steady state, with nothing being decoded or prepared, the renderer holds 194 MB (median): the deck audio (72 MB, one deck most of the time) and 120 MB of everything else. The peak is Prepare's audition (173 MB) on top of the decks. A decode happens in a short-lived helper process; its spike, for a second or two, is 1,184–1,188 MB for an M4A record, 568–631 MB for FLAC, MP3 and Ogg, and 288–478 MB for WAV and AIFF (#32's runs). That and the GPU process (median 182 MB, peak 554 MB in the run above) are why the whole app's peak is still about 1.7 GB on this machine. Bringing those down is the follow-up issue #28.
 
 **Gated:**
 
-- **Every pull request** (`pnpm smoke`, in CI's smoke job on Linux, which is still informational, not required). The self-checks fail when the renderer passes a 1,200 MB tripwire during the smoke run, or when a decode helper ever shares the app window's process. They run both with an audio device and without one (`SELECTOR_SMOKE_NO_AUDIO=1`). The smoke checks render and decode test records in the renderer on purpose, so their peak (841–907 MB) is not a set's. The audio gates also run here: a null test of exactly 0 differing samples on the Float32 path, at least 88 dB SNR on the 16-bit path, and 0 samples of timeline lag. So does the audio-memory ledger's limit.
-- **Every night** (`.github/workflows/nightly-memory.yml`) on Windows, macOS and Linux, and on demand. The job runs the self-checks without an audio device, a deck worklet CPU budget (p99 per render quantum under 25% of the quantum), and the 15-minute `verify:memory`. That last run fails when the renderer misses a target. The helper and whole-app figures are reported next to the renderer's, not gated. The figure gated is private bytes on Windows, resident anonymous memory (`RssAnon`) on Linux, and on macOS the app window's own private footprint, which it reads itself.
+- **Every pull request** (`pnpm smoke`, in CI's smoke job on Linux, which is still informational, not required). The self-checks fail when the renderer passes a 1,200 MB tripwire during the smoke run, when the `memory-budget` check's own session takes the renderer over 700 MB (with audio; reported only without), when the ledger is not empty within 2 s of Stop, or when a decode helper ever shares the app window's process. They run both with an audio device and without one (`SELECTOR_SMOKE_NO_AUDIO=1`). Other smoke checks render and decode test records in the renderer on purpose, so the run's peak (841–907 MB) is not a set's. The audio gates also run here: a null test of exactly 0 differing samples on the Float32 path, at least 88 dB SNR on the 16-bit path, and 0 samples of timeline lag. The packaging job runs `codec-support` on all three systems.
+- **Every night** (`.github/workflows/nightly-memory.yml`) on Windows, macOS and Linux, and on demand. The job runs the self-checks without an audio device, a deck worklet CPU budget (p99 per render quantum under 25% of the quantum), and the 15-minute `verify:memory` three times. It fails when the peak of the three runs' renderer medians is over 400 MB plus a fixed 10% tolerance (440 MB, as #16's test plan asks, because hosted runners are noisy), when any run's peak is over 700 MB or its time above 500 MB over 1%, when a lock-in finds the next deck not ready, or when an audio-memory wait lasts over 10 s. Each run also re-measures the decode helper's peak per format against the estimate its free-memory gate launches on (`predictSpikeBytes` in `src/main/deckBuilder.ts`) and flags, without failing, a drift above 20%. The helper and whole-app figures are reported next to the renderer's, not gated. The figure gated is private bytes on Windows, resident anonymous memory (`RssAnon`) on Linux, and on macOS the app window's own private footprint, which it reads itself.
 
-**On the CI runners** (the nightly job, run from this branch at 5d8f817 through a temporary pull-request trigger since removed, run 49597554564; 15 minutes, same crate and session; the run before it, at f6248d7, was green too):
+**On the CI runners** (the nightly job dispatched on #35's branch at 6ce9583, run 49764828303, 3 × 15 minutes per runner, every gate passed):
 
-| runner | renderer median | p95 | peak | time above 500 MB | decode helper peak | whole app median | whole app peak | worklet p99 per quantum |
-|---|---|---|---|---|---|---|---|---|
-| Windows Server (16 GB) | 212 MB | 283 MB | 287 MB | 0.0% | 1,183 MB | 414 MB | 1,549 MB | 0.146 ms (5.0%) |
-| Ubuntu (16 GB) | 175 MB | 380 MB | 398 MB | 0.0% | 693 MB | 292 MB | 1,003 MB | 0.105 ms (3.6%) |
-| macOS (7 GB, low tier) | 279 MB | 422 MB | 553 MB | 0.7% | 1,451 MB | 1,781 MB | 2,954 MB | 0.341 ms (12.8%) |
+| runner | renderer median, each run | renderer peak, each run | decode helper peak | whole app peak | lock-ins ready |
+|---|---|---|---|---|---|
+| Windows Server (16 GB) | 184–187 MB | 258–265 MB | 1,183–1,186 MB | 1,521–1,531 MB | 9 of 9 |
+| Ubuntu (16 GB) | 155–158 MB | 381–388 MB | 682–692 MB | 963–1,075 MB | 9 of 9 |
+| macOS (7 GB, low tier) | 205, 201, 201 MB | 447, 436, 447 MB | 1,459–1,466 MB | 2,969–3,048 MB | 9 of 9 |
 
-The whole-app figure on macOS is not comparable: only the app window has a private figure there; every other process is counted by its working set. On the 7 GB macOS runner the renderer is closest to a target: 0.7% of the session above 500 MB against at most 1% (0.0% at f6248d7).
+The whole-app figure on macOS is not comparable: only the app window has a private figure there; every other process is counted by its working set. On macOS the time above 500 MB was 0.0% in all three runs. How the nightly got here:
+
+- **The lock-in gate** failed on its first run (run 49653911253, step 10b): in two of three Windows runs and one of three macOS runs, one lock-in found the next deck still preparing. Every miss examined in #32 was a Reroll accepted less than 5 s before the lock-in, whose preparation could not finish in time. Since #32 the choice of the next record closes `CHOICE_LOAD_LEAD_SEC` (8 s) before the lock-in; 8 s is the slowest preparation of a ten-minute record seen on any machine (4.8 s, Vorbis on the 7 GB macOS runner) plus two thirds. A set's deck that is needed within 64 beats also takes the decode slot back from Prepare's audition.
+- **The spike estimate** (#33, step 10e) is per platform and per format, derived from 584 measured preparations and at least 3% above every one of them (table and derivation in `benchmarks/memory/README.md`). On the dispatched run 49687938381 no preparation on any OS needed more than its estimate.
+- **The macOS time above 500 MB** (2.2% in one run of 49687938381, medians 297, 254 and 329 MB) is gone since #35: those medians differed by what the renderer kept after Prepare closed, and that step no longer appears.
+
+**Soak** (`.github/workflows/soak.yml`, weekly and by hand, on all three systems; `node scripts/verify-memory.mjs --soak`): the set plays for hours with a Reroll every 30 s, sampled every 10 s, and fails when the renderer grows 1 MB/h or more after a warm-up (the slope of the per-minute medians), peaks over 700 MB, misses another target above, or when the audio-memory ledger is not back to 0 within 2 s of Stop. #16 asks for 12 hours; a hosted job is stopped at 6 hours, so the workflow soaks for 5 with a 30-minute warm-up, and the 12-hour figure has to come from a bench machine (`--hours 12`, the default).
+
+The first soaks (75 minutes, `benchmarks/memory/2026-12-15-windows-soak-75min.md`) grew 22 ± 16 MB/h. Two causes were found and fixed:
+
+- **A hidden or minimised window (#34, step 10d).** The soak's window is hidden, and since the page is still told it is visible (background throttling is off, for the set's clock) it went on rendering frames that are never presented, each keeping its timing record (Chromium's long-animation-frame and paint timing) for ever. A DJ who hides or minimises the window mid-set would see the same. Now nothing is rendered while the window is hidden or minimised: the main process tells the page, the Perform frame loop stops and the app's root skips its rendering. Over 2.5 hours on this machine the renderer less the audio the app holds grew 17.3 ± 0.4 MB/h before and 2.2 ± 0.4 MB/h after (`benchmarks/memory/2026-12-16-windows-step10d-soak-*.md`).
+- **Reduced motion (#35, step 10f).** The hosted macOS and Windows runners prefer reduced motion, and the app answered that with a 1 ms transition on every element, which starts a transition at every style change rather than switching them off. Behind the hidden window's skipped rendering none of them finished; each kept its element and asked for a frame at every vsync. Reproduced on this machine by emulating the preference (15.4 ± 1.1 MB/h). Reduced motion now switches transitions and animations off. Three other things that drew into a hidden window were fixed with it: the tutorial's coach mark re-measured itself every other frame (a ResizeObserver loop, in a shown window too), the welcome's animated picture, and Prepare's canvases. The harness now closes the first-launch welcome as a DJ would.
+
+On the runners over 5 hours (run 49764819175, at 6ce9583; `benchmarks/memory/2026-12-16-{windows,macos,ubuntu}-step10f-soak-after-ci.md`):
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| renderer less the app's audio | 0.77 ± 0.07 MB/h (unchanged app: 13.50) | 1.75 ± 0.50 MB/h (9.48) | 1.37 ± 0.36 MB/h (1.87) |
+| renderer | 1.69 ± 1.48 MB/h | 1.02 ± 1.60 MB/h | 1.26 ± 1.54 MB/h |
+| renderer median / peak | 194 / 266 MB | 212 / 457 MB | 164 / 384 MB |
+| time above 500 MB | 0.0% | 0.0% | 0.0% |
+| lock-ins ready | 67 of 67 | 66 of 66 | 67 of 67 |
+| ledger back to 0 after Stop | 0.1 s | 0.1 s | 0.1 s |
+
+The "unchanged app" figures are a 2-hour diagnosed run before #35 (run 49743181459). **The soak job is still red:** its gate is the renderer's own slope against 1 MB/h, and on all three runners that slope is within one standard error (about ±1.5 MB/h) of 1 MB/h, and on macOS and Linux also of 0, so it can fail with no real growth; the gate was not relaxed. Less the app's audio, Windows meets the 1 MB/h target and macOS and Linux do not. On this machine (2.5 hours, `benchmarks/memory/2026-12-16-windows-step10f-soak-after*.md`) the renderer less the app's audio grew 2.77 ± 0.30 MB/h, and 2.94 ± 0.29 MB/h with reduced motion emulated; the renderer itself −0.19 ± 5.49 and 0.05 ± 5.53 MB/h. That residual is `malloc` and Oilpan, not attributed further.
+
+**12 hours on the workstation** (`node scripts/verify-memory.mjs --soak --hours 12 --gate`, main f2fec22, Windows 11, i9-14900HX, 64 GiB, hidden window, standard tier; `benchmarks/memory/2026-12-17-windows-soak-12h.md`): a Reroll every 30 s and Prepare opened every 30 minutes with a cue output. After the one-hour warm-up the renderer grew **1.15 ± 0.43 MB/h**, and less the audio the app holds **0.92 ± 0.07 MB/h**, under the 1 MB/h target; the hourly medians went from 200 MB (hour 1) to 214 MB (hour 12). Median 211 MB, p95 286 MB, peak 453 MB (Prepare's audition), 0.0% of the time above 500 MB; lock-ins 160 of 160; the ledger back to 0 0.1 s after Stop. The decode helper grew 0.96 ± 0.86 MB/h and the whole app 0.85 ± 1.01 MB/h. The gate reports a miss on two counts: the renderer's own slope (1.15 MB/h, within one standard error of 1 MB/h), and one Prepare audition that waited 15.7 s for memory while the set needed it (the 10 s wait limit counts Prepare's waits as well as the decks'; no deck waited more than 1.8 s). The owner closed #16 with this residual measured; the rest of the growth is tracked in #2.
 
 **Found by the nightly job and fixed:**
 
@@ -219,8 +257,7 @@ The whole-app figure on macOS is not comparable: only the app window has a priva
 - On macOS, the working set counted shared framework pages: the app window read 1.4 GB the whole time. The window now reports its own private footprint.
 - The measurement scripts could attach to a decode helper's page instead of the app window (both are `index.html`) and wait forever.
 - On macOS the renderer seemed to peak at 1.1–1.7 GB in three runs, each time after 15 s without a memory sample, as a decode helper finished. The figures match the window's working set, not its footprint. The footprint read (a Chromium memory dump) could hang, the sampler waited for it, and a sample without the footprint was counted by its working set. The read is no longer waited for, and such a sample is left out. (A start time-out for the decode helper that counted wall time was suspected first; it now counts awake time, which is harmless but was not the cause.)
-
-**Not verified:** nobody has listened to these changes. The sound is judged by the gates above.
+- On the 7 GB macOS runner the spike estimate was too low for MP3 (+25%) and Ogg (+22%) in run 49631583308, so the gate let those decodes start on less free memory than they used. Fixed by the per-platform estimate above.
 
 ### v0.1.1 at a glance
 
@@ -235,7 +272,7 @@ v0.1.1 is about the first run of someone who has never seen XJ Selector: a welco
   - **macOS and Linux.** The app has only been run by a person on Windows 11. On macOS and Linux it is built and its package checked on CI runners, and the v0.1.0 release built every package, but nobody has started it there. The Windows installer has not been run through an install and uninstall.
   - **Hardware.** Unplugging a real audio interface mid-set, and the native file and folder pickers on macOS and Linux, were never tried.
 - **Unsigned builds.** No build is signed with a real certificate or notarised; see "Installing" for what that means on first launch.
-- **Known limitations:** Apple Lossless (ALAC) cannot be played; every import is a copy into the library folder (no "keep files where they are"); one tempo per session and per record; no MIDI controller mapping and no headphone pre-listening in Perform (a cue output serves Prepare only); decoding happens in a short-lived helper process, which still needs 0.4–1.2 GB for a ten-minute record for a second or two, so the whole app's peak is still up to about 2 GB (see "Since v0.1.1: memory" above; the app window itself now peaks under 500 MB).
+- **Known limitations:** Apple Lossless (ALAC) cannot be played; every import is a copy into the library folder (no "keep files where they are"); one tempo per session and per record; no MIDI controller mapping and no headphone pre-listening in Perform (a cue output serves Prepare only); the renderer's memory peaked around 1.1 GB for under a second when a compressed record was prepared during a transition (changed in v0.1.2: the app window now peaks under 500 MB; see "v0.1.2: memory" above).
 
 ### Checks carried over from v0.1.0
 
@@ -300,7 +337,7 @@ v0.1.1 is about the first run of someone who has never seen XJ Selector: a welco
   | v0.1.0, 2.5 minutes, 9 rerolls | 406 MB | 645 MB | 28% | 1,105 MB |
   | now, 10 minutes, about 35 rerolls | 293 MB | 391 MB | 3.0% | 1,136 MB |
 
-  What changed is how long memory is held, not the highest point. Preparing a record used to leave several 160 MB buffers waiting 5–20 seconds for the garbage collector; they are now returned within the same second. Preparing a WAV or AIFF record adds 100–230 MB for under a second (v0.1.0: about 560 MB). **The peak is not lower**: preparing an MP3, M4A, FLAC or Ogg record still adds 450–500 MB for about 0.9 s inside Chromium's decoder, and when that falls into a transition (three decks loaded) the process passed 1.1 GB for a moment in v0.1.1. Between preparations a session sat at 270–390 MB. (These are v0.1.1's figures; see "Since v0.1.1: memory" for the current ones.)
+  What changed is how long memory is held, not the highest point. Preparing a record used to leave several 160 MB buffers waiting 5–20 seconds for the garbage collector; they are now returned within the same second. Preparing a WAV or AIFF record adds 100–230 MB for under a second (v0.1.0: about 560 MB). **The peak is not lower**: preparing an MP3, M4A, FLAC or Ogg record still adds 450–500 MB for about 0.9 s inside Chromium's decoder, and when that falls into a transition (three decks loaded) the process passed 1.1 GB for a moment in v0.1.1. Between preparations a session sat at 270–390 MB. (These are v0.1.1's figures; see "v0.1.2: memory" for the current ones.)
 
 **Not verified:**
 

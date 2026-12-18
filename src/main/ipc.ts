@@ -5,6 +5,7 @@ import type { HandleFn, InvokeNamespace, MainContext, NamespaceHandlers } from '
 import { linuxPrivateBytes, memorySamplesOf } from './diagnostics'
 import { createLibraryHandlers } from './libraryHandlers'
 import { asHttpUrl, asObject } from './validate'
+import { windowShown } from './windowShown'
 
 /**
  * Windows that run the app's own renderer. Only they may invoke handlers and
@@ -77,6 +78,13 @@ export function registerHandlers(
       systemMemoryBytes: totalmem(),
       memoryTier: options.memoryTier ?? null,
     }),
+    isWindowShown: async () => {
+      // The smoke run's window is hidden only to stay out of the way: its checks are about what a person would see,
+      // layout and canvas included, so it renders as a shown window does.
+      if (options.smoke) return true
+      const win = ctx.getMainWindow()
+      return !!win && windowShown(win)
+    },
     openExternal: async (url) => {
       // http(s) only: openExternal on file:, smb: or custom schemes can launch arbitrary programs.
       await shell.openExternal(asHttpUrl(url, 'url'))

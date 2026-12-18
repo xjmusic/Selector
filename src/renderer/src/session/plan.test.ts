@@ -101,6 +101,7 @@ describe('lockInfoOf', () => {
       playId: 'play-2',
       transitionId: 'tr-1',
       locked: false,
+      choiceClosed: false,
       lockMasterBeat: 64,
       startMasterBeat: 96,
       beatsUntilLock: 23.5,
@@ -109,6 +110,13 @@ describe('lockInfoOf', () => {
       secondsUntilStart: 27.75,
     })
     expect(coarseLock(lock)).toMatchObject({ beatsUntilLock: 24, secondsUntilLock: 12, beatsUntilStart: 56, secondsUntilStart: 28 })
+  })
+
+  it('closes the choice loadLeadBeats before the lock, without moving the lock (#16)', () => {
+    expect(lockInfoOf(upcoming, transition, 32, 47.9, 120, 16)).toMatchObject({ locked: false, choiceClosed: false, lockMasterBeat: 64 })
+    expect(lockInfoOf(upcoming, transition, 32, 48, 120, 16)).toMatchObject({ locked: false, choiceClosed: true, lockMasterBeat: 64, beatsUntilLock: 16 })
+    expect(lockInfoOf(upcoming, transition, 32, 64, 120, 16)).toMatchObject({ locked: true, choiceClosed: true })
+    expect(lockInfoOf(upcoming, transition, 32, 63, 120)).toMatchObject({ locked: false, choiceClosed: false })
   })
 
   it('is locked from the lock beat on, and has nothing to say without a plan', () => {

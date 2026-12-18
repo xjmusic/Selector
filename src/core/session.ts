@@ -89,6 +89,11 @@ export interface SessionPlannerDeps {
   /** Called on every decision, so edits to the library are seen immediately. */
   getLibrary(): SessionLibrary
   getAnalysis(recordId: RecordId): RecordAnalysis | null | undefined
+  /**
+   * Beats before the lock-in by which a new choice of next record must be made, so that its deck can be loaded before
+   * it locks in (see `choiceClosed`). Default 0: a choice is taken up to the lock-in itself.
+   */
+  loadLeadBeats?: number
 }
 
 export type CommandResult = { ok: true } | { ok: false; reason: string }
@@ -102,6 +107,7 @@ const MOVE_KEYS = ['outStart', 'outEnd', 'inStart', 'inEnd'] as const
 
 export class SessionPlanner {
   private settings: Settings
+  private loadLeadBeats: number
   private readonly rng: () => number
   private readonly getLibrary: () => SessionLibrary
   private readonly getAnalysis: (recordId: RecordId) => RecordAnalysis | null | undefined
@@ -136,6 +142,7 @@ export class SessionPlanner {
 
   constructor(deps: SessionPlannerDeps) {
     this.settings = { ...deps.settings }
+    this.loadLeadBeats = Math.max(0, deps.loadLeadBeats ?? 0)
     this.rng = deps.rng
     this.getLibrary = deps.getLibrary
     this.getAnalysis = deps.getAnalysis
@@ -211,6 +218,24 @@ export class SessionPlanner {
   isLocked(nowMasterBeat: number): boolean {
     const transition = this.getUpcomingTransition()
     return transition !== undefined && nowMasterBeat >= transition.startMasterBeat - this.settings.lockLeadBeats
+  }
+
+  /**
+   * README 10 again: "locked in" means there is no longer enough time before the record starts, and part of that time
+   * is loading it. A new choice made a moment before the lock-in would still be loading when it locks in (#16: every
+   * deck that was not ready at a lock-in in the memory benchmarks was a reroll made 1.9–4.4 s before it, whose
+   * preparation took 2.0–4.8 s). So the choice closes `loadLeadBeats` before the lock-in: from then on a reroll, an
+   * override or a playlist switch is treated as if the record were locked in, and the record already chosen, which has
+   * been loading since it was chosen, keeps its place.
+   */
+  choiceClosed(nowMasterBeat: number): boolean {
+    const transition = this.getUpcomingTransition()
+    return transition !== undefined && nowMasterBeat >= transition.startMasterBeat - this.settings.lockLeadBeats - this.loadLeadBeats
+  }
+
+  /** See `SessionPlannerDeps.loadLeadBeats`. Takes effect at once. */
+  setLoadLeadBeats(beats: number): void {
+    this.loadLeadBeats = Number.isFinite(beats) ? Math.max(0, beats) : 0
   }
 
   // --- lifecycle -----------------------------------------------------------------
@@ -447,7 +472,7 @@ export class SessionPlanner {
     }
     if (playlistId === this.playlistId) return OK
 
-    if (this.isLocked(nowMasterBeat)) {
+    if (this.choiceClosed(nowMasterBeat)) {
       const hasPlayable = playlist.recordIds.some((id) => {
         const record = library.records.find((r) => r.id === id)
         return record !== undefined && playabilityOf(record, this.getAnalysis(id)).playable
@@ -457,7 +482,9 @@ export class SessionPlanner {
       this.write(
         nowMasterBeat,
         'user',
-        `Playlist switched to "${playlist.name}". The next record is already locked in, so the switch applies from the selection after it.`,
+        this.isLocked(nowMasterBeat)
+          ? `Playlist switched to "${playlist.name}". The next record is already locked in, so the switch applies from the selection after it.`
+          : `Playlist switched to "${playlist.name}". The next record locks in too soon to load another in its place, so the switch applies from the selection after it.`,
       )
       this.commit()
       return OK
@@ -596,6 +623,14 @@ export class SessionPlanner {
     if (this.status !== 'playing') return refuse(`${what} refused: no session is playing.`)
     if (this.isLocked(nowMasterBeat)) {
       const reason = `${what} refused: the next record is locked in (its transition starts within ${this.settings.lockLeadBeats} beats).`
+      this.write(nowMasterBeat, 'lock', reason)
+      this.commit()
+      return refuse(reason)
+    }
+    if (this.choiceClosed(nowMasterBeat)) {
+      const transition = this.getUpcomingTransition()
+      const beats = transition ? Math.max(0, Math.ceil(transition.startMasterBeat - this.settings.lockLeadBeats - nowMasterBeat)) : 0
+      const reason = `${what} refused: the next record locks in within ${beats} ${beats === 1 ? 'beat' : 'beats'}, too soon to load another record before it.`
       this.write(nowMasterBeat, 'lock', reason)
       this.commit()
       return refuse(reason)

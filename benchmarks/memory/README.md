@@ -12,12 +12,269 @@ process). On macOS Electron reports only the working set, so the same targets ar
 ## Nightly (`.github/workflows/nightly-memory.yml`)
 
 Every night, and on demand (Actions → Nightly memory → Run workflow, with an optional session length), the same
-15-minute run on `windows-latest`, `macos-latest` and `ubuntu-latest`, with the crate generated in the job. It fails
-when the app renderer misses a target (`verify-memory.mjs --gate`), when the self-checks fail without an audio device
-(`SELECTOR_SMOKE_NO_AUDIO=1`: their memory tripwire, the decode helper's process isolation, the audio null and SNR
-gates), or when the deck worklet's p99 per render quantum is over 25% of the quantum (`bench-worklet.mjs`). The
-decode helper's and the whole app's figures are on the run's summary page next to the renderer's, reported, never
-gated. Each leg uploads its report as the artifact `memory-<os>`; those reports are not committed here.
+15-minute run three times on `windows-latest`, `macos-latest` and `ubuntu-latest`, with the crate generated in the
+job. Since #16 step 10b the median is gated over the three runs (`scripts/memory-gate.mjs`): the peak of the three
+runs' renderer medians must be at most 400 MB + a fixed 10% tolerance (440 MB), as #16's test plan asks. Each run
+(`verify-memory.mjs --gate --median-over-runs`) is still gated on its own renderer peak and time above 500 MB, on every
+lock-in finding the next deck ready, and on no audio-memory wait in the session log over 10 s (#16 C7/C8). The job
+also fails when the self-checks fail without an audio device (`SELECTOR_SMOKE_NO_AUDIO=1`: their memory tripwire, the
+decode helper's process isolation, the audio null and SNR gates, `codec-support`), or when the deck worklet's p99 per
+render quantum is over 25% of the quantum (`bench-worklet.mjs`). The decode helper's and the whole app's figures are
+on the run's summary page next to the renderer's, reported, never gated. Each leg uploads its reports as the
+artifact `memory-<os>`. The reports of run 49631583308 on main (69452a3) are committed as
+`2026-12-15-{windows,macos,linux}-nightly.md`, as the job wrote them (one run per runner, before step 10b).
+
+**The platform-decode factor** (since step 10b, every report and summary): the decode helper's peak during a deck
+preparation that had the helper to itself, over the bytes of the record decoded whole (seconds × decode rate ×
+channels × 4), per format, against the same ratio for the spike the helper's free-memory gate predicts
+(`predictSpikeBytes`, src/main/deckBuilder.ts; copied in memory-report.mjs and checked against it by a unit test).
+A drift above 20% either way is flagged, not failed (#16, "Risk: estimates drift"). Since step 4b this is the only
+estimate of Chromium's decoder memory the app makes: the renderer's ledger (`estimatePreparationBytes`) holds the
+app's own buffers and no longer models the platform decoder, which runs in the helper. Since step 10e the estimate
+is per platform, each run is judged against the estimate of the platform it ran on, and the report shows the highest
+factor beside the median: the estimate is an upper bound, so a single preparation more than 3% over it is flagged too.
+
+### The spike estimate, re-derived (step 10e)
+
+`predictSpikeBytes` is what the helper's free-memory gate waits for before a decode starts: an empty helper (60 MB),
+a per-format, per-platform figure per minute of audio, and the file (read whole first). Step 10b's drift flag showed
+the old single table (M4A 120 MB/min, WAV/AIFF 35, the rest 60) too low by 22–39% for MP3, FLAC and Ogg on the 7 GB
+macOS runner, the kind of machine the gate is there for, and 25–51% too high on Windows and Linux. Step 10e derived
+it again from every measurement there is since decks became Int16 (step 6b), because the helper's job has not changed
+since: the raw samples of 17 local Windows runs (i9-14900HX, 64 GiB; steps 6b to 10b) and of the nightly job on the hosted runners: run 49631583308 on main, the step 9 branch runs 49588039016 and 49597554564, the step 10b runs 49653911253 (three per runner) and 49644312500 (macOS, three 5-minute runs), and the 10a + 10b run 49677876503 (three per runner) — 584 preparations in all. Run 49677876503 finished after the values were chosen: all of its 92 preparations are below them, so it doubles as an out-of-sample check. A preparation counts only when it ran in the helper with no other decode beside it (an
+audition or analysis decode would add its own memory). Every record is ten minutes long.
+
+| format | OS | preparations | helper peak, median / highest (MB) | factor, median / highest | old estimate (factor) | needed per minute at +3% | chosen (MB/min) | new estimate (factor) | median / highest vs new |
+|---|---|---|---|---|---|---|---|---|---|
+| M4A | macOS | 16 | 1463 / 1483 | 6.35 / 6.44 | 5.55 | 144.8 | **145** | 6.64 | −4% / −3% |
+| M4A | Windows | 46 | 1185 / 1190 | 5.14 / 5.60 | 5.56 | 114.5 | **115** | 5.34 | −4% / −3% |
+| M4A | Linux | 13 | 664 / 695 | 3.14 / 3.28 | 6.05 | 63.5 | **65** | 3.45 | −9% / −5% |
+| FLAC | macOS | 24 | 923 / 1044 | 4.00 / 4.53 | 3.10 | 96.0 | **100** | 4.84 | −17% / −6% |
+| FLAC | Windows | 94 | 619 / 646 | 2.69 / 3.05 | 3.11 | 55.0 | **55** | 2.89 | −7% / −3% |
+| FLAC | Linux | 20 | 506 / 526 | 2.39 / 2.48 | 3.38 | 42.6 | **45** | 2.67 | −11% / −7% |
+| MP3 | macOS | 28 | 870 / 952 | 3.77 / 4.13 | 2.97 | 90.1 | **95** | 4.49 | −16% / −8% |
+| MP3 | Windows | 68 | 586 / 596 | 2.56 / 2.70 | 2.97 | 53.0 | **55** | 2.75 | −7% / −6% |
+| MP3 | Linux | 25 | 472 / 504 | 2.23 / 2.38 | 3.23 | 43.5 | **45** | 2.52 | −12% / −6% |
+| Ogg | macOS | 21 | 861 / 988 | 3.74 / 4.29 | 2.94 | 94.4 | **95** | 4.46 | −16% / −3% |
+| Ogg | Windows | 86 | 587 / 615 | 2.64 / 2.91 | 2.94 | 56.0 | **60** | 2.94 | −10% / −9% |
+| Ogg | Linux | 20 | 503 / 540 | 2.37 / 2.55 | 3.18 | 48.2 | **50** | 2.71 | −12% / −6% |
+| WAV/AIFF | macOS | 23 | 369 / 475 | 1.75 / 2.24 | 2.44 | 32.3 | **35** | 2.44 | −28% / −8% |
+| WAV/AIFF | Windows | 80 | 294 / 391 | 1.39 / 1.85 | 2.44 | 23.7 | **25** | 1.96 | −29% / −6% |
+| WAV/AIFF | Linux | 19 | 264 / 373 | 1.25 / 1.76 | 2.44 | 21.9 | **25** | 1.96 | −37% / −10% |
+
+The factor is the helper's peak over the bytes of the record decoded whole (Windows CI and every Linux and WAV/AIFF
+decode at 44.1 kHz: 212 MB; local Windows and macOS at 48 kHz: 230 MB). "Needed" is the per-minute figure that puts
+the estimate 3% above the highest peak; the chosen value is the next multiple of 5 MB/min. The last column is the
+measured median and the highest single preparation against the new estimate: no preparation is above it, the
+highest is 3–10% below it, the typical one 4–17% below it (WAV/AIFF: 28–37%).
+
+Why per platform: one file needs up to twice as much on one system as on another (M4A: 695 MB on Linux, 1,190 MB on
+Windows, 1,483 MB on macOS). The decoders differ, and so do the figures: Windows counts private bytes (committed
+memory), macOS the private footprint, Linux the resident anonymous memory. Each is the memory that platform's free
+memory is spent from, so each platform gets its own row. A platform never measured (FreeBSD, …) takes the highest
+row value of any platform; a record whose format is unknown, its platform's M4A value.
+
+What the figures do not settle:
+
+- **WAV and AIFF** are read in windows by the app's own decoder (step 4), so their peak follows the play's window,
+  which the facts the gate sees (format, size, duration) do not carry. The value covers the longest window measured;
+  the typical preparation is 28–37% below it, so their median drift stays flagged at about −30% on every OS. That is
+  the cost of an upper bound, not drift.
+- **Missed peaks on the Windows runner.** Some Windows CI preparations measured about 450 MB where the same record
+  measured about 615 MB in the other runs (M4A 813–872 against 1,181–1,186). Every one of those had a gap of about
+  940 ms between samples while decoding (the page that samples stalls on the runner), against 50–170 ms in the
+  others: the decoder's peak fell between two samples. Those runs show −22% to −34% median drift; their highest
+  preparations are within 10% of the estimate.
+- **One measurement left out:** an AIFF preparation on macOS (run 49644312500, 5-minute run 3) read
+  1,047 MB because the M4A helper before it had not exited when the AIFF job began, and the harness adds up every
+  helper process alive. The AIFF's own helper peaked at 488 MB in that window.
+- **Analysis decodes** (Float32, at import) are not in any session's samples; they decode the same file through the
+  same decoder, so the same estimate is used. Prepare's audition decodes (Int16) were in the samples and peaked at
+  the same figures as the deck preparations (M4A 1,463 MB macOS, 1,189 Windows, 683 Linux).
+- **The 8 GB laptop and other hardware** were not measured: the figures are three hosted runner types and one
+  Windows workstation. The nightly flag (median beyond ±20%, or any preparation over the estimate) is the tripwire
+  for a machine or a Chromium update that needs more.
+
+The table is kept in `src/main/deckBuilder.ts` (`SPIKE_MB_PER_MINUTE`, with the same table in its comment) and copied
+in `scripts/memory-report.mjs`; unit tests check the copy on every platform and that the estimate stays at least 3%
+above each platform's highest measured peak per format and at most 15% above it.
+
+**On CI** (`nightly-memory.yml` dispatched on the step 10e branch, run 49687938381, 3 × 15 minutes per runner): no
+preparation needed more than its estimate on any OS, and every "highest" drift was −3% or lower. Every median was
+within 20%, except WAV/AIFF (−17% to −37%, as above) and one Linux Ogg run (−37%; its samples were ~950 ms apart
+while decoding). Lock-ins were 9 of 9 on every runner, and the gate log shows no launch held for memory during any
+session. The renderer gates passed on Windows and Linux. On macOS one run of three was over on time above 500 MB
+(2.2%): 8:02–8:10 after Prepare had closed, and 13:11–13:39 in a blend, with no decode running at either time.
+
+## Soak (`.github/workflows/soak.yml`, `verify-memory.mjs --soak`)
+
+`node scripts/verify-memory.mjs --soak [--hours 12] [--warmup-minutes 60] [--gate]` plays one long set (a Reroll every
+30 s, Prepare opened for 20 s every 30 minutes where there is a cue output), sampled every 10 s, and reports the
+growth in MB/h after the warm-up (the least-squares slope of the per-minute medians, ± one standard error) for the
+renderer, for the renderer less the audio the app holds (deck-to-deck noise removed; a leak stays), the decode helper
+and the whole app; the renderer's median and peak per hour; and whether the audio-memory ledger is back to 0 within
+2 s of Stop. Pass: growth below 1 MB/h and peak at most 700 MB, besides every target and gate of a normal run.
+Audio discontinuities are not measured live (that needs a loopback capture). The workflow runs weekly and by hand on
+the three hosted runners for 5 hours, the longest that fits their 6-hour job limit; over four hours after the
+warm-up, the slope's uncertainty on a noisy runner is close to the 1 MB/h limit, so the 12-hour figure #16 asks
+for has to come from a bench machine.
+
+**First soaks** (`2026-12-15-windows-soak-75min.md`; 75 minutes with a 15-minute warm-up, to try the mode out): the
+renderer's peak (447 MB), its lock-ins (16 of 16) and the ledger after Stop (0 after 0.1 s) passed, and growth did
+not. The renderer grew 22 ± 16 MB/h here. Less the audio the app holds it grew 25 ± 1 MB/h, almost in a straight
+line from the first five minutes (129 MB) to the last (161 MB), while the decks stayed at 67-73 MB. Hosted runners
+measured the same pattern in the same 75-minute run: Linux 18 ± 15 MB/h (less the audio 22 ± 1 MB/h), Windows
+1 ± 15 MB/h (less the audio 6 ± 2 MB/h). Growth that steady is not a warm-up. Whether it is the V8 heap waiting for a
+major collection or memory the app never gives back has not been looked into; a heap snapshot comparison over an
+hour is the next step.
+
+**Step 10d: the cause, and the fix** (`2026-12-16-windows-step10d-soak-{before,frameloop,after}.md`; 2.5 hours with a
+30-minute warm-up, this machine, the hidden window as every soak runs it):
+
+| | before (b3bf65c) | frame loop stopped only (725a434) | after (90ae4c4) |
+|---|---|---|---|
+| renderer less the audio the app holds | 17.31 ± 0.43 MB/h | 16.39 ± 0.40 MB/h | **2.21 ± 0.39 MB/h** |
+| renderer | 15.08 ± 5.73 MB/h (missed) | 12.32 ± 5.65 MB/h (missed) | -0.32 ± 5.70 MB/h (met) |
+| decode helper | 9.20 ± 6.78 MB/h | 0.31 ± 0.24 MB/h | 0.10 ± 0.28 MB/h |
+| whole app | 65.75 ± 14.41 MB/h | -6.97 ± 13.12 MB/h | -41.32 ± 12.71 MB/h |
+| renderer peak | 482 MB | 482 MB | 447 MB |
+| renderer median, hour 1 / 2 / 3 | 213 / 231 / 241 MB | 209 / 226 / 234 MB | 193 / 198 / 198 MB |
+| ledger back to 0 after Stop | 0.1 s | 0.1 s | 0.1 s |
+
+The three ran at the same time on the same machine, with the same harness (which presses Shift at the start, see
+below). The "before" figure is lower than the 25 ± 1 MB/h of the first soak because that soak had no input (below).
+
+How it was found (`--diagnose`, `scripts/memory-diagnose.mjs`, `scripts/heap-diff.mjs`): the JavaScript heap was
+flat (9-10 MB), so the growth was native. Chromium's own memory dumps of the renderer, every minute and after a full
+collection every five, put it in two places: the Oilpan heap (`blink_gc`, 7-13 MB/h, most of it committed pages
+that held little: 3.5 MB of live objects in 17 MB) and `malloc` (6-9 MB/h). Oilpan's per-type counts named the
+objects: `blink::AnimationFrameTimingInfo`, about 3,500 more an hour, held by `PaintTiming`'s presentation
+callbacks. Every frame Chromium renders keeps its timing record until the frame's presentation time comes back from
+the compositor. The soak's window is hidden, and with `backgroundThrottling: false` (the set's clock must not be
+throttled) the page is still told it is visible, so it went on rendering frames that are never presented, and every
+record waited for ever. A real window that a DJ hides or minimises during a set does the same.
+
+The fix: while the app window is hidden or minimised (the main process says so, `src/main/windowShown.ts`, the
+`window-shown` event and `app.isWindowShown()`), nothing is rendered. The Perform screen's animation-frame loop stops
+(`perform/frame.ts`), and the app's root skips its rendering (`content-visibility: hidden`, `App.tsx`,
+`state/windowShown.ts`), so React's updates no longer produce frames. The app keeps running; only drawing stops, and
+the first frame after the window comes back draws everything at once. Stopping the frame loop alone was not enough
+(the middle column): React's updates still rendered about one frame a second. With both, the record count stopped
+(2,196 to 2,198 over 8 minutes, where it had grown by 590 in 10), the Oilpan heap after a collection grew about
+3.5 MB/h instead of 7-13, and `malloc` 3 ± 2 MB/h instead of 6-9 (45 minutes with dumps). The GPU process gave memory back as well (the
+whole app's figure), as nothing was composited for the hidden window.
+
+A harness artefact, fixed in the harness: Chromium records text paints for the Largest Contentful Paint until the
+first input, and a hidden window's records are never presented either, so a soak with no input grew by some
+6,700 `TextRecord`s in 15 minutes. `verify-memory.mjs` now presses Shift at the start of the set, as a DJ's first
+click would (`--no-input` leaves it out).
+
+What is left: 2.21 ± 0.39 MB/h, above the 1 MB/h target. Over 45 minutes with dumps the rest was the Oilpan heap
+(about 3.5 MB/h, not yet attributed) and the renderer's share of GPU transfer buffers and shared memory, which grows
+in steps (4 to 20 MB) and in earlier runs also came back down. A shown window, which presents its frames, was not
+soaked: the desktop was in use, and a minimised window (`--window minimized`) was not soaked for long either.
+
+On the hosted runners, with the fix (soak.yml run 49709285256 at 90ae4c4: 3 hours, 30-minute warm-up), the
+renderer less the audio the app holds grew 1.91 ± 0.19 MB/h on Linux (21.8 ± 1.2 in step 10b's 75-minute run),
+10.93 ± 0.27 MB/h on Windows (6.1 ± 2.0) and 16.29 ± 0.26 MB/h on macOS (not measured before). Every runner missed
+the 1 MB/h gate and passed peak, lock-ins and the ledger. Linux behaves like this machine; the Windows and macOS
+runners (no GPU, software compositing) grow by something step 10d did not find, and have not been diagnosed.
+
+**Step 10f: the runners' growth was reduced motion** (`2026-12-16-*-step10f-*.md`). The hosted macOS and Windows
+runners' systems prefer reduced motion, and base.css answered that with `transition-duration: 1ms !important` on
+every element. That does not switch transitions off, it starts one: `transition-property` defaults to `all`, so every
+style change of every element (React updating the Perform screen's candidate table, a few times a second) started a
+1 ms transition. Behind the hidden window's `content-visibility: hidden` (step 10d) none of them ever finished: each
+`CSSTransition` kept its `KeyframeEffect`, its interpolated values and the detached elements React had replaced, and
+kept asking for a frame at every vsync. Evidence:
+
+- **Traces of the hidden window** (`--diagnose --trace-at`, 10 s): 48-64 main frames a second on the macOS and
+  Windows runners (`AnimationTimeline::serviceAnimations`, `AnimationHost::TickAnimations`, no animation-frame
+  callback), none on the Linux runner. `--diagnose` now also lists `document.getAnimations()` every minute: on the
+  Windows runner, `background-color` and `box-shadow` transitions on `td.pf-cand-name` and `td.pf-score` cells, always
+  running, and `matchMedia('(prefers-reduced-motion: reduce)')` true.
+- **Oilpan's live objects per type** (memory-infra dumps after a full collection, 30 → 120 minutes, soak.yml run
+  49743181459 on the unchanged app): Windows +835 `CSSTransition`, +835 `KeyframeEffect`, +641 `ElementAnimations`,
+  +10,718 `InterpolableColor`, +2,181 `HTMLSpanElement`, +1,953 `Text`; macOS the same (+918 `CSSTransition`,
+  +12,470 `InterpolableColor`). Linux: none of these. `blink_gc` grew 10.1 MB/h on both, 1.3 MB/h on Linux; renderer
+  less the app's audio 13.50 ± 0.61 (Windows), 9.48 ± 0.53 (macOS), 1.87 ± 0.44 MB/h (Linux) in that 2-hour run.
+- **Reproduced on this machine** by emulating the preference (`verify-memory --reduced-motion`, DevTools media
+  emulation): origin/main 45726e2 grew 15.39 ± 1.09 MB/h less the audio (1.5 h, `...-soak-before-reduced-motion.md`)
+  where it grows 2.2 without it; a 10 s trace showed 30 main frames a second before the fix and none after it.
+
+The fix (`src/renderer/src/styles/base.css`): under reduced motion, `transition: none` and `animation-duration: 0s`
+with one iteration, so nothing transitions or animates at all. After it, on the runners (soak.yml run 49764823873,
+2 hours with `--diagnose`, which forces collections and takes snapshots): Oilpan's `CSSTransition` and friends no
+longer grow; renderer less the app's audio 2.02 ± 2.51 (macOS) and 0.84 ± 1.98 MB/h (Linux).
+
+Three more things rendered frames into the hidden window and are fixed too:
+
+- **The tutorial's coach mark measured itself every other frame** (`onboarding/anchorWatch.ts`). After each
+  measurement it re-observed its targets, and a ResizeObserver answers every `observe()` with a notification at the
+  next frame: one forced layout and one rendered frame every two frames, for as long as a coach mark was up, in a shown
+  window as well. It now observes only when the targets change, and measures nothing while the window cannot be seen.
+- **The welcome's picture animates with SMIL**, which `content-visibility: hidden` does not stop: its clock is now
+  paused while the window cannot be seen (`onboarding/FlowDiagram.tsx`). The harness also left the first-launch
+  welcome open over every set (a modal a DJ has to close first); `verify-memory` now presses Skip (`--keep-welcome`
+  keeps the old behaviour). A harness artefact, fixed in the harness.
+- **Prepare's canvases** followed `document.hidden`, which stays false in a hidden window; they now follow the same
+  `canBeSeen()` as the Perform frame loop (`prepare/workbench.ts`).
+
+Prepare also closed its audio context in the same breath as telling its worklet to hand the record back, so the
+answer never came and the record (173 MB) stayed in the closed context's worklet scope until a collection. It now
+closes the context after the answer (or 1 s). Whether this was the macOS nightly's post-Prepare step (below) is not
+established: that step was already gone on this branch before this change (nightly run 49745629858).
+
+**The macOS nightly's medians (254, 297, 329 MB in run 49687938381) did not rise run over run.** In run order they
+were 297, 254 and 329; each run started from the same idle renderer (94 MB), so nothing carried over between launches
+(the user-data folder is new for every run; the runner's memory is now logged before each run,
+`runner-memory-run<n>.txt`). What differed was the renderer's "everything but audio" after Prepare's audition closed at
+7:50: +50, -20 and +140 MB, held to the end of the run (run 3: 387 MB at Stop), on macOS only (Linux: no step;
+Windows: Prepare not opened). On this branch it is gone: medians 201, 199, 201 MB, "everything but audio" 118-135 MB
+through each run, peaks 443-451 MB and 0.0% above 500 MB in all three runs (nightly run 49745629858, before the
+reduced-motion fix; 205, 201, 201 MB and 0.0% in run 49764828303 with it). The step was most likely paint and
+compositor memory of the Prepare screen rendered into the hidden window at 50-60 frames a second (it held no audio:
+the ledger was back to 0); that was not proven by a dump, because the branch's first macOS dumps no longer showed it.
+
+What is left on this machine: 2.77 ± 0.30 MB/h less the app's audio (2.5 h, `2026-12-16-windows-step10f-soak-after.md`)
+and 2.94 ± 0.29 MB/h with reduced motion emulated; the renderer itself -0.19 ± 5.49 and 0.05 ± 5.53 MB/h (met). Both are
+above the 1 MB/h target, and about what step 10d left (2.21 ± 0.39), so none of the step 10f fixes touched it. Over an
+hour with dumps after a collection (`--diagnose`, 30 → 90 minutes) it was `malloc` (+3 to +6 MB/h, Chromium's
+PartitionAlloc-backed malloc, not attributable by type from the dumps), the renderer's shared memory (+3.5 MB/h, a GPU
+transfer buffer that appears in one step) and a 4 MB canvas resource that appeared once (Prepare's, every 30 minutes on
+this machine); Oilpan grew little (+0.8 MB/h, its types: `ComputedStyle`, layout objects, up to 1,000 retained
+`ConsoleMessage`s of the DevTools connection). It is not the harness's own polling: with the driver looking every 10 s
+instead of every second (`--poll 10000`, 1.5 h) it was 4.74 ± 0.86 MB/h. On the Linux runner the same residual is
+malloc +1.9 and Oilpan +0.8 MB/h. It is measured, not removed.
+
+**The proof soak on the runners** (soak.yml run 49764819175 at 6ce9583, 5 hours, 30-minute warm-up, `--gate`;
+`2026-12-16-<os>-step10f-soak-{before,after}-ci.md`; "before" is the 2-hour diagnosed run 49743181459 on the unchanged
+app, step 10d's 3-hour run 49709285256 in brackets):
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| renderer less the app's audio, MB/h | **0.77 ± 0.07** (13.50 ± 0.61; 10.93 ± 0.27) | **1.75 ± 0.50** (9.48 ± 0.53; 16.29 ± 0.26) | **1.37 ± 0.36** (1.87 ± 0.44; 1.91 ± 0.19) |
+| renderer, MB/h | 1.69 ± 1.48 | 1.02 ± 1.60 | 1.26 ± 1.54 |
+| renderer median / peak | 194 / 266 MB | 212 / 457 MB | 164 / 384 MB |
+| time above 500 MB | 0.0% | 0.0% | 0.0% |
+| lock-ins ready | 67 of 67 | 66 of 66 | 67 of 67 |
+| ledger back to 0 after Stop | 0.1 s | 0.1 s | 0.1 s |
+| gate | missed (growth 1.69) | missed (growth 1.02) | missed (growth 1.26) |
+
+Every runner now grows less than 2 MB/h, where Windows and macOS grew 11 and 16. Windows is under the 1 MB/h target
+less the app's audio. The gate is on the renderer's own slope, which is within one standard error of zero on all three
+(and of the 1 MB/h limit): over four hours of a hosted runner its noise (± 1.5 MB/h) is larger than the limit, as the
+soak section above says, so the gate cannot pass reliably on a runner even with no growth at all. It was not relaxed.
+macOS and Linux still grow 1.75 and 1.37 MB/h less the app's audio: the same residual as this machine's (above),
+not removed.
+
+The 15-minute runs before and after (`2026-12-16-windows-step10d-{before,after}.md`, origin/main 5909436 against
+90ae4c4, run at the same time): median 220 against 191 MB, 95th percentile 328 against 268 MB, peak 464 against
+446 MB, 0% above 500 MB in both, steady state 259 against 191 MB (everything but audio 139 against 122 MB), GPU
+process median 412 against 175 MB, whole app median 783 against 590 MB. Per format, median added by a preparation
+alone (before / after): AIFF 72 / 75 MB, FLAC 86 / 164 MB (4 against 1 preparations), MP3 2 / 80 MB, Ogg 0 / 82 MB,
+WAV 72 / 75 MB, M4A none / 80 MB; highest peaks 282-446 MB before and 259-439 MB after. The figures per format are
+one to four preparations each and move by that much from run to run.
 
 ## The v0.1.1 baseline (`2026-12-15-windows.md`)
 
