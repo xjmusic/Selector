@@ -19,7 +19,7 @@
 import { contextOptionsFor, currentAuditionSinkId, moveContextTo, registerAuditionSink } from '../audio/outputDevices'
 import type { BeatGrid, Meter, RecordAudio, RecordId } from '@shared/types'
 import { deckSourceArrays, deckSourceBuffers, deckSourceBytes, int16DeckSource, type DeckSource } from '@dsp/deckSource'
-import { getDecodeSampleRate, loadRecordAudioInt16 } from '../audio/decode'
+import { decodesOnPlatform, getDecodeSampleRate, loadRecordAudioInt16, recordDecodeKey } from '../audio/decode'
 import { decoderFactsOf, getDecoderClient } from '../audio/decoderClient'
 import { discardBuffers } from '../audio/discard'
 import { sharedAudioMemory } from '../engine/audioMemory'
@@ -219,11 +219,13 @@ export class Audition {
 
     const ledger = sharedAudioMemory()
     const facts = options.facts ?? {}
-    // The platform decoder works at the decode rate, the app's own decoders (WAV, AIFF) at the file's.
+    // The platform decoder works at the decode rate; the app's own decoders (WAV, AIFF) and the streaming decoder
+    // (MP3, #16 step 5: the same path as the decks) at the file's.
+    const platformDecode = decodesOnPlatform(facts.format, recordDecodeKey(recordId, cacheBust))
     const estimate = estimatePreparationBytes({
       fileBytes: facts.sizeBytes ?? 0,
       ...(facts.durationSec ? { durationSec: facts.durationSec } : {}),
-      decodedRate: Math.max(getDecodeSampleRate(), facts.sampleRate ?? 0),
+      decodedRate: platformDecode || !facts.sampleRate ? Math.max(getDecodeSampleRate(), facts.sampleRate ?? 0) : facts.sampleRate,
       channels: facts.channels ?? 2,
       spanStartSec: 0,
       ratio: 1,
@@ -250,7 +252,7 @@ export class Audition {
           ...(title ? { title } : {}),
         },
         priority: 'audition',
-        platformDecode: facts.format !== 'wav' && facts.format !== 'aiff',
+        platformDecode,
         signal: abort.signal,
         onPreempt: () => {
           preempted = true
@@ -279,6 +281,8 @@ export class Audition {
         // Taken back for a deck: asked again below, once the slot is given back.
         if (!preempted) throw error
       }
+      // A file the streaming decoder refused went to Chromium's decoder, which the admission did not expect: counted.
+      if (decoded?.fallback && !platformDecode) ledger.countPlatformDecode()
       if (decoded && !stale()) mono = await monoOf(decoded.pcm, stale)
       if (decoded && (!mono || stale())) {
         discardBuffers([...decoded.pcm, decoded.scales])

@@ -23,7 +23,8 @@ import { runWorkletBench, type WorkletBenchOptions, type WorkletBenchResult } fr
 import { engineMemorySnapshot, getSessionController, sessionActions, useSession } from '../session/store'
 import { useLibrary } from '../state/library'
 import { useNav, type Screen } from '../state/nav'
-import type { BeatGrid, MarkerKind, ProcessMemorySample, RecordId } from '@shared/types'
+import type { DeviceRateResult, GoldenResult as StreamGoldenResult } from '../audio/streamGolden'
+import type { AudioFormat, BeatGrid, MarkerKind, ProcessMemorySample, RecordId } from '@shared/types'
 
 /** Everything the probe knows about memory at one moment. */
 export interface ProbeSample {
@@ -93,6 +94,16 @@ export interface MemoryProbe {
   /** Chooses the cue output by label (null: none). */
   setCue(label: string | null): Promise<boolean>
   go(screen: Screen, recordId?: RecordId): void
+  /**
+   * The streaming decoder's golden test (scripts/verify-decode.mjs) on a file the script sends as base64: decoded
+   * through the demuxer and WebCodecs and through Chromium's `decodeAudioData`, then compared (audio/streamGolden.ts).
+   */
+  decodeGolden(base64: string, format: AudioFormat, windows?: number): Promise<StreamGoldenResult & { failures: string[] }>
+  /**
+   * What a deck plays of the file since 0.1.3 (streamed at its own rate, read by the deck's interpolator at
+   * `deviceRate`) against what it played before (Chromium's decoder at `deviceRate`): audio/streamGolden.ts.
+   */
+  deviceRateGolden(base64: string, format: AudioFormat, deviceRate?: number): Promise<DeviceRateResult & { failures: string[] }>
   /**
    * The decode helper's golden check (issue #16, step 4b) on each record: decoded and prepared in the helper and in
    * this window at the output device's rate, compared by SHA-256.
@@ -268,6 +279,18 @@ export function installMemoryProbe(): void {
     },
     go(screen, recordId) {
       useNav.getState().go(screen, recordId ? { recordId } : undefined)
+    },
+    async decodeGolden(base64, format, windows) {
+      const { compareWithPlatform, goldenFailures } = await import('../audio/streamGolden')
+      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)).buffer
+      const result = await compareWithPlatform(bytes, format, windows !== undefined ? { windows } : {})
+      return { ...result, failures: goldenFailures(result) }
+    },
+    async deviceRateGolden(base64, format, deviceRate) {
+      const { compareAtDeviceRate, deviceRateFailures } = await import('../audio/streamGolden')
+      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)).buffer
+      const result = await compareAtDeviceRate(bytes, format, deviceRate)
+      return { ...result, failures: deviceRateFailures(result) }
     },
     workletBench: runWorkletBench,
     setPrepareAhead: (beats) => getSessionController().setPrepareAhead(beats),

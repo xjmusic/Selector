@@ -4,6 +4,7 @@
  * analysis of newly acquired records.
  */
 import { startBackgroundAnalysis } from '../audio/analysisService'
+import '../audio/smokeChecks'
 import './smokeChecks'
 import '../audio/decoderSmokeChecks'
 

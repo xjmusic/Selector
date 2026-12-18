@@ -12,7 +12,8 @@ import type { DeckSource, DeckSourceFormat } from '@dsp/deckSource'
 import type { SynthOptions } from '@dsp/synth'
 import type { BeatGrid, GridSuggestion, RecordAnalysis, RecordId } from '@shared/types'
 import { discardBuffers } from './discard'
-import type { DecodeResult, DecodeWindowResult, DspJob, DspRequest, DspResponse, DspResults, SynthResult } from './dspProtocol'
+import type { AudioFormat } from '@shared/types'
+import type { DecodeResult, DecodeStreamResult, DecodeWindowResult, DspJob, DspRequest, DspResponse, DspResults, SynthResult } from './dspProtocol'
 
 export class DspCancelledError extends Error {
   constructor(message = 'The job was cancelled.') {
@@ -139,6 +140,14 @@ export class DspClient {
   /** A window of a WAV or AIFF file, read by range by the worker itself; see the `decodeWindow` job. */
   decodeWindow(input: { url: string; fromSec: number; toSec: number }, options: DspJobOptions = {}): Promise<DecodeWindowResult> {
     return this.enqueue({ op: 'decodeWindow', ...input }, [], options)
+  }
+
+  /**
+   * Streaming decode with WebCodecs (issue #16, step 5) of the record between `fromSec` and `toSec` (default: all
+   * of it). `bytes` is handed to the worker; a refused file comes back in the result for the slow path.
+   */
+  decodeStream(input: { bytes: ArrayBuffer; format: AudioFormat; fromSec?: number; toSec?: number }, options: DspJobOptions = {}): Promise<DecodeStreamResult> {
+    return this.enqueue({ op: 'decodeStream', ...input }, [input.bytes], options)
   }
 
   /** Synthesizes a demo track; with `wav` the result also carries its 16-bit WAV encoding. */
@@ -302,6 +311,6 @@ export function getDspClient(): DspClient {
  * gives the memory of a finished stretch back at once.
  */
 export function getDeckDspClient(): DspClient {
-  if (!deckClient) deckClient = new DspClient(() => createDspWorker('selector-dsp-decks'), { recycleAfter: (job) => job.op === 'stretch' || job.op === 'deckSource' || job.op === 'decode' || job.op === 'decodeWindow' })
+  if (!deckClient) deckClient = new DspClient(() => createDspWorker('selector-dsp-decks'), { recycleAfter: (job) => job.op === 'stretch' || job.op === 'deckSource' || job.op === 'decode' || job.op === 'decodeWindow' || job.op === 'decodeStream' })
   return deckClient
 }

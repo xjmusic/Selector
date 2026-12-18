@@ -385,13 +385,22 @@ describe('the decode-factor drift flag (issue #16 C32, step 10b; per platform si
     expect(mp3.highestPeak).toBe(600 * MB)
     expect(mp3.highestDrift).toBeCloseTo(600 / 634 - 1, 6)
     expect(mp3.flagged).toBe(false)
-    // WAV is decoded at the file's rate (44.1 kHz: 211.7 MB); predicted 60 + 250 + 106 = 416 MB, measured 300: -28%.
+    // WAV is decoded at the file's rate (44.1 kHz: 211.7 MB); predicted 60 + 400 + 106 = 566 MB, measured 300: -47%.
     expect(wav.decodedBytes).toBeCloseTo(600 * 44100 * 8, 0)
-    expect(wav.drift).toBeCloseTo(300 / 416 - 1, 6)
+    expect(wav.drift).toBeCloseTo(300 / 566 - 1, 6)
     expect(wav.flagged).toBe(true)
-    expect(driftFlags(factors)).toEqual([expect.stringMatching(/^wav: .*\(-28%; the helper needed less than/)])
+    expect(driftFlags(factors)).toEqual([expect.stringMatching(/^wav: .*\(-47%; the helper needed less than/)])
     // The same peaks against the macOS row: 60 + 950 + 24 = 1,034 MB for the MP3.
     expect(decodeFactors([prep('a', 580)], records, { platform: 'darwin' })[0].predictedBytes).toBe(1034 * MB)
+  })
+
+  it('does not flag a streamed MP3 for needing far less than the gate\'s bound, which a refused file still needs', () => {
+    // 413 MB against 634 MB: -35%, flagged for any other format.
+    const [mp3] = decodeFactors([prep('a', 413), prep('a', 419)], records, { contextRate: 48000, platform: 'win32' })
+    expect(mp3.drift).toBeLessThan(-0.2)
+    expect(mp3.boundOnly).toBe(true)
+    expect(mp3.flagged).toBe(false)
+    expect(driftFlags([mp3])).toEqual([])
   })
 
   it('flags a helper that needed more than estimated, and leaves out preparations it cannot judge', () => {

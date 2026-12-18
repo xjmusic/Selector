@@ -11,8 +11,8 @@ import { INT16_BLOCK_SHIFT } from '@dsp/pcm16'
 import type { DecoderJob, DecoderStage } from '@shared/decoder'
 import type { PrimeStructure, SelectorRecord } from '@shared/types'
 import { decodeAudioBytes, decodePcmInline } from '../src/audio/decode'
-import { cutForStretch, playSpanSeconds, prepareKey } from '../src/engine/prepare'
-import type { LoadedAudio, SecondsWindow } from '../src/audio/decode'
+import { atDeckRate, cutForStretch, decodeWindowFor, playSpanSeconds, prepareKey, windowForConversion } from '../src/engine/prepare'
+import type { DecodeWindow, LoadedAudio, SecondsWindow } from '../src/audio/decode'
 import { runDecoderJob } from './job'
 
 const track = synthesizeDemoTrack({ bpm: 124, bars: 24, keyTonic: 2, mode: 'minor', seed: 5 })
@@ -50,9 +50,9 @@ describe('runDecoderJob (what the decode helper does with a job)', () => {
     // The Float32 source: rendered through its plan it must be the app window's stretched deck to the bit.
     const job: DecoderJob = { kind: 'prepare', priority: 'deck', ...base, record, play, targetBpm: 126, format: 'float32' }
     const { message, transfer } = await runDecoderJob(job, { load, progress: (stage) => stages.push(stage) })
-    // The path MixEngine took before step 4b: decode, cutForStretch (taking the decoded record), the deck worker's
-    // takeSpan and timeStretch.
-    const cut = cutForStretch(record, play, 126, await load(), { take: true })
+    // The path MixEngine takes without a helper: decode, convert to the deck's rate (0.1.3), cutForStretch (taking the
+    // decoded record), the deck worker's takeSpan and timeStretch.
+    const cut = cutForStretch(record, play, 126, atDeckRate(await load(), 48000), { take: true })
     const expected = timeStretch(takeSpan(cut.channels, cut.skipFrames, cut.frames), cut.sampleRate, cut.span.ratio)
     expect(message.type).toBe('prepared')
     if (message.type !== 'prepared') return
@@ -142,7 +142,8 @@ describe('runDecoderJob (what the decode helper does with a job)', () => {
       const windowed = await runDecoderJob(job, { load: counted, loadWindow })
       const whole = await runDecoderJob(job, { load, loadWindow: null })
       expect(wholeLoads).toBe(0)
-      expect(windows).toEqual([playSpanSeconds(wavRecord, play)])
+      // The span and the converter's margin on both sides (`windowForConversion`).
+      expect(windows).toEqual([windowForConversion(playSpanSeconds(wavRecord, play) as SecondsWindow)])
       if (windowed.message.type !== 'prepared' || whole.message.type !== 'prepared') throw new Error('not prepared')
       expect(windowed.message.span).toEqual(whole.message.span)
       expect(windowed.message.sampleRate).toBe(whole.message.sampleRate)
@@ -176,6 +177,52 @@ describe('runDecoderJob (what the decode helper does with a job)', () => {
       await runDecoderJob({ ...job, record: mp3 }, { load, loadWindow: spy, warn: () => undefined })
       await runDecoderJob({ kind: 'decode', priority: 'audition', ...base }, { load, loadWindow: spy })
       expect(calls).toEqual([])
+    })
+  })
+
+  describe('an MP3 deck is streamed for its window alone (#16, step 5)', () => {
+    const mp3Record: SelectorRecord = { ...record, audio: { fileName: 'a.mp3', format: 'mp3', sizeBytes: 1, importedAt: 't', origin: 'manual' } }
+    const job: DecoderJob = { kind: 'prepare', priority: 'deck', ...base, record: mp3Record, play, targetBpm: 126 }
+
+    it("asks the loader for the play's window and says which decoder read the file", async () => {
+      const asked: (DecodeWindow | undefined)[] = []
+      const streamed = async (_job: DecoderJob, window?: DecodeWindow): Promise<LoadedAudio> => {
+        asked.push(window)
+        return { ...(await load()), decoder: 'stream' }
+      }
+      const { message } = await runDecoderJob(job, { load: streamed })
+      expect(asked).toEqual([decodeWindowFor(mp3Record, play)])
+      expect(message.type === 'prepared' && message.decoder).toBe('stream')
+      expect(message.type === 'prepared' && message.fallback).toBeUndefined()
+      // A whole-record decode of an MP3 (audition, analysis) has no window.
+      await runDecoderJob({ kind: 'decode', priority: 'audition', ...base }, { load: streamed })
+      expect(asked[1]).toBeUndefined()
+    })
+
+    it("honours a decode job's window (the app window's fallback preparation) and says where it starts", async () => {
+      const asked: (DecodeWindow | undefined)[] = []
+      const windowed = async (_job: DecoderJob, window?: DecodeWindow): Promise<LoadedAudio> => {
+        asked.push(window)
+        const whole = await load()
+        return { ...whole, channels: whole.channels.map((c) => c.slice(1000, 5000)), startFrame: 1000, totalFrames: whole.channels[0].length, decoder: 'stream' }
+      }
+      const { message } = await runDecoderJob({ kind: 'decode', priority: 'deck', ...base, window: { fromSec: 1, toSec: 2 } }, { load: windowed })
+      expect(asked).toEqual([{ fromSec: 1, toSec: 2 }])
+      expect(message.type === 'decoded' && [message.startFrame, message.channels[0].length]).toEqual([1000, 4000])
+      // The audition's Int16 copy is always the whole record.
+      await runDecoderJob({ kind: 'decode', priority: 'audition', ...base, as: 'int16', window: { fromSec: 1 } }, { load: windowed })
+      expect(asked[1]).toBeUndefined()
+    })
+
+    it('passes on why a refused file went to Chromium\'s decoder', async () => {
+      const refused = async (): Promise<LoadedAudio> => ({ ...(await load()), decoder: 'platform', fallback: 'free-format stream' })
+      const { message } = await runDecoderJob(job, { load: refused })
+      expect(message.type === 'prepared' && [message.decoder, message.fallback]).toEqual(['platform', 'free-format stream'])
+      const decoded = await runDecoderJob({ kind: 'decode', priority: 'analysis', ...base }, { load: refused })
+      expect(decoded.message.type === 'decoded' && decoded.message.fallback).toBe('free-format stream')
+      // Prepare's audition decodes as Int16 (#16 step 6b): the refusal still reaches the app window, which remembers it.
+      const int16 = await runDecoderJob({ kind: 'decode', priority: 'audition', ...base, as: 'int16' }, { load: refused })
+      expect(int16.message.type === 'decodedInt16' && [int16.message.decoder, int16.message.fallback]).toEqual(['platform', 'free-format stream'])
     })
   })
 })

@@ -2,7 +2,8 @@
  * Smoke check of the decode helper (issue #16, step 4b), in the built app: a record imported into the library is
  * decoded and prepared in the helper byte for byte as the app window does it itself; the helper runs in a process
  * other than the app window's; a record without audio and a helper that crashes mid-job are errors for the caller,
- * and the app (and the next job) carry on. The full golden check over every format of the reference crate is in
+ * and the app (and the next job) carry on; an MP3 is decoded in the helper by the streaming decoder (WebCodecs on the
+ * helper's own thread, issue #16 step 5), to the same samples as the app window's. The full golden check over every format of the reference crate is in
  * scripts/verify-memory.mjs, which has ffmpeg to encode them.
  */
 import { analyzeRecord } from '@dsp/analyze'
@@ -11,7 +12,8 @@ import { synthesizeDemoTrack } from '@dsp/synth'
 import type { SelectorRecord } from '@shared/types'
 import { registerSmokeCheck, smokeAssert } from '../smoke'
 import { useLibrary } from '../state/library'
-import { compareHelperWithRenderer } from './decoderGolden'
+import { loadRecordAudioHere } from './decode'
+import { compareHelperWithRenderer, hashAudio } from './decoderGolden'
 import { getDecoderClient } from './decoderClient'
 
 registerSmokeCheck(
@@ -40,6 +42,7 @@ registerSmokeCheck(
     const wav = encodeWav(track.channels, track.sampleRate, 24)
     const playlist = await api.createLocalPlaylist(`Smoke decoder ${Date.now()}`)
     let recordId: string | undefined
+    let mp3Id: string | undefined
     try {
       const imported = await api.importBuffer(playlist.id, { fileName: 'Smoke Decoder.wav', data: wav, title: 'Smoke Decoder', artists: ['Selector'] })
       recordId = imported.id
@@ -110,8 +113,29 @@ registerSmokeCheck(
       smokeAssert(cancelError instanceof DOMException && cancelError.name === 'AbortError', 'a cancelled job did not end in an AbortError')
       const last = await client.run({ kind: 'decode', recordId: record.id, title: record.title, contextRate: 48000, priority: 'analysis' })
       smokeAssert(last.type === 'decoded' && last.channels[0].length === decoded.channels[0].length, 'the job after a cancelled one did not decode the record')
+
+      // An MP3: streamed in the helper (WebCodecs is there), not handed to Chromium's decoder, and the same samples as
+      // the app window's own streaming decode (the deck worker's).
+      const { MP3_FIXTURES } = await import('@dsp/demux/testing/mp3Fixtures')
+      const fixture = MP3_FIXTURES[0]
+      const mp3 = Uint8Array.from(atob(fixture.base64), (c) => c.charCodeAt(0)).buffer
+      const importedMp3 = await api.importBuffer(playlist.id, { fileName: 'Smoke Stream.mp3', data: mp3, title: 'Smoke Stream', artists: ['Selector'] })
+      mp3Id = importedMp3.id
+      const streamed = await client.run({ kind: 'decode', recordId: mp3Id, title: 'Smoke Stream', contextRate: 48000, priority: 'analysis', facts: { format: 'mp3' } })
+      smokeAssert(streamed.type === 'decoded', 'the helper answered the MP3 with Int16 audio')
+      smokeAssert(streamed.decoder === 'stream', `the helper decoded the MP3 with ${streamed.decoder ?? 'an unknown decoder'}${streamed.fallback ? ` (${streamed.fallback})` : ''}`)
+      smokeAssert(
+        streamed.sampleRate === fixture.sampleRate && streamed.channels[0]?.length === fixture.ffmpegFrames,
+        `the helper streamed ${streamed.channels[0]?.length ?? 0} frames at ${streamed.sampleRate} Hz, expected ${fixture.ffmpegFrames} at ${fixture.sampleRate}`,
+      )
+      const streamedHash = await hashAudio(streamed.channels, streamed.sampleRate)
+      const here = await loadRecordAudioHere(mp3Id, importedMp3.audio?.importedAt, 'Smoke Stream')
+      smokeAssert(here.decoder === 'stream', `the app window decoded the MP3 with ${here.decoder ?? 'an unknown decoder'}`)
+      const hereHash = await hashAudio(here.channels.slice(0, 2), here.sampleRate)
+      smokeAssert(streamedHash.sha256 === hereHash.sha256, `the helper streamed ${streamedHash.sha256.slice(0, 12)}…, the app window ${hereHash.sha256.slice(0, 12)}…`)
     } finally {
       if (recordId) await api.deleteRecord(recordId).catch(() => undefined)
+      if (mp3Id) await api.deleteRecord(mp3Id).catch(() => undefined)
       await api.deletePlaylist(playlist.id).catch(() => undefined)
     }
   },

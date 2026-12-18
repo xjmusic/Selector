@@ -55,6 +55,23 @@ const request = (id: string, bytes: number, extra: Partial<AdmissionRequest> = {
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('estimatePreparationBytes', () => {
+  it('ends the span at the window end, and decodes only the span when streaming (#16, steps 3 and 5)', () => {
+    // An MP3 of the reference crate: 24 MB, 44.1 kHz, the deck from 1:30 to the window end at about 7:47.
+    const mp3 = { ...REFERENCE_PREPARATION, fileBytes: 24 * MB, decodedRate: 44100, spanEndSec: 467 }
+    const whole = estimatePreparationBytes(mp3)
+    const streamed = estimatePreparationBytes({ ...mp3, windowed: true, holdsFile: true })
+    const spanFrames = Math.ceil(467 * 44100) - 90 * 44100
+    expect(whole.decodedBytes).toBe(600 * 44100 * 2 * 4)
+    expect(streamed.decodedBytes).toBe(spanFrames * 2 * 4)
+    expect(streamed.outputBytes).toBe(whole.outputBytes)
+    expect(streamed.outputBytes).toBe(deckSourceEstimateBytes(spanFrames, 2, REFERENCE_PREPARATION.ratio))
+    expect(streamed.peakBytes).toBeLessThan(whole.peakBytes)
+    // The streaming decoder holds the file while it decodes; a range read (WAV/AIFF, step 4) never does.
+    expect(streamed.decodeStageBytes).toBe(24 * MB + streamed.decodedBytes)
+    expect(estimatePreparationBytes({ ...mp3, windowed: true }).decodeStageBytes).toBe(streamed.decodedBytes)
+    // A window end past the audio is the end of the audio.
+    expect(estimatePreparationBytes({ ...mp3, spanEndSec: 9e9 }).outputBytes).toBe(estimatePreparationBytes({ ...mp3, spanEndSec: undefined }).outputBytes)
+  })
   it('sizes the reference record: a ~72 MB deck source (Int16 window + plan), the decoded record, the larger stage', () => {
     const estimate = estimatePreparationBytes(REFERENCE_PREPARATION)
     // Ten minutes, stereo Float32 at 48 kHz.
@@ -102,6 +119,19 @@ describe('estimatePreparationBytes', () => {
     expect(estimatePreparationBytes({ ...input, windowed: true, channels: 6 }).decodedBytes).toBe(windowed.decodedBytes)
     expect(estimatePreparationBytes({ ...input, spanEndSec: 10_000 }).outputBytes).toBe(estimatePreparationBytes({ ...input, spanEndSec: undefined }).outputBytes)
     expect(estimatePreparationBytes({ ...input, spanEndSec: Number.POSITIVE_INFINITY }).outputBytes).toBe(estimatePreparationBytes({ ...input, spanEndSec: undefined }).outputBytes)
+  })
+
+  it('counts the conversion to the deck rate: the converted span next to the decoded one, and a deck at that rate (0.1.3)', () => {
+    const input = { fileBytes: 24 * MB, durationSec: 600, decodedRate: 44100, channels: 2, spanStartSec: 90, spanEndSec: 466, ratio: 1, windowed: true, holdsFile: true }
+    const plain = estimatePreparationBytes(input)
+    const converted = estimatePreparationBytes({ ...input, deckRate: 48000 })
+    const spanAt = (rate: number): number => Math.ceil(466 * rate) - Math.floor(90 * rate)
+    expect(converted.decodedBytes).toBe(plain.decodedBytes)
+    expect(converted.decodeStageBytes - plain.decodeStageBytes).toBe(Math.ceil((spanAt(44100) * 48000) / 44100) * 2 * 4)
+    // The deck is about 9% larger at 48 kHz than at 44.1 kHz.
+    expect(converted.outputBytes / plain.outputBytes).toBeCloseTo(48000 / 44100, 2)
+    // The same rate: nothing to convert.
+    expect(estimatePreparationBytes({ ...input, deckRate: 44100 })).toEqual(plain)
   })
 
   it('keeps every channel for the decode and at most two for the stretch', () => {

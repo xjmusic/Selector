@@ -2,7 +2,7 @@
 import type { AnalysisStage, AnalyzeResult } from '@dsp/analyze'
 import type { DeckSource, DeckSourceFormat } from '@dsp/deckSource'
 import type { SynthOptions, SynthTrack } from '@dsp/synth'
-import type { BeatGrid, GridSuggestion, RecordAnalysis, RecordId } from '@shared/types'
+import type { AudioFormat, BeatGrid, GridSuggestion, RecordAnalysis, RecordId } from '@shared/types'
 
 export type DspJob =
   | { op: 'analyze'; recordId: RecordId; channels: Float32Array[]; sampleRate: number; grid?: BeatGrid; hintBpm?: number }
@@ -28,6 +28,12 @@ export type DspJob =
    * Infinity: to the end of the audio.
    */
   | { op: 'decodeWindow'; url: string; fromSec: number; toSec: number }
+  /**
+   * Streaming decode with WebCodecs of the record between `fromSec` and `toSec` (default: all of it), for a format
+   * with a demuxer in src/dsp/demux (issue #16, step 5). A file the demuxer or the decoder refuses comes back as it
+   * went in, for the slow path.
+   */
+  | { op: 'decodeStream'; bytes: ArrayBuffer; format: AudioFormat; fromSec?: number; toSec?: number }
 
 /** A synthesized track, optionally with its WAV encoding (16-bit PCM). */
 export type SynthResult = SynthTrack & { wav?: ArrayBuffer }
@@ -48,9 +54,25 @@ export interface DecodeWindowResult extends DecodeResult {
   bytesRead: number
 }
 
+/** What `decodeStream` gives back: the window, or the file itself when it has to be decoded the slow way. */
+export type DecodeStreamResult =
+  | {
+      kind: 'decoded'
+      /** One or two channels: record frames `[startFrame, startFrame + length)` at the file's own rate. */
+      channels: Float32Array[]
+      sampleRate: number
+      startFrame: number
+      /** Frames in the whole record. */
+      totalFrames: number
+      /** How the demuxer placed the file on Chromium's timeline (for the log). */
+      notes: string[]
+    }
+  | { kind: 'refused'; reason: string; bytes: ArrayBuffer }
+
 export interface DspResults {
   decode: DecodeResult
   decodeWindow: DecodeWindowResult
+  decodeStream: DecodeStreamResult
   analyze: AnalyzeResult
   refresh: RecordAnalysis
   phase: GridSuggestion

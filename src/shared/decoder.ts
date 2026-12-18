@@ -52,6 +52,11 @@ export interface DecodeJob extends DecoderJobBase {
    * Prepare's audition plays and draws (#16 step 6b). The analysis needs Float32 and leaves it out.
    */
   as?: 'float32' | 'int16'
+  /**
+   * Only this part of the record is needed (Float32 only): honoured by the streaming decoder, which then decodes
+   * only it and says where it starts (`startFrame`, `totalFrames`). Every other decoder answers with the whole record.
+   */
+  window?: { fromSec: number; toSec?: number }
 }
 
 /**
@@ -87,12 +92,22 @@ export interface PreparedSpan {
   beatZeroFrame: number
 }
 
+/**
+ * Which decoder read the file (issue #16, step 5), and, when the streaming decoder refused a file of a format it
+ * takes, why it went to Chromium's whole-file decoder instead: the app window remembers that record as a platform
+ * decode for its audio-memory budget, and the session log says so.
+ */
+export interface DecoderOrigin {
+  decoder?: 'stream' | 'pcm' | 'platform'
+  fallback?: string
+}
+
 /** Helper → app renderer, over the job's port. */
 export type DecoderMessage =
   | { type: 'progress'; stage: DecoderStage; fraction: number }
-  | { type: 'decoded'; channels: Float32Array[]; sampleRate: number; durationSec: number }
-  | { type: 'decodedInt16'; audio: DecodedInt16; sampleRate: number; durationSec: number; peak: number }
-  | { type: 'prepared'; source: DeckSource; sampleRate: number; span: PreparedSpan; decodedFrames: number }
+  | ({ type: 'decoded'; channels: Float32Array[]; sampleRate: number; durationSec: number; startFrame?: number; totalFrames?: number } & DecoderOrigin)
+  | ({ type: 'decodedInt16'; audio: DecodedInt16; sampleRate: number; durationSec: number; peak: number } & DecoderOrigin)
+  | ({ type: 'prepared'; source: DeckSource; sampleRate: number; span: PreparedSpan; decodedFrames: number } & DecoderOrigin)
   | { type: 'error'; message: string }
 
 /** App renderer → helper, over the job's port: the result arrived, the helper may go. */

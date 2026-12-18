@@ -589,7 +589,7 @@ export function renderReport(run) {
       line('|---|---|---|---|---|---|---|---|---|')
       for (const row of factors)
         line(
-          `| ${row.format} | ${row.preparations} | ${mb(row.decodedBytes)} | ${mb(row.helperPeak)} / ${mb(row.highestPeak)} | ${mb(row.predictedBytes)} | ${row.measured.toFixed(2)} / ${row.highest.toFixed(2)} | ${row.predicted.toFixed(2)} | ${signed(row.drift)} / ${signed(row.highestDrift)} | ${row.flagged ? '**FLAGGED**' : `within ${DRIFT_FLAG_SHARE * 100}%`} |`,
+          `| ${row.format} | ${row.preparations} | ${mb(row.decodedBytes)} | ${mb(row.helperPeak)} / ${mb(row.highestPeak)} | ${mb(row.predictedBytes)} | ${row.measured.toFixed(2)} / ${row.highest.toFixed(2)} | ${row.predicted.toFixed(2)} | ${signed(row.drift)} / ${signed(row.highestDrift)} | ${row.flagged ? '**FLAGGED**' : row.boundOnly && row.drift < -DRIFT_FLAG_SHARE ? 'below the bound (streamed)' : `within ${DRIFT_FLAG_SHARE * 100}%`} |`,
         )
     }
     line()
@@ -749,8 +749,8 @@ export const HELPER_BASE_BYTES = 60 * MB
 const SPIKE_FORMAT_OF = { m4a: 'm4a', mp4: 'm4a', aac: 'm4a', mp3: 'mp3', flac: 'flac', ogg: 'ogg', wav: 'pcm', aiff: 'pcm', aif: 'pcm' }
 /** MB per minute of audio, per platform and format (#16 step 10e; the derivation is in benchmarks/memory/README.md). */
 export const SPIKE_MB_PER_MINUTE = {
-  darwin: { m4a: 145, flac: 100, mp3: 95, ogg: 95, pcm: 35 },
-  win32: { m4a: 115, flac: 55, mp3: 55, ogg: 60, pcm: 25 },
+  darwin: { m4a: 145, flac: 100, mp3: 95, ogg: 95, pcm: 52 },
+  win32: { m4a: 115, flac: 55, mp3: 55, ogg: 60, pcm: 40 },
   linux: { m4a: 65, flac: 45, mp3: 45, ogg: 50, pcm: 25 },
 }
 const UNKNOWN_DURATION_SEC = 600
@@ -781,6 +781,14 @@ export const DRIFT_FLAG_SHARE = 0.2
  * estimate.
  */
 export const UNDER_PREDICTION_SHARE = 0.03
+
+/**
+ * Formats the streaming decoder takes (MP3, #16 step 5, released in 0.1.3). The helper's gate keeps Chromium's
+ * figure for them on purpose: it cannot know before decoding whether the demuxer will refuse the file and hand it
+ * to Chromium's whole-file decoder, so a streamed preparation measures well below the estimate by design. Only a
+ * preparation above the estimate is flagged for these.
+ */
+export const BOUND_ONLY_FORMATS = ['mp3']
 
 /** WAV and AIFF are decoded at the file's own rate (src/renderer/src/audio/decode.ts); the rest at the context rate. */
 const decodesAtFileRate = (format) => ['wav', 'aiff', 'aif'].includes((format ?? '').toLowerCase())
@@ -822,6 +830,7 @@ export function decodeFactors(preparations, records, { contextRate = 48000, plat
       const worst = list.reduce((top, entry) => (entry.measured / entry.predicted > top.measured / top.predicted ? entry : top))
       const highestDrift = worst.measured / worst.predicted - 1
       const underPredicted = highestDrift > UNDER_PREDICTION_SHARE
+      const boundOnly = BOUND_ONLY_FORMATS.includes(format)
       return {
         format,
         preparations: list.length,
@@ -835,7 +844,8 @@ export function decodeFactors(preparations, records, { contextRate = 48000, plat
         drift,
         highestDrift,
         underPredicted,
-        flagged: Math.abs(drift) > DRIFT_FLAG_SHARE || underPredicted,
+        boundOnly,
+        flagged: (boundOnly ? drift > DRIFT_FLAG_SHARE : Math.abs(drift) > DRIFT_FLAG_SHARE) || underPredicted,
       }
     })
 }
@@ -845,7 +855,7 @@ export const driftFlags = (factors) =>
   (factors ?? [])
     .filter((row) => row.flagged)
     .map((row) =>
-      Math.abs(row.drift) > DRIFT_FLAG_SHARE
+      (row.boundOnly ? row.drift > DRIFT_FLAG_SHARE : Math.abs(row.drift) > DRIFT_FLAG_SHARE)
         ? `${row.format}: measured ${row.measured.toFixed(2)}× the decoded bytes, estimated ${row.predicted.toFixed(2)}× (${signed(row.drift)}; the helper ${row.drift > 0 ? 'needed more than' : 'needed less than'} the free-memory gate assumes)`
         : `${row.format}: the highest preparation measured ${row.highest.toFixed(2)}× the decoded bytes, ${signed(row.highestDrift)} over its estimate (the free-memory gate's upper bound; the median, ${signed(row.drift)}, is within ${DRIFT_FLAG_SHARE * 100}%)`,
     )

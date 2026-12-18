@@ -12,8 +12,9 @@ import { timeStretch } from '@dsp/stretch'
 import { synthesizeDemoTrack } from '@dsp/synth'
 import { detectGrid } from '@dsp/tempo'
 import { toMono } from '@dsp/util'
-import type { DecodeWindowResult, DspRequest, DspResponse } from './dspProtocol'
+import type { DecodeWindowResult, DspJob, DspRequest, DspResponse } from './dspProtocol'
 import { httpRangeReader } from './rangeReader'
+import { decodeStreamBytes } from './streamDecode'
 
 interface WorkerScope {
   onmessage: ((event: MessageEvent<DspRequest>) => void) | null
@@ -54,9 +55,23 @@ async function decodeWindow(id: number, job: { url: string; fromSec: number; toS
   }
 }
 
+/**
+ * The streaming decode (issue #16, step 5), for the app window's fallback path (the decode helper runs it on its own
+ * thread). A file that is refused, or that the decoder fails on, goes back to the page untouched.
+ */
+async function decodeStreamJob(id: number, job: Extract<DspJob, { op: 'decodeStream' }>): Promise<void> {
+  const result = await decodeStreamBytes(job)
+  scope.postMessage({ id, type: 'result', result }, result.kind === 'decoded' ? buffersOf(result.channels) : [result.bytes])
+}
+
 scope.onmessage = (event) => {
   const { id, job } = event.data
   const onProgress = progressReporter(id)
+  if (job.op === 'decodeStream') {
+    // It answers every failure itself; this only catches one it could not post (the page would wait forever).
+    void decodeStreamJob(id, job).catch((error: unknown) => scope.postMessage({ id, type: 'error', message: error instanceof Error ? error.message : String(error) }))
+    return
+  }
   try {
     switch (job.op) {
       case 'analyze': {

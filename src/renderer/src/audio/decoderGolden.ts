@@ -11,7 +11,7 @@ import { analyzeStructure } from '@core/structure'
 import { deckSourceArrays, renderDeckSource } from '@dsp/deckSource'
 import type { DecoderStage } from '@shared/decoder'
 import type { SelectorRecord } from '@shared/types'
-import { cutForStretch, type PlaySpan } from '../engine/prepare'
+import { atDeckRate, cutForStretch, type PlaySpan } from '../engine/prepare'
 import { getDecodeSampleRate, loadRecordAudioHere, setDecodeSampleRate } from './decode'
 import { decoderFactsOf, getDecoderClient } from './decoderClient'
 import { discardBuffers } from './discard'
@@ -100,7 +100,8 @@ export async function compareHelperWithRenderer(record: SelectorRecord, targetBp
     // The app window's own path: the same decode, then the deck worker's stretch, as MixEngine did before step 4b.
     const decoded = await loadRecordAudioHere(record.id, record.audio?.importedAt, record.title)
     const decodeHere = await hashAudio(decoded.channels.slice(0, 2), decoded.sampleRate)
-    const cut = cutForStretch(record, play, targetBpm, decoded, { take: true })
+    // At the deck's rate, as MixEngine converts it before the stretch (0.1.3).
+    const cut = cutForStretch(record, play, targetBpm, atDeckRate(decoded, contextRate), { take: true })
     const stretched = await getDeckDspClient().stretch({ channels: cut.channels, sampleRate: cut.sampleRate, ratio: cut.span.ratio, skipFrames: cut.skipFrames, frames: cut.frames })
     const { startFrame, endFrame, ratio, beatFrames, beatZeroFrame } = cut.span
     const prepareHere = await hashAudio(stretched, cut.sampleRate, JSON.stringify({ startFrame, endFrame, ratio, beatFrames, beatZeroFrame }))

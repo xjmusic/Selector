@@ -39,10 +39,12 @@ export const LOW_TIER_MAX_SYSTEM_BYTES = 8 * 1024 ** 3
 /**
  * What one preparation holds at once, from the file's facts:
  *
- * 1. **Decode.** For the platform decoder (MP3, M4A, FLAC, Ogg) the whole file is read into the page, then decoded
- *    whole at the context rate, every channel: file bytes + decoded record. WAV and AIFF (`windowed`, step 4) are
- *    read by range in the deck worker and only the span is decoded, at the file's rate, at most two channels: the
- *    decoded window alone (the file's bytes pass through a piece at a time).
+ * 1. **Decode.** For the platform decoder (M4A, FLAC, Ogg, and any MP3 the streaming decoder refused) the whole file
+ *    is read into the page, then decoded whole at the context rate, every channel: file bytes + decoded record. WAV
+ *    and AIFF (`windowed`, step 4) are read by range in the deck worker and only the span is decoded, at the file's
+ *    rate, at most two channels: the decoded window alone (the file's bytes pass through a piece at a time). MP3
+ *    (`windowed` and `holdsFile`, step 5) is streamed: the span alone is decoded, at the file's rate, at most two
+ *    channels, while the worker holds the whole file: file bytes + decoded window.
  * 2. **Plan** (#16 step 6b; it was the stretch). The worker holds the decoded record (it is handed the whole of it and
  *    cuts the span out), the planner's mono mix of the span and its decimated copy (dropped when the plan is made,
  *    see `planStretch`), then the deck source: the span as Int16 (`int16PcmBytes`) and the plan (4 bytes per hop).
@@ -57,7 +59,7 @@ export interface PreparationEstimateInput {
   fileBytes: number
   /** Length of the record; unknown before its first decode (then a ten-minute record is assumed). */
   durationSec?: number
-  /** Rate the record is decoded at: the context rate for the platform decoder, the file's rate for WAV and AIFF. */
+  /** Rate the record is decoded at: the context rate for the platform decoder, the file's rate for WAV, AIFF and streamed MP3. */
   decodedRate: number
   /** Channels of the file (the decode holds them all); the stretch keeps at most two. */
   channels: number
@@ -73,9 +75,22 @@ export interface PreparationEstimateInput {
   /**
    * Step 4: only the span is decoded (WAV and AIFF, read by range in the deck worker), at most two channels, and the
    * file is never held (its bytes are decoded a piece at a time as they arrive). The decoded window is then the
-   * stretcher's input as it is.
+   * stretcher's input as it is. Also step 5's streaming decoder (MP3), which decodes only the span too, at most two
+   * channels, but holds the whole file while it does (see `holdsFile`).
    */
   windowed?: boolean
+  /**
+   * With `windowed`: the whole file is read into the page and handed to the worker, which holds it until the decode
+   * ends (the streaming decoder, #16 step 5; it does not read by range yet). Without `windowed` the file is always
+   * counted.
+   */
+  holdsFile?: boolean
+  /**
+   * The deck's rate (the context's) when it differs from `decodedRate`: the decoded span is converted to it before the
+   * stretch (`atDeckRate`, 0.1.3), so the stretcher's input and the deck source are at this rate, and for a moment
+   * the decoded audio and its converted span are held together.
+   */
+  deckRate?: number
 }
 
 export interface PreparationEstimate {
@@ -120,11 +135,17 @@ export function estimatePreparationBytes(input: PreparationEstimateInput): Prepa
   const spanStart = Math.min(frames, Math.max(0, Math.floor(input.spanStartSec * rate)))
   const spanEnd = input.spanEndSec !== undefined && Number.isFinite(input.spanEndSec) ? Math.min(frames, Math.max(spanStart, Math.ceil(input.spanEndSec * rate))) : frames
   const spanFrames = spanEnd - spanStart
+  // A windowed decode (WAV/AIFF by range, or the streaming decoder) decodes the span and at most two channels; the
+  // others decode the whole record, every channel.
   const decodedBytes = input.windowed ? spanFrames * Math.min(2, channels) * F32 : frames * channels * F32
   const ratio = input.ratio > 0 && Number.isFinite(input.ratio) ? input.ratio : 1
-  const outputBytes = deckSourceEstimateBytes(spanFrames, channels, ratio)
-  const decodeStageBytes = (input.windowed ? 0 : Math.max(0, input.fileBytes)) + decodedBytes
-  const stretchStageBytes = decodedBytes + Math.max(planningBytes(spanFrames), outputBytes)
+  // Converted to the deck's rate before the stretch: the span at that rate, held next to the decoded audio.
+  const converts = input.deckRate !== undefined && input.deckRate > 0 && input.deckRate !== rate
+  const deckSpanFrames = converts ? Math.ceil((spanFrames * (input.deckRate as number)) / rate) : spanFrames
+  const convertedBytes = converts ? deckSpanFrames * Math.min(2, channels) * F32 : 0
+  const outputBytes = deckSourceEstimateBytes(deckSpanFrames, channels, ratio)
+  const decodeStageBytes = (input.windowed && !input.holdsFile ? 0 : Math.max(0, input.fileBytes)) + decodedBytes + convertedBytes
+  const stretchStageBytes = (converts ? convertedBytes : decodedBytes) + Math.max(planningBytes(deckSpanFrames), outputBytes)
   return { decodedBytes, decodeStageBytes, stretchStageBytes, outputBytes, peakBytes: Math.max(decodeStageBytes, stretchStageBytes) }
 }
 
@@ -502,6 +523,14 @@ export class AudioMemoryLedger {
   onOverBudget(listener: (snapshot: AudioMemorySnapshot, cause: OverBudgetCause) => void): () => void {
     this.overListeners.add(listener)
     return () => this.overListeners.delete(listener)
+  }
+
+  /**
+   * Counts a platform decode the admission did not know about: a file the streaming decoder refused, which then
+   * went to Chromium's whole-file decoder inside a slot admitted as a streaming decode (logged by the caller).
+   */
+  countPlatformDecode(): void {
+    this.stats.platformDecodes += 1
   }
 
   log(line: string): void {
