@@ -183,6 +183,25 @@ XJ Selector is an XJ music product. XJ music is the property of Outright Mental 
 
 ## Status
 
+### v0.1.3 at a glance
+
+v0.1.3 is about sound quality and decoding MP3 more lightly (#23, part of #16 step 5).
+
+- **Decks are converted to the device's rate at Chromium's quality.** Every deck whose audio is at another rate than the device's is converted once while it is prepared, in the decode helper (`src/dsp/resample.ts`: a 32-tap windowed sinc). v0.1.2 converted WAV and AIFF while playing with the deck's 4-point interpolator, which on 44.1 kHz audio at 48 kHz lost 0.4 dB at 10 kHz, 2 dB at 16 kHz and 3 dB at 18 kHz.
+- **MP3 is decoded by streaming.** An in-house demuxer and WebCodecs decode only the part a deck can play. Files it cannot place on Chromium's timeline exactly go to Chromium's decoder, logged.
+- **Verified by automated checks:** 1,748 unit tests (2 skipped) and 28 self-checks in the built app.
+  - `pnpm verify:decode` (21 MP3 files) shows that every file it streams is Chromium's decode to the sample, and that the risky kinds are refused.
+  - The same check compares a converted MP3 deck with a v0.1.2 deck at 48 kHz: 0 samples of offset, level within 0.001 dB, difference 73.6–85.4 dB below the music. The deck's 4-point interpolator gave 14–30 dB.
+- **Measured:**
+  - **Decode helper's peak for a ten-minute MP3:** 942 → 678 MB on macOS, 570 → 414 MB on Windows, 505 → 379 MB on Linux (nightly runner highs).
+  - **WAV and AIFF on a 48 kHz device:** up to 608 MB, against 490 MB, because the helper holds the converted span too.
+  - **App window:** unchanged, every lock-in ready. Detail in `benchmarks/memory/README.md`, step 5a.
+- **Not verified:** nobody has listened to it; the comparison above is by measurement.
+- **Known limitations:**
+  - Prepare's audition still uses the deck's 4-point interpolator when the rates differ.
+  - A refused MP3 is remembered only for the session.
+  - M4A, FLAC and Ogg are still decoded whole by Chromium (#28).
+
 ### v0.1.2 at a glance
 
 v0.1.2 is about staying light and steady through a long set (issue #16). The app window's renderer now meets every memory target of #16 on Windows, macOS and Linux: decoding moved into a short-lived helper process, decks hold 16-bit samples plus a stretch plan, and the next record is prepared about a minute before its transition. The next record is ready at every lock-in, because Reroll and the manual pick now close 8 s before it (#32). Prepare can audition during a set on machines with 8 GB or less, and an audition seek is a cross-fade with no silent gap (#29). The steady growth while the window is hidden or minimised (#34) or with reduced motion on (#35) is fixed; a small residual remains (see "Known limitations"). Folder import keeps the first copy of a duplicate in folder order (#31), and every window shows the XJ icon (#18). The detail is in "v0.1.2: memory" below; in short:
