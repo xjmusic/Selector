@@ -1,6 +1,6 @@
 # XJ Selector
 
-Next-generation DJ software
+Next-level DJ app
 
 1. desktop app, cross-platform distros built from a single codebase
 2. manages a music library on local disk
