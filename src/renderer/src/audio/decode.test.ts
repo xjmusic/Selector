@@ -26,7 +26,7 @@ describe('loadRecordAudio: what a human is told when it fails', () => {
 
   it('names the record by title when the file is missing, unreadable, empty or not audio', async () => {
     failWith({ ok: false, status: 404 })
-    await expect(loadRecordAudio(ID, undefined, 'Low Tide')).rejects.toThrow('"Low Tide" has no audio file in the library.')
+    await expect(loadRecordAudio(ID, undefined, 'Low Tide')).rejects.toThrow('"Low Tide" has no audio file that can be read right now')
     failWith({ ok: false, status: 500 })
     await expect(loadRecordAudio(ID, undefined, 'Low Tide')).rejects.toThrow('Could not read the audio file of "Low Tide" (status 500).')
     failWith(new Error('net::ERR_FAILED'))
@@ -50,7 +50,7 @@ describe('loadRecordAudio: what a human is told when it fails', () => {
 
   it('falls back to the id for a caller that knows no title', async () => {
     failWith({ ok: false, status: 404 })
-    await expect(loadRecordAudio(ID)).rejects.toThrow(`Record ${ID} has no audio file in the library.`)
+    await expect(loadRecordAudio(ID)).rejects.toThrow(`Record ${ID} has no audio file that can be read right now`)
   })
 })
 

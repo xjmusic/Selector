@@ -34,7 +34,7 @@ export function WorkflowGuide({ onImportFiles, onImportFolder }: Props) {
         <div className="import-zone" data-tutorial="library-dropzone" data-testid="library-dropzone">
           <Icon name="import" size={32} />
           <p className="import-zone-title">Drop a folder or files here</p>
-          <p className="muted">MP3 · WAV · AIFF · FLAC · M4A · OGG. Copied into your library; your originals are not touched.</p>
+          <p className="muted">MP3 · WAV · AIFF · FLAC · M4A · OGG. Left where they are or copied into your library, as you choose; your originals are never changed.</p>
           <div className="row gap-3">
             <button type="button" className="btn btn-primary" disabled={importing} onClick={onImportFiles} data-testid="library-choose-files">
               Choose files…

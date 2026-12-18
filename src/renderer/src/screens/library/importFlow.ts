@@ -3,11 +3,12 @@
  * around it. The job itself is `state/importJob`; this is the part that knows
  * about screens.
  */
-import type { ImportResult, PlaylistId } from '@shared/types'
+import type { ImportMode, ImportResult, PlaylistId } from '@shared/types'
 import { useLibrary } from '@renderer/state/library'
 import { useNav } from '@renderer/state/nav'
 import { toast } from '@renderer/state/toasts'
 import { startImport } from '@renderer/state/importJob'
+import { importModeForNextImport } from '@renderer/state/importChoice'
 import { summariseImport } from './importSummary'
 
 export interface ImportRequest {
@@ -22,6 +23,8 @@ export interface ImportRequest {
    * background and a toast says so, instead of the screen changing under their hands.
    */
   stay?: boolean
+  /** Leave the files where they are, or copy them. Without it: as saved in Settings; the first time, the DJ is asked. */
+  mode?: ImportMode
 }
 
 /** The local playlist the Library is showing, if any: the one obvious place for what is being added. */
@@ -34,9 +37,12 @@ function selectedLocalPlaylist(): PlaylistId | undefined {
 
 export async function runImport(request: ImportRequest): Promise<ImportResult | null> {
   const playlistId = request.playlistId ?? selectedLocalPlaylist()
+  // Decided before anything is read: where the music lives is the DJ's call, and it is asked once.
+  const mode = request.mode ?? (await importModeForNextImport())
+  if (!mode) return null
   // The Library is where the progress and the summary are shown.
   if (!request.stay && useNav.getState().screen !== 'library') useNav.getState().go('library')
-  const result = await startImport(request.paths, { ...(playlistId ? { playlistId } : {}), ...(request.pick ? { pick: request.pick } : {}) })
+  const result = await startImport(request.paths, { mode, ...(playlistId ? { playlistId } : {}), ...(request.pick ? { pick: request.pick } : {}) })
   if (!result) return null
 
   if (useNav.getState().screen === 'library') {

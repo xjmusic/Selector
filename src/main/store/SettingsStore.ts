@@ -3,6 +3,7 @@ import {
   DEFAULT_ONBOARDING,
   DEFAULT_SETTINGS,
   DEMO_ARTIST,
+  IMPORT_MODES,
   MILESTONE_IDS,
   ONBOARDING_VERSION,
   REQUIRED_MILESTONES,
@@ -72,6 +73,13 @@ export function applySettingsPatch(base: Settings, patch: unknown, strict: boole
     if (value === undefined || value === null || value === '') delete next.lastPlaylistId
     else if (typeof value === 'string' && value.length <= 200) next.lastPlaylistId = value
     else if (strict) throw new ValidationError('settings.lastPlaylistId must be a playlist id')
+  }
+  if ('importMode' in input) {
+    const value = input.importMode
+    // Clearing it makes the next import ask again.
+    if (value === undefined || value === null || value === '') delete next.importMode
+    else if (typeof value === 'string' && (IMPORT_MODES as readonly string[]).includes(value)) next.importMode = value as Settings['importMode']
+    else if (strict) throw new ValidationError(`settings.importMode must be one of: ${IMPORT_MODES.join(', ')}`)
   }
   for (const key of ['audioOutput', 'cueOutput'] as const) {
     if (!(key in input)) continue

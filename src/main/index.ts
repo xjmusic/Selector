@@ -12,6 +12,7 @@ import { SmokeRun } from './smoke'
 import { LibraryStore } from './store/LibraryStore'
 import { SecretStore } from './store/SecretStore'
 import { SettingsStore } from './store/SettingsStore'
+import { TrustedFolders } from './store/audioLocation'
 import { createMainWindow, hardenSessions } from './window'
 import { watchWindowShown } from './windowShown'
 import { installDecoder } from './decoderService'
@@ -118,6 +119,9 @@ function showMainWindow(): void {
   win.focus()
 }
 
+/** How often to look whether a drive holding music came or went. */
+const DRIVE_WATCH_MS = 4000
+
 /** How long quitting waits for writes in progress. A write that takes longer is stuck, and must not hold the app open. */
 const QUIT_FLUSH_TIMEOUT_MS = 3000
 
@@ -127,10 +131,10 @@ const QUIT_FLUSH_TIMEOUT_MS = 3000
  * default location for this run; the setting is kept, so the chosen library
  * comes back when the drive does.
  */
-async function openLibrary(settings: SettingsStore, defaultDir: string): Promise<LibraryStore> {
+async function openLibrary(settings: SettingsStore, defaultDir: string, trust: TrustedFolders): Promise<LibraryStore> {
   const dir = settings.getLibraryDir()
   try {
-    return await LibraryStore.open(dir)
+    return await LibraryStore.open(dir, { trust })
   } catch (error) {
     if (isSmoke || resolve(dir) === resolve(defaultDir)) throw error
     const choice = dialog.showMessageBoxSync({
@@ -143,7 +147,7 @@ async function openLibrary(settings: SettingsStore, defaultDir: string): Promise
       cancelId: 1,
     })
     if (choice !== 0) throw error
-    return LibraryStore.open(defaultDir)
+    return LibraryStore.open(defaultDir, { trust })
   }
 }
 
@@ -166,7 +170,11 @@ async function start(): Promise<void> {
 
   const settings = new SettingsStore(userDataDir, defaultLibraryDir)
   await settings.load()
-  const library = await openLibrary(settings, defaultLibraryDir)
+  // Folders outside the library that audio may be read from (issue #13): in the app's own data folder, so a
+  // library brought from elsewhere cannot bring its own permissions along.
+  const trust = new TrustedFolders(userDataDir)
+  await trust.load()
+  const library = await openLibrary(settings, defaultLibraryDir, trust)
   // Someone coming from a version without the tutorial is not walked through what they have already done.
   await settings.upgradeOnboarding(library.snapshot())
   const secrets = new SecretStore(userDataDir, safeStorage)
@@ -206,7 +214,7 @@ async function start(): Promise<void> {
       return
     }
     event.preventDefault()
-    const writes = Promise.allSettled([library.flush(), settings.flush(), secrets.flush(), providerWindows?.settled()])
+    const writes = Promise.allSettled([library.flush(), settings.flush(), secrets.flush(), trust.flush(), providerWindows?.settled()])
     const timeout = new Promise<void>((done) => setTimeout(done, QUIT_FLUSH_TIMEOUT_MS))
     void Promise.race([writes, timeout]).then(() => {
       flushed = true
@@ -255,6 +263,17 @@ async function start(): Promise<void> {
   // before, so it does not compete with the app's own start.
   win.webContents.once('did-finish-load', () => decoder?.warm())
   app.on('will-quit', () => decoder?.dispose())
+  // Music left where the DJ keeps it (issue #13): where every file is, once the window is up; then a cheap look
+  // every few seconds at whether a drive came or went, and a full look whenever the window is returned to
+  // (a tag fixed in another program in the meantime).
+  const lookAtAudio = (look: () => Promise<void>): void => void look().catch((error: unknown) => console.warn('[main] could not check the music files', error))
+  win.webContents.once('did-finish-load', () => lookAtAudio(() => library.refreshAudio()))
+  app.on('browser-window-focus', (_event, focused) => {
+    if (focused === mainWindow) lookAtAudio(() => library.refreshAudio())
+  })
+  const driveWatch = setInterval(() => lookAtAudio(() => library.refreshDrives()), DRIVE_WATCH_MS)
+  driveWatch.unref()
+  app.on('will-quit', () => clearInterval(driveWatch))
   reportRecovery(library)
   if (library.swept.orphanFolders > 0 || library.swept.tempFiles > 0) {
     console.warn(

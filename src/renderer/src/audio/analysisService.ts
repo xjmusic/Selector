@@ -512,8 +512,11 @@ const failedAttempts = new Map<RecordId, string>()
  */
 const failedForGood = (record: SelectorRecord): boolean => record.analysisError !== undefined && record.analysisError.audioImportedAt === record.audio?.importedAt
 
+/** Its file was left where the DJ keeps it and cannot be read right now (issue #13): nothing to analyse until it is back. */
+const audioUnavailable = (recordId: RecordId): boolean => useLibrary.getState().library.audioStatus?.[recordId] !== undefined
+
 const waitsForBackground = (record: SelectorRecord): boolean =>
-  analysisNeedOf(record) !== 'none' && !failedForGood(record) && failedAttempts.get(record.id) !== analysisAttemptKey(record)
+  analysisNeedOf(record) !== 'none' && !failedForGood(record) && failedAttempts.get(record.id) !== analysisAttemptKey(record) && !audioUnavailable(record.id)
 
 /** Whether the background queue will get to this record by itself. For the "Queued" label of a row. */
 export function isQueuedForAnalysis(record: SelectorRecord): boolean {
@@ -557,6 +560,18 @@ async function pumpBackground(): Promise<void> {
       } catch (error) {
         // The error is on the record's job state for the UI; one automatic attempt per audio file and grid is enough.
         failedAttempts.set(record.id, attempt)
+        // A file left in place whose drive was pulled, or that was moved, mid-read: that is not a file that cannot be
+        // read. Nothing is written down, and the record is tried again when the file is back.
+        if (record.audio?.storage === 'referenced') {
+          const snapshot = await window.selector.library.refreshAudio().catch(() => null)
+          if (snapshot?.audioStatus?.[record.id] !== undefined) {
+            useLibrary.getState().setLibrary(snapshot)
+            failedAttempts.delete(record.id)
+            setJob(record.id, { phase: 'done', progress: 1 })
+            batchDone += 1
+            continue
+          }
+        }
         // Written down so the row still says why after a restart. Not for a result that was merely overtaken by new
         // audio, and best effort: main refuses it if the audio changed meanwhile, which is the right outcome too.
         if (!(error instanceof SupersededAudioError) && recordOf(record.id)?.audio?.importedAt === record.audio?.importedAt) {

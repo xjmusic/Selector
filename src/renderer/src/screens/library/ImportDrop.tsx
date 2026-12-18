@@ -88,7 +88,7 @@ export function ImportDrop() {
       <div className="drop-card">
         <Icon name="import" size={28} />
         <h2>Drop to import</h2>
-        <p className="muted">Folders and files. They are copied into your library.</p>
+        <p className="muted">Folders and files. Your originals are never changed.</p>
       </div>
     </div>
   )

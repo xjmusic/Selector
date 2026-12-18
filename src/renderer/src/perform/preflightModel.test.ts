@@ -38,6 +38,19 @@ describe('summarisePlaylist', () => {
     expect(cold.unplayable.map((u) => u.record.id)).toEqual(['w', 'u'])
   })
 
+  it('lists a record whose file is away as not playable, with what is the matter, however well prepared', () => {
+    const summary = summarisePlaylist(playlist, records, lookup, true, { a: 'offline', u: 'missing' })
+    expect(summary.prepared).toBe(2)
+    expect(summary.playable).toBe(1)
+    expect(summary.unplayable.map((u) => [u.record.id, u.reason])).toEqual([
+      ['a', 'its file is on a drive that is not connected'],
+      ['w', 'no audio file yet'],
+      ['u', 'its file is missing (moved, renamed or deleted)'],
+    ])
+    // Also before the analyses are in: it is not "unchecked", it is away.
+    expect(summarisePlaylist(playlist, records, () => null, false, { a: 'offline' }).unchecked).toBe(1)
+  })
+
   it('reports a missing analysis once the analyses have been loaded', () => {
     const loaded = summarisePlaylist(playlist, records, (id) => (id === 'a' ? a.analysis : null), true)
     expect(loaded.playable).toBe(1)

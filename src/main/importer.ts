@@ -1,9 +1,11 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
-import { basename, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { MAX_IMPORT_FILES, artworkUrl } from '@shared/ipc'
-import type { ImportProgress, ImportResult, ImportSkip, PlaylistId, RecordId, SelectorRecord } from '@shared/types'
+import type { ImportMode, ImportProgress, ImportResult, ImportSkip, PlaylistId, RecordAudio, RecordId, SelectorRecord } from '@shared/types'
 import { audioFormatOf, guessTagsFromFileName, sanitiseFileName } from './store/audioFiles'
+import { audioKeyOf, contentKeyOf } from './store/audioKey'
+import { isNetworkPath } from './store/audioLocation'
 import { readAudioTags, sniffAudio, type AudioTags } from './store/audioTags'
 import { scanSources, type ScannedFile } from './store/importScan'
 import { downloadsDirOf } from './store/keptDownloads'
@@ -21,54 +23,23 @@ const COMMIT_BATCH = 25
 const COMMIT_INTERVAL_MS = 400
 /** At most ten progress events a second reach the window, however fast the files go by. */
 const PROGRESS_INTERVAL_MS = 100
-/** Bytes hashed at each end of a file for its content key. */
-const FINGERPRINT_EDGE_BYTES = 256 * 1024
 
 const ALAC_MESSAGE = 'Apple Lossless (ALAC) cannot be played yet. Convert it to AIFF, FLAC or WAV.'
 
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+export { contentKeyOf }
 
-/**
- * Identity of a file's content for spotting a file that is already in the
- * library: its size plus a hash of its first and last 256 KiB. Reading every
- * file whole would mean gigabytes before the first copy; size and name alone
- * miss a renamed copy and confuse two files that share a name. A retagged copy
- * has a different head and counts as a new file. Good enough to skip a copy;
- * never a reason to delete anything.
- */
-export async function contentKeyOf(filePath: string, sizeBytes: number): Promise<string> {
-  const hash = createHash('sha1')
-  const handle = await fs.open(filePath, 'r')
-  try {
-    const readAt = async (position: number, length: number): Promise<void> => {
-      const buffer = Buffer.alloc(length)
-      let got = 0
-      while (got < length) {
-        const { bytesRead } = await handle.read(buffer, got, length - got, position + got)
-        if (bytesRead <= 0) break
-        got += bytesRead
-      }
-      hash.update(buffer.subarray(0, got))
-    }
-    if (sizeBytes <= 2 * FINGERPRINT_EDGE_BYTES) await readAt(0, sizeBytes)
-    else {
-      await readAt(0, FINGERPRINT_EDGE_BYTES)
-      await readAt(sizeBytes - FINGERPRINT_EDGE_BYTES, FINGERPRINT_EDGE_BYTES)
-    }
-  } finally {
-    await handle.close()
-  }
-  return `${sizeBytes}:${hash.digest('hex')}`
-}
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 export interface ImportRequest {
   importId: string
   /** Everything goes into this local playlist. Without it: one playlist per top-level folder, "Imports" for loose files. */
   playlistId?: PlaylistId
+  /** Leave each file where it is (the library only remembers it), or copy it into the library. Default: copy. */
+  mode?: ImportMode
 }
 
 type Outcome =
-  | { kind: 'staged'; staged: StagedImport; contentKey: string }
+  | { kind: 'staged'; staged: StagedImport; contentKey: string; copiedAnyway?: boolean }
   | { kind: 'link'; link: ImportLink; name: string }
   /** The same content as an earlier file of this batch, which may not be committed yet. */
   | { kind: 'repeat'; ofIndex: number; target: StagedImport['target']; name: string }
@@ -77,8 +48,9 @@ type Outcome =
 /**
  * Imports the user's own files into the library (README 7c, by hand): scan
  * what was dropped or picked, then for each audio file check what it really
- * is, read its tags, copy it into a new record folder and enter the records
- * in library.json a batch at a time.
+ * is, read its tags, copy it into a new record folder (or, when files are left
+ * where they are, only remember where it is) and enter the records in
+ * library.json a batch at a time.
  *
  * The promise an import returns never rejects because of a file. A file that
  * cannot be imported is listed in the result with the reason, and the rest of
@@ -115,8 +87,22 @@ export class Importer {
 
   private async execute(paths: readonly string[], request: ImportRequest, signal: AbortSignal): Promise<ImportResult> {
     const { importId } = request
-    const result: ImportResult = { importId, playlistIds: [], imported: [], alreadyInLibrary: [], skipped: [], cancelled: false }
+    const mode: ImportMode = request.mode ?? 'copy'
+    const result: ImportResult = { importId, playlistIds: [], imported: [], alreadyInLibrary: [], skipped: [], cancelled: false, mode }
     const libraryDir = this.library.libraryDir
+    const workStage = mode === 'reference' ? 'adding' : 'copying'
+
+    if (mode === 'reference') {
+      // What the DJ pointed at is what this installation may read audio from afterwards: a folder they dropped or
+      // picked, or the folder a loose file is in. Nothing else on the disk becomes readable by being named in a
+      // library.json.
+      const folders: string[] = []
+      for (const path of paths) {
+        const stat = await fs.stat(path).catch(() => null)
+        if (stat) folders.push(stat.isDirectory() ? resolve(path) : dirname(resolve(path)))
+      }
+      await this.library.trust.add(folders)
+    }
 
     let lastProgressAt = 0
     const progress = (update: Omit<ImportProgress, 'importId'>, force = false): void => {
@@ -141,13 +127,14 @@ export class Importer {
     // --- what is already in the library --------------------------------------
     const index = this.library.importIndex()
     const known = index.byKey
+    const knownAudio = index.byAudioKey
     const unkeyedBySize = new Map<number, { recordId: RecordId; path: string }[]>()
     for (const entry of index.unkeyed) {
       const cached = this.legacyKeys.get(entry.recordId)
       if (cached) known.set(cached, entry.recordId)
       else unkeyedBySize.set(entry.sizeBytes, [...(unkeyedBySize.get(entry.sizeBytes) ?? []), entry])
     }
-    /** Content key → index of the first file of this batch that has it. */
+    /** Content key (and audio key) → index of the first file of this batch that has it. */
     const firstInBatch = new Map<string, number>()
     /**
      * claimTurns[i] settles once files 0..i have all made (or given up) their claims on their content. Workers take
@@ -182,6 +169,7 @@ export class Importer {
       const skip = (reason: ImportSkip['reason'], detail?: string): Outcome => ({ kind: 'skip', skip: { name, reason, ...(detail ? { detail } : {}) } })
       let dir: string | undefined
       let claimed: string | undefined
+      let claimedAudio: string | undefined
       const settleTurn = passClaimTurn[fileIndex]
       const earlierTurns = fileIndex > 0 ? claimTurns[fileIndex - 1] : Promise.resolve()
       // A file passes its turn only once every file before it has passed theirs. A file that gives up early (damaged,
@@ -199,22 +187,30 @@ export class Importer {
         if (sniff.container === 'mp4' && sniff.codec === 'alac') return skip('unsupported', ALAC_MESSAGE)
 
         const contentKey = await contentKeyOf(file.path, file.sizeBytes)
+        // The audio alone, tags left out: the original of a copy that was retagged since is the same record.
+        const audioKey = await audioKeyOf(file.path)
         const target = targetOf(file)
-        const existing = await findExisting(contentKey, file.sizeBytes)
+        const existing = (await findExisting(contentKey, file.sizeBytes)) ?? (audioKey ? knownAudio.get(audioKey) : undefined)
         if (existing) {
-          // The same bytes are already in the library. Its Serato data is read here only when the record has none yet.
+          // The same audio is already in the library. Its Serato data is read here only when the record has none yet.
           const known = this.library.getRecord(existing)
           const serato = known && !known.serato ? (await readAudioTags(file.path).catch(() => undefined))?.serato : undefined
+          // Its own file was left in place and cannot be found any more: this is where it is now.
+          if (mode === 'reference' && known?.audio?.storage === 'referenced' && this.library.audioStatusOf(existing) !== undefined) {
+            await this.library.relocate(existing, file.path).catch(() => undefined)
+          }
           return { kind: 'link', link: { recordId: existing, target, ...(serato ? { serato } : {}) }, name }
         }
         // Claims are made in file order: without waiting, a later copy of the same content whose hash happened to finish
         // first would become the record, with its own name, and the folder's playlist would lose its order.
         await earlierTurns
         // Claimed synchronously after the last await above, so two workers cannot both take the same content as new.
-        const earlier = firstInBatch.get(contentKey)
+        const earlier = firstInBatch.get(contentKey) ?? (audioKey ? firstInBatch.get(audioKey) : undefined)
         if (earlier !== undefined) return { kind: 'repeat', ofIndex: earlier, target, name }
         firstInBatch.set(contentKey, fileIndex)
+        if (audioKey) firstInBatch.set(audioKey, fileIndex)
         claimed = contentKey
+        claimedAudio = audioKey ?? undefined
         passTurn()
 
         // Tags are a convenience: a reader that fails leaves the file name to go by.
@@ -223,9 +219,21 @@ export class Importer {
 
         const id = randomUUID()
         dir = this.library.recordDirOf(id)
-        const fileName = sanitiseFileName(file.path)
+        // The record's folder is made either way: the cover, the analysis and the waveform live there.
         await fs.mkdir(dir, { recursive: true })
-        await fs.copyFile(file.path, join(dir, fileName))
+        // A file on another machine is copied even when files are left in place: the library is on local disk
+        // (README 2), and a share that is slow or gone mid-set is not something to find out during a set.
+        const inPlace = mode === 'reference' && !isNetworkPath(file.path)
+        let fileName: string
+        let placement: Pick<RecordAudio, 'storage' | 'reference'> = {}
+        if (inPlace) {
+          const stat = await fs.stat(file.path)
+          fileName = basename(file.path)
+          placement = { storage: 'referenced', reference: { path: resolve(file.path), mtimeMs: stat.mtimeMs, verifiedAt: new Date().toISOString() } }
+        } else {
+          fileName = sanitiseFileName(file.path)
+          await fs.copyFile(file.path, join(dir, fileName))
+        }
         let artworkFile: string | undefined
         if (tags.artwork) {
           artworkFile = `cover.${tags.artwork.extension}`
@@ -246,16 +254,17 @@ export class Importer {
           ...(Object.keys(tagHints).length > 0 ? { tagHints } : {}),
           ...(tags.serato ? { serato: tags.serato } : {}),
           sources: [{ provider: 'local', trackId: randomUUID(), playlistIds: [] }],
-          audio: { fileName, format, sizeBytes: file.sizeBytes, importedAt: now, origin: 'manual', contentKey },
+          audio: { fileName, format, sizeBytes: file.sizeBytes, importedAt: now, origin: 'manual', contentKey, ...(audioKey ? { audioKey } : {}), ...placement },
           prep: { markers: [], confirmed: false },
           createdAt: now,
           updatedAt: now,
         }
-        return { kind: 'staged', staged: { record, target }, contentKey }
+        return { kind: 'staged', staged: { record, target }, contentKey, ...(mode === 'reference' && !inPlace ? { copiedAnyway: true } : {}) }
       } catch (error) {
         if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined)
         // Let a later copy of the same content have its own try.
         if (claimed !== undefined && firstInBatch.get(claimed) === fileIndex) firstInBatch.delete(claimed)
+        if (claimedAudio !== undefined && firstInBatch.get(claimedAudio) === fileIndex) firstInBatch.delete(claimedAudio)
         return skip('unreadable', messageOf(error))
       } finally {
         // A file that never reached its claim (damaged, unsupported, already in the library, failed) must not hold up
@@ -319,6 +328,7 @@ export class Importer {
             if (entered.has(record.id)) {
               recordOfIndex.set(i, record.id)
               result.imported.push(record.id)
+              if (outcome.copiedAnyway) result.copiedAnyway = (result.copiedAnyway ?? 0) + 1
             } else {
               result.skipped.push({ name: record.audio?.fileName ?? record.title, reason: 'unreadable', detail: 'The playlist it was going into was deleted during the import.' })
             }
@@ -356,7 +366,7 @@ export class Importer {
         const fileIndex = next++
         if (fileIndex >= total) return
         const file = files[fileIndex]
-        progress({ stage: 'copying', found: total, done, total, currentName: basename(file.path) })
+        progress({ stage: workStage, found: total, done, total, currentName: basename(file.path) })
         outcomes[fileIndex] = await importOne(file, fileIndex)
         done++
         void commitReady(false)

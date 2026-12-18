@@ -2,6 +2,8 @@ import { useState } from 'react'
 import type { ImportSkip } from '@shared/types'
 import { cancelImport, dismissImportResult, useImportJob } from '@renderer/state/importJob'
 import { Icon } from '@renderer/components/Icon'
+import { useLibrary } from '@renderer/state/library'
+import { errorMessage, toast } from '@renderer/state/toasts'
 import { REASON_LABEL, summariseImport } from './importSummary'
 import './importBanner.css'
 
@@ -33,6 +35,8 @@ export function ImportBanner() {
   const cancelling = useImportJob((s) => s.cancelling)
   const result = useImportJob((s) => s.result)
   const [detailsOpen, setDetailsOpen] = useState(false)
+  const [copying, setCopying] = useState(false)
+  const records = useLibrary((s) => s.library.records)
 
   if (importId) {
     // Until the first event the picker may still be open: say nothing yet.
@@ -41,7 +45,7 @@ export function ImportBanner() {
     const percent = progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0
     const label = scanning
       ? `Looking for music… ${progress.found} file${progress.found === 1 ? '' : 's'} found`
-      : `Importing ${Math.min(progress.done + 1, progress.total)} of ${progress.total}`
+      : `${progress.stage === 'adding' ? 'Adding' : 'Importing'} ${Math.min(progress.done + 1, progress.total)} of ${progress.total}`
     return (
       <div className="import-banner" role="status" data-testid="library-import-progress">
         <span className="spinner" />
@@ -71,14 +75,35 @@ export function ImportBanner() {
   if (!result) return null
   const summary = summariseImport(result)
   const shown = result.skipped.slice(0, MAX_DETAIL_ROWS)
+  // The choice again, for this one import, after the fact: what was left in place can still be copied.
+  const inPlace = result.imported.filter((id) => records.find((record) => record.id === id)?.audio?.storage === 'referenced')
+  const copyInstead = async (): Promise<void> => {
+    setCopying(true)
+    try {
+      const copied = await window.selector.library.copyIntoLibrary(inPlace)
+      if (copied.length === inPlace.length) toast.success(`Copied ${copied.length} file${copied.length === 1 ? '' : 's'} into your library. The originals were not touched.`)
+      else toast.info(`Copied ${copied.length} of ${inPlace.length} into your library. The rest could not be read where they are.`)
+    } catch (error) {
+      toast.error(`Could not copy into the library: ${errorMessage(error)}`)
+    } finally {
+      setCopying(false)
+    }
+  }
   return (
     <div className={`import-result is-${summary.tone}`} role="status" data-testid="library-import-summary">
       <div className="import-banner">
         <span className={`pill pill-dot ${summary.tone === 'ok' ? 'pill-ok' : 'pill-warn'}`}>{result.cancelled ? 'Cancelled' : 'Import finished'}</span>
         <span className="import-banner-text grow">
           <strong>{summary.headline}</strong>
+          {summary.placeLine && inPlace.length > 0 && <> {summary.placeLine}</>}
+          {summary.placeLine && inPlace.length === 0 && result.imported.length > 0 && <> The files are in your library.</>}
           {summary.skippedLine && <> {summary.skippedLine}</>}
         </span>
+        {inPlace.length > 0 && (
+          <button type="button" className="btn btn-sm" onClick={() => void copyInstead()} disabled={copying} title="Copy these files into the library folder. The originals stay where they are." data-testid="library-import-copy">
+            {copying && <span className="spinner" />} Copy into library instead
+          </button>
+        )}
         {result.skipped.length > 0 && (
           <button type="button" className="btn btn-sm" aria-expanded={detailsOpen} onClick={() => setDetailsOpen((open) => !open)} data-testid="library-import-details">
             {detailsOpen ? 'Hide details' : 'Details'}

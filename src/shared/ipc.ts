@@ -10,6 +10,7 @@ import type {
   AcquireStatus,
   ConnectionProvider,
   ConnectionsState,
+  ImportMode,
   ImportProgress,
   ImportResult,
   KeptDownloadInfo,
@@ -24,6 +25,7 @@ import type {
   RecordAnalysis,
   RecordAudio,
   RecordId,
+  RelocateResult,
   RemotePlaylist,
   SelectorRecord,
   Settings,
@@ -73,6 +75,11 @@ export interface ImportOptions {
   playlistId?: PlaylistId
   /** Which picker to show when `paths` is null. */
   pick?: 'files' | 'folder'
+  /**
+   * Leave the files where they are, or copy them into the library. Without it
+   * the saved setting applies, and files are copied when nothing was ever chosen.
+   */
+  mode?: ImportMode
 }
 
 /** Largest audio file `library.importBuffer` accepts: far above any real track, far below what would exhaust memory. */
@@ -228,8 +235,35 @@ export interface SelectorApi {
     listKeptDownloads(): Promise<KeptDownloadInfo[]>
     /** Stops offering the kept downloads of a record. The files stay in the downloads folder. */
     dismissKeptDownloads(recordId: RecordId): Promise<void>
-    /** Removes the record's audio file and cached analysis; the record goes back to `wanted`. */
+    /**
+     * Removes the record's audio and cached analysis; the record goes back to `wanted`. A file the library copied
+     * is deleted; a file left where the DJ keeps it is only forgotten, never touched.
+     */
     detachAudio(recordId: RecordId): Promise<void>
+    /**
+     * Copies the files of records that were left in place into the library, so they no longer depend on where the
+     * originals are. Each copy is checked before the record switches over; analysis and preparation are kept.
+     * Resolves to the records that were copied.
+     */
+    copyIntoLibrary(recordIds: RecordId[]): Promise<RecordId[]>
+    /**
+     * Shows a folder picker and looks there for the files of records whose file is missing, by content, not by
+     * name. Null if the picker was cancelled.
+     */
+    findMissingAudio(): Promise<RelocateResult | null>
+    /**
+     * Shows a file picker for one record whose file is missing. The same audio is taken at once; different audio
+     * is refused with `differentAudio`; calling again with `acceptDifferent` takes that same file, which then replaces the record's
+     * audio and its preparation has to be confirmed again. Null if the picker was cancelled.
+     */
+    locateAudio(recordId: RecordId, options?: { acceptDifferent?: boolean }): Promise<RelocateResult | null>
+    /**
+     * For a library whose records point at folders this installation was never shown (a library from another
+     * computer): asks, with a native folder picker, for a folder to allow. Null if cancelled.
+     */
+    trustAudioFolder(): Promise<LibrarySnapshot | null>
+    /** Looks again at where every file left in place is (a drive was plugged in). */
+    refreshAudio(): Promise<LibrarySnapshot>
 
     updateRecord(
       recordId: RecordId,
@@ -355,6 +389,11 @@ export const API_SHAPE = {
     'listKeptDownloads',
     'dismissKeptDownloads',
     'detachAudio',
+    'copyIntoLibrary',
+    'findMissingAudio',
+    'locateAudio',
+    'trustAudioFolder',
+    'refreshAudio',
     'updateRecord',
     'savePrep',
     'setAudioInfo',

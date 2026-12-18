@@ -7,6 +7,7 @@
  */
 import { BANDS } from '@shared/types'
 import type {
+  AudioUnavailable,
   Band,
   BandMove,
   LogEntry,
@@ -81,6 +82,8 @@ const MAX_PROMOTIONS_PER_ADVANCE = 64
 export interface SessionLibrary {
   records: readonly SelectorRecord[]
   playlists: readonly Playlist[]
+  /** Records whose file was left in place and cannot be read right now (LibrarySnapshot.audioStatus). */
+  audioStatus?: Readonly<Record<RecordId, AudioUnavailable>>
 }
 
 export interface SessionPlannerDeps {

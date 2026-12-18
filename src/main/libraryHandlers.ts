@@ -1,7 +1,8 @@
 import { dialog, shell, type OpenDialogOptions } from 'electron'
-import { AUDIO_EXTENSIONS } from '@shared/types'
+import { AUDIO_EXTENSIONS, IMPORT_MODES, type RelocateResult } from '@shared/types'
 import { REVEAL_DOWNLOADS } from '@shared/ipc'
 import { promises as fs } from 'node:fs'
+import { dirname } from 'node:path'
 import type { MainContext, NamespaceHandlers } from './context'
 import { pathExists } from './store/atomicFile'
 import { dismissKeptDownloadsOf, downloadsDirOf, forgetKeptDownload, isKeptDownload, listKeptDownloads } from './store/keptDownloads'
@@ -20,8 +21,9 @@ const AUDIO_FILTERS = [{ name: 'Audio', extensions: [...AUDIO_EXTENSIONS] }]
  * the store. File paths normally come from the pickers shown here; paths sent
  * by the renderer (drag and drop) are accepted only as sources to copy from
  * (files, or folders to search for audio files), and only what has an audio
- * extension and audio content is ever copied. The renderer can never name a
- * destination path.
+ * extension and audio content is ever copied, or, when files are left where
+ * they are, remembered and later served. The renderer can never name a
+ * destination path, and no call returns a file's bytes or lists a folder.
  */
 export function createLibraryHandlers(ctx: MainContext): NamespaceHandlers<'library'> {
   const { library, settings } = ctx
@@ -52,6 +54,9 @@ export function createLibraryHandlers(ctx: MainContext): NamespaceHandlers<'libr
     if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new ValidationError('importId must be letters, digits, "-" or "_"')
     return id
   }
+
+  /** A file offered for a record and found to be different audio, kept until the DJ says whether to take it anyway. */
+  const differentPick = new Map<string, string>()
 
   /** A non-empty list of ids of records that exist, without repeats. */
   const recordIds = (value: unknown): string[] => {
@@ -85,6 +90,12 @@ export function createLibraryHandlers(ctx: MainContext): NamespaceHandlers<'libr
         target = downloadsDirOf(library.libraryDir)
         await fs.mkdir(target, { recursive: true })
       } else if (id !== undefined && id !== null) {
+        // A file left where the DJ keeps it: that is the place to show, with the file selected.
+        const original = library.referencedPathOf(recordId(id))
+        if (original) {
+          shell.showItemInFolder(original)
+          return
+        }
         const dir = library.recordDirOf(recordId(id))
         // A record without audio has no folder yet; show the library instead of failing.
         if (await pathExists(dir)) target = dir
@@ -148,7 +159,9 @@ export function createLibraryHandlers(ctx: MainContext): NamespaceHandlers<'libr
       } else {
         paths = asStringArray(given, 'paths', { max: 4096 }, MAX_IMPORT_SOURCES)
       }
-      return importer.run(paths, { importId: id, ...(target ? { playlistId: target } : {}) })
+      // Asked for with this import, else as last chosen; copying, as before the choice existed, when nothing was.
+      const mode = options.mode === undefined || options.mode === null ? (settings.get().importMode ?? 'copy') : asOneOf(options.mode, 'options.mode', IMPORT_MODES)
+      return importer.run(paths, { importId: id, mode, ...(target ? { playlistId: target } : {}) })
     },
     cancelImport: async (id) => {
       importer.cancel(importId(id))
@@ -174,6 +187,12 @@ export function createLibraryHandlers(ctx: MainContext): NamespaceHandlers<'libr
       }
       // Decided before the attach: afterwards the question would be asked of a library that has already changed.
       const kept = await isKeptDownload(library.libraryDir, path)
+      // A download the app kept is always taken into the library: the kept copy is deleted afterwards, and a
+      // record must never point at a file that is about to go.
+      if (!kept && settings.get().importMode === 'reference') {
+        await library.trust.add([dirname(path)])
+        return library.attachReference(target, path)
+      }
       const record = await library.attachAudio(target, path)
       // The library now holds its own copy, so the one kept for a manual attach has done its job. Failing to
       // remove it must not turn a successful attach into an error; it is merely offered again.
@@ -190,6 +209,50 @@ export function createLibraryHandlers(ctx: MainContext): NamespaceHandlers<'libr
     },
 
     detachAudio: (id) => library.detachAudio(recordId(id)),
+
+    copyIntoLibrary: (ids) => library.consolidate(recordIds(ids)),
+
+    findMissingAudio: async () => {
+      const picked = await showOpenDialog({ title: 'Where is the music now?', properties: ['openDirectory', 'multiSelections'] })
+      if (picked.canceled || picked.filePaths.length === 0) return null
+      // Chosen in a native dialog: these are folders the DJ wants music read from (the store trusts them).
+      return library.findMissing(picked.filePaths)
+    },
+
+    locateAudio: async (id, rawOptions) => {
+      const target = recordId(id)
+      const acceptDifferent = rawOptions !== undefined && rawOptions !== null && asObject(rawOptions, 'options').acceptDifferent === true
+      // Only a file this DJ picked a moment ago, in the dialog below, can be accepted as different audio.
+      let path = acceptDifferent ? differentPick.get(target) : undefined
+      differentPick.delete(target)
+      if (!path) {
+        const picked = await showOpenDialog({ title: "Where is this record's file now?", filters: AUDIO_FILTERS, properties: ['openFile'] })
+        const first = picked.filePaths[0]
+        if (picked.canceled || !first) return null
+        path = first
+      }
+      await library.trust.add([dirname(path)])
+      const outcome = await library.relocate(target, path, acceptDifferent)
+      if (outcome === 'different') {
+        differentPick.set(target, path)
+        const result: RelocateResult = { found: [], stillMissing: [target], differentAudio: true }
+        return result
+      }
+      return { found: [target], stillMissing: [] }
+    },
+
+    trustAudioFolder: async () => {
+      const picked = await showOpenDialog({ title: 'Allow XJ Selector to read music from this folder', properties: ['openDirectory', 'multiSelections'] })
+      if (picked.canceled || picked.filePaths.length === 0) return null
+      await library.trust.add(picked.filePaths)
+      await library.refreshAudio()
+      return library.snapshot()
+    },
+
+    refreshAudio: async () => {
+      await library.refreshAudio()
+      return library.snapshot()
+    },
     updateRecord: (id, patch) => library.updateRecord(recordId(id), asObject(patch, 'patch')),
     savePrep: (id, prep) => library.savePrep(recordId(id), prep),
     setAudioInfo: (id, info, audioImportedAt) => library.setAudioInfo(recordId(id), asObject(info, 'info'), audioImportedAt),
