@@ -42,7 +42,7 @@ function PlayArt() {
 }
 
 const PANELS: { title: string; text: string; art: () => ReactElement }[] = [
-  { title: 'Import your music', text: 'Drop a folder or files. They are copied into your library and analysed automatically.', art: ImportArt },
+  { title: 'Import your music', text: 'Drop a folder or files. They can stay where they are, and are analysed automatically.', art: ImportArt },
   {
     title: 'Prepare each record',
     text: 'Tag your favourite part: the Prime Drop. XJ Selector suggests the drops and breaks; you check the grid by ear and confirm. About a minute a record.',

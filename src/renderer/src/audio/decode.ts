@@ -421,7 +421,7 @@ export async function loadRecordAudioHere(
     if (!response.ok) {
       throw new Error(
         response.status === 404
-          ? `${name.charAt(0).toUpperCase()}${name.slice(1)} has no audio file in the library.`
+          ? `${name.charAt(0).toUpperCase()}${name.slice(1)} has no audio file that can be read right now: none is attached, or its drive is not connected, or the file was moved.`
           : `Could not read the audio file of ${name} (status ${response.status}).`,
       )
     }

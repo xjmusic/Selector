@@ -11,6 +11,7 @@ import { PerformScreen } from './perform/PerformScreen'
 import { PrepareScreen } from './prepare/PrepareScreen'
 import { ConnectionsScreen } from './screens/connections/ConnectionsScreen'
 import { ImportDrop } from './screens/library/ImportDrop'
+import { ImportChoiceDialog } from './screens/library/ImportChoiceDialog'
 import { runImport } from './screens/library/importFlow'
 import { LibraryScreen } from './screens/library/LibraryScreen'
 import { SettingsScreen } from './screens/settings/SettingsScreen'
@@ -176,6 +177,7 @@ export function App() {
           <Main />
         </main>
         <ImportDrop />
+        <ImportChoiceDialog />
         <CoachLayer />
         <WelcomeFlow />
         <Toasts />

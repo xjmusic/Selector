@@ -27,6 +27,15 @@ describe('summariseImport', () => {
     expect(all.tone).toBe('warn')
   })
 
+  it('says where the files of what arrived are now', () => {
+    expect(summariseImport({ imported: ids(3), skipped: [], cancelled: false, mode: 'reference' }).placeLine).toBe('The files stay where they are.')
+    expect(summariseImport({ imported: ids(3), skipped: [], cancelled: false, mode: 'copy' }).placeLine).toBe('The files were copied into your library.')
+    expect(summariseImport({ imported: ids(3), skipped: [], cancelled: false, mode: 'reference', copiedAnyway: 1 }).placeLine).toBe('The files stay where they are. 1 on a network share was copied into your library.')
+    expect(summariseImport({ imported: ids(2), skipped: [], cancelled: false, mode: 'reference', copiedAnyway: 2 }).placeLine).toBe('They are on a network share, so they were copied into your library.')
+    // Nothing arrived: there is no place to speak of.
+    expect(summariseImport({ imported: [], skipped: skip('duplicate', 2), cancelled: false, mode: 'reference' }).placeLine).toBeUndefined()
+  })
+
   it('counts the one line that stands for everything a cancel left out', () => {
     const summary = summariseImport({ imported: ids(40), skipped: [{ name: '460 files', reason: 'cancelled', count: 460 }, ...skip('damaged')], cancelled: true })
     expect(summary.headline).toBe('Import cancelled. 40 imported before that.')

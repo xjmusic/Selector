@@ -394,6 +394,12 @@
   --pill-bg: var(--warn-dim);
 }
 
+/* A drive that is not plugged in: nothing is wrong, it is only away. */
+.pill-offline {
+  --pill-fg: var(--text-3);
+  --pill-bg: var(--surface-3);
+}
+
 .pill-danger {
   --pill-fg: var(--danger);
   --pill-bg: var(--danger-dim);
@@ -749,4 +755,31 @@
 .diagnostics-counters {
   margin: 0;
   padding-left: var(--space-4);
+}
+
+/* One of a few exclusive options, each with a sentence under it (where music lives, issue #13). */
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  cursor: pointer;
+  min-width: 0;
+}
+
+.choice.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+
+.choice > input {
+  flex: none;
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+
+.choice-compact {
+  padding: var(--space-3);
 }

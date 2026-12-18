@@ -28,8 +28,11 @@ import { WorkflowGuide } from './WorkflowGuide'
 import { KeptDownloads } from './KeptDownloads'
 import { DemoJobBanner } from './DemoJobBanner'
 import { ImportBanner } from './ImportBanner'
+import { AudioStatusBanner } from './AudioStatusBanner'
 import { AnalysisStrip } from './AnalysisStrip'
 import { runImport } from './importFlow'
+import { chooseImportMode } from '@renderer/state/importChoice'
+import { IMPORT_MODE_LABEL } from '@core/audioAvailability'
 import './smokeChecks'
 
 type Dialog =
@@ -38,6 +41,7 @@ type Dialog =
   | { kind: 'delete-playlist'; playlist: Playlist }
   | { kind: 'delete-record'; record: SelectorRecord }
   | { kind: 'detach-audio'; record: SelectorRecord }
+  | { kind: 'different-audio'; record: SelectorRecord }
   | { kind: 'add-to-playlist'; recordIds: RecordId[]; recordTitle?: string }
 
 /** In the order the work goes. "No audio" comes last and is hidden while it counts nothing (see the render). */
@@ -52,6 +56,7 @@ export function LibraryScreen() {
   const library = useLibrary((s) => s.library)
   const sync = useLibrary((s) => s.sync)
   const setLibrary = useLibrary((s) => s.setLibrary)
+  const importMode = useLibrary((s) => s.settings.importMode)
   const go = useNav((s) => s.go)
   const navPlaylistId = useNav((s) => s.playlistId)
 
@@ -162,6 +167,18 @@ export function LibraryScreen() {
       addToPlaylist: (record) => setDialog({ kind: 'add-to-playlist', recordIds: [record.id], recordTitle: record.title }),
       removeFromPlaylist: (record, from) => void removeFromPlaylist(from, [record.id]),
       retryAnalysis: (record) => void attempt('Could not analyse the file', () => retryAnalysis(record.id)),
+      locate: (record) =>
+        void attempt('Could not use that file', () => window.selector.library.locateAudio(record.id)).then((result) => {
+          if (!result) return
+          if (result.differentAudio) setDialog({ kind: 'different-audio', record })
+          else toast.success(`Found the file of "${record.title}". Its grid, labels and confirmation are as you left them.`)
+        }),
+      copyIntoLibrary: (record) =>
+        void attempt('Could not copy into the library', () => window.selector.library.copyIntoLibrary([record.id])).then((copied) => {
+          if (!copied) return
+          if (copied.length > 0) toast.success(`"${record.title}" is now in your library. The original was not touched.`)
+          else toast.info(`"${record.title}" could not be read where it is, so nothing was copied.`)
+        }),
     }),
     [go, removeFromPlaylist],
   )
@@ -226,19 +243,47 @@ export function LibraryScreen() {
       case 'detach-audio':
         return (
           <ConfirmDialog
-            title="Detach audio?"
+            title={dialog.record.audio?.storage === 'referenced' ? 'Forget audio file?' : 'Detach audio?'}
             message={
-              <p>
-                The audio file and cached analysis of <strong>{dialog.record.title}</strong> are removed from the library, and the record is left
-                without audio.
-              </p>
+              dialog.record.audio?.storage === 'referenced' ? (
+                <p>
+                  <strong>{dialog.record.title}</strong> is left without audio, and its cached analysis is removed. The file itself stays where it is:{' '}
+                  <code className="selectable">{dialog.record.audio.reference?.path}</code>
+                </p>
+              ) : (
+                <p>
+                  The audio file and cached analysis of <strong>{dialog.record.title}</strong> are removed from the library, and the record is left
+                  without audio.
+                </p>
+              )
             }
-            confirmLabel="Detach audio"
+            confirmLabel={dialog.record.audio?.storage === 'referenced' ? 'Forget audio file' : 'Detach audio'}
             danger
             onClose={closeDialog}
             onConfirm={() => {
               closeDialog()
               void attempt('Could not detach the audio', () => window.selector.library.detachAudio(dialog.record.id))
+            }}
+          />
+        )
+      case 'different-audio':
+        return (
+          <ConfirmDialog
+            title="This is different audio"
+            message={
+              <p>
+                The file you chose does not sound like the one <strong>{dialog.record.title}</strong> was prepared with. Use it anyway? Its grid and
+                labels are kept, but they were made for the other audio: you will need to check them and confirm the record again.
+              </p>
+            }
+            confirmLabel="Use this file"
+            focusCancel
+            onClose={closeDialog}
+            onConfirm={() => {
+              closeDialog()
+              void attempt('Could not use that file', () => window.selector.library.locateAudio(dialog.record.id, { acceptDifferent: true })).then((result) => {
+                if (result?.found.length) toast.info(`"${dialog.record.title}" now plays that file. Check its grid and confirm it again.`)
+              })
             }}
           />
         )
@@ -268,7 +313,8 @@ export function LibraryScreen() {
               <p>
                 <strong>{dialog.record.title}</strong>
                 {dialog.record.artists.length > 0 && ` by ${dialog.record.artists.join(', ')}`} is removed from the library
-                {dialog.record.audio ? ', together with its audio file and all preparation work.' : '.'} If a synced playlist still contains it, the next
+                {!dialog.record.audio ? '.' : dialog.record.audio.storage === 'referenced' ? ', together with all preparation work. The audio file stays where it is.' : ', together with its audio file and all preparation work.'}{' '}
+                If a synced playlist still contains it, the next
                 sync brings it back without audio.
               </p>
             }
@@ -411,6 +457,12 @@ export function LibraryScreen() {
             actions={[
               { label: 'Add files…', hint: `${shortcut}O`, onSelect: () => importMusic('files'), disabled: importing },
               { label: 'Add folder…', hint: `${shortcut}Shift+O`, onSelect: () => importMusic('folder'), disabled: importing },
+              // Where the files end up, and the way to decide otherwise before the next import.
+              {
+                label: importMode ? `${IMPORT_MODE_LABEL[importMode]}: change…` : 'Leave files in place or copy them…',
+                onSelect: () => void chooseImportMode(),
+                separated: true,
+              },
             ]}
           />
           {playlist && (
@@ -459,6 +511,7 @@ export function LibraryScreen() {
 
         <DemoJobBanner />
         <ImportBanner />
+        <AudioStatusBanner />
         <AnalysisStrip />
         <KeptDownloads />
 

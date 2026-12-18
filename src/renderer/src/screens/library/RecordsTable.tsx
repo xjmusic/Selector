@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import type { AcquireStatus, Playlist, RecordId, SelectorRecord } from '@shared/types'
 import { isTooShortToMix, tooShortMessage } from '@core/structure'
+import { UNAVAILABLE_ADVICE, UNAVAILABLE_LABEL } from '@core/audioAvailability'
 import {
   displayBpmOf,
   formatBpm,
@@ -36,6 +37,10 @@ export interface RecordActions {
   removeFromPlaylist(record: SelectorRecord, playlist: Playlist): void
   /** Forgets a failed analysis and tries the file again. */
   retryAnalysis(record: SelectorRecord): void
+  /** For a record whose file was left in place and cannot be found: asks where it is now. */
+  locate(record: SelectorRecord): void
+  /** Copies a file that was left in place into the library. */
+  copyIntoLibrary(record: SelectorRecord): void
 }
 
 export interface RowSelection {
@@ -174,6 +179,9 @@ const RecordRow = memo(function RecordRow({ record, actions, selected, onToggle,
   const status = statusOf(record)
   const markers = markerSummary(record)
   const hasAudio = !!record.audio
+  // A file left where the DJ keeps it (issue #13), and whether it can be read right now.
+  const inPlace = record.audio?.storage === 'referenced'
+  const unavailable = useLibrary((s) => s.library.audioStatus?.[record.id])
   const analysis = analysisViewOf(record, job, queueActive)
   const bpm = displayBpmOf(record)
   const tagBpm = tagBpmHintOf(record)
@@ -187,10 +195,12 @@ const RecordRow = memo(function RecordRow({ record, actions, selected, onToggle,
     ...(analysis?.kind === 'failed' ? [{ label: 'Try analysing again', onSelect: () => actions.retryAnalysis(record) }] : []),
     { label: hasAudio ? 'Replace audio file…' : 'Attach file…', onSelect: () => actions.attach(record) },
     { label: 'Prepare', onSelect: () => actions.prepare(record), disabled: !hasAudio },
+    ...(inPlace && unavailable && unavailable !== 'untrusted' ? [{ label: 'Locate file…', onSelect: () => actions.locate(record) }] : []),
+    ...(inPlace && !unavailable ? [{ label: 'Copy into library', onSelect: () => actions.copyIntoLibrary(record) }] : []),
     { label: 'Add to playlist…', onSelect: () => actions.addToPlaylist(record), separated: true },
     ...(removableFrom ? [{ label: 'Remove from this playlist', onSelect: () => actions.removeFromPlaylist(record, removableFrom) }] : []),
     { label: 'Reveal in folder', onSelect: () => actions.reveal(record), separated: true },
-    { label: 'Detach audio…', onSelect: () => actions.detach(record), disabled: !hasAudio },
+    { label: inPlace ? 'Forget audio file…' : 'Detach audio…', onSelect: () => actions.detach(record), disabled: !hasAudio },
     { label: 'Delete record…', onSelect: () => actions.remove(record), danger: true, separated: true },
   ]
 
@@ -209,6 +219,18 @@ const RecordRow = memo(function RecordRow({ record, actions, selected, onToggle,
 
   const statusCell = (): React.ReactNode => {
     if (acquire) return <AcquireCell status={acquire} onCancel={() => actions.cancelAcquire(record)} />
+    // Before anything else about the file: it is not there to be read, and that is not a fault of the file.
+    if (unavailable) {
+      return (
+        <span
+          className={`pill pill-dot ${unavailable === 'offline' ? 'pill-offline' : 'pill-warn'}`}
+          title={`${record.audio?.reference?.path ?? ''}\n${UNAVAILABLE_ADVICE[unavailable]}`}
+          data-testid={`record-audio-${unavailable}`}
+        >
+          {UNAVAILABLE_LABEL[unavailable]}
+        </span>
+      )
+    }
     if (analysis?.kind === 'failed') {
       return (
         <span className="pill pill-dot pill-danger" title={analysis.message} data-testid="record-analysis-failed">

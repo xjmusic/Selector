@@ -5,7 +5,7 @@
  * hundred files outlives the screen it was started from.
  */
 import { create } from 'zustand'
-import type { ImportProgress, ImportResult, PlaylistId } from '@shared/types'
+import type { ImportMode, ImportProgress, ImportResult, PlaylistId } from '@shared/types'
 import { errorMessage, toast } from './toasts'
 
 interface ImportJobState {
@@ -37,6 +37,8 @@ export interface StartImportOptions {
   playlistId?: PlaylistId
   /** Which picker to show when no paths are given. */
   pick?: 'files' | 'folder'
+  /** Leave the files where they are, or copy them into the library. Without it the main process uses the setting. */
+  mode?: ImportMode
 }
 
 /**

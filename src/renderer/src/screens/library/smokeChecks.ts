@@ -30,7 +30,7 @@ registerSmokeCheck('library-first-launch', async () => {
     // Your own music first: the drop zone and its two pickers, then the demo crate.
     const zone = await smokeWaitFor('the drop zone of the empty library', () => document.querySelector<HTMLElement>('[data-testid="library-dropzone"]'))
     smokeAssert(zone.textContent?.includes('Drop a folder or files here'), `the drop zone reads "${zone.textContent}"`)
-    smokeAssert(zone.textContent?.includes('Copied into your library'), 'the drop zone does not say that files are copied')
+    smokeAssert(zone.textContent?.includes('your originals are never changed'), 'the drop zone does not say that the originals are left alone')
     for (const id of ['library-choose-files', 'library-choose-folder', 'library-import']) {
       smokeAssert(document.querySelector(`[data-testid="${id}"]`), `the empty library has no ${id} control`)
     }

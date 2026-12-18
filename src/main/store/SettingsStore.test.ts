@@ -73,6 +73,20 @@ describe('SettingsStore', () => {
     expect('lastPlaylistId' in (await store.set({ lastPlaylistId: null as unknown as string }))).toBe(false)
   })
 
+  it('remembers where added music should live, and can be made to ask again', async () => {
+    const store = await open()
+    // Nothing is assumed for the DJ: the first import asks.
+    expect(store.get().importMode).toBeUndefined()
+    expect((await store.set({ importMode: 'reference' })).importMode).toBe('reference')
+    expect((await open()).get().importMode).toBe('reference')
+    expect((await store.set({ importMode: 'copy' })).importMode).toBe('copy')
+    await expect(store.set({ importMode: 'move' as never })).rejects.toThrow(/importMode must be one of: reference, copy/)
+    expect('importMode' in (await store.set({ importMode: null as never }))).toBe(false)
+    // A hand-edited value that is neither is dropped, not obeyed.
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ settings: { importMode: 'symlink' } }))
+    expect((await open()).get().importMode).toBeUndefined()
+  })
+
   it('sanitises a hand-edited file instead of failing', async () => {
     writeFileSync(
       join(dir, 'settings.json'),

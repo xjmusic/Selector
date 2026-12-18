@@ -1,6 +1,7 @@
 /** What the pre-flight panel says about a playlist before a session starts (README 7, 9). */
 import { playabilityOf, recordStatus } from '@core/structure'
-import type { Playlist, RecordAnalysis, RecordId, SelectorRecord } from '@shared/types'
+import { UNAVAILABLE_REASON } from '@core/audioAvailability'
+import type { AudioUnavailable, Playlist, RecordAnalysis, RecordId, SelectorRecord } from '@shared/types'
 
 export interface UnplayableRecord {
   record: SelectorRecord
@@ -30,6 +31,8 @@ export function summarisePlaylist(
   records: readonly SelectorRecord[],
   getAnalysis: (recordId: RecordId) => RecordAnalysis | null | undefined,
   analysesLoaded: boolean,
+  /** Records whose file was left in place and cannot be read right now (LibrarySnapshot.audioStatus). */
+  audioStatus: Readonly<Record<RecordId, AudioUnavailable>> = {},
 ): PlaylistSummary {
   const byId = new Map(records.map((record) => [record.id, record]))
   const summary: PlaylistSummary = { playlist, total: 0, prepared: 0, playable: 0, unchecked: 0, unplayable: [] }
@@ -39,6 +42,12 @@ export function summarisePlaylist(
     summary.total += 1
     const prepared = recordStatus(record) === 'prepared'
     if (prepared) summary.prepared += 1
+    // A prepared record whose drive is unplugged is prepared, and not playable tonight: said before anything else.
+    const unavailable = audioStatus[id]
+    if (unavailable) {
+      summary.unplayable.push({ record, reason: UNAVAILABLE_REASON[unavailable] })
+      continue
+    }
     const analysis = getAnalysis(id)
     if (prepared && !analysis && !analysesLoaded) {
       summary.unchecked += 1

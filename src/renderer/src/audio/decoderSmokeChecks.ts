@@ -89,7 +89,7 @@ registerSmokeCheck(
           () => 'decoded',
           (error: unknown) => (error instanceof Error ? error.message : String(error)),
         )
-      smokeAssert(missing === '"Nothing Here" has no audio file in the library.', `a missing file gave: ${missing}`)
+      smokeAssert(missing.startsWith('"Nothing Here" has no audio file that can be read right now'), `a missing file gave: ${missing}`)
 
       // A helper that crashes mid-job: an error for the caller, and the next job runs in a new helper.
       const crashed = await client

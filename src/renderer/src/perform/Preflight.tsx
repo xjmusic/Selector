@@ -164,7 +164,7 @@ export function Preflight() {
   const demoProgress = useDemoJob((s) => s.progress)
   const demo = demoRunning ? (demoProgress ?? 'starting') : null
 
-  const coarse = useMemo(() => library.playlists.map((playlist) => summarisePlaylist(playlist, library.records, getAnalysisCached, false)), [library])
+  const coarse = useMemo(() => library.playlists.map((playlist) => summarisePlaylist(playlist, library.records, getAnalysisCached, false, library.audioStatus)), [library])
   const selectedId = chosen && library.playlists.some((p) => p.id === chosen) ? chosen : defaultPlaylistId(coarse, navPlaylistId, settings.lastPlaylistId)
   const selected = library.playlists.find((p) => p.id === selectedId)
 
@@ -183,7 +183,7 @@ export function Preflight() {
   }, [selected])
 
   const loaded = selected !== undefined && loadedFor === selected.id
-  const summary = selected ? summarisePlaylist(selected, library.records, getAnalysisCached, loaded) : null
+  const summary = selected ? summarisePlaylist(selected, library.records, getAnalysisCached, loaded, library.audioStatus) : null
   const openInPrepare = usePrepare((s) => s.recordId)
   const [quickAsk, setQuickAsk] = useState(false)
   // The footer repeats "Accept suggestions" only once the box that explains it has scrolled out of view.

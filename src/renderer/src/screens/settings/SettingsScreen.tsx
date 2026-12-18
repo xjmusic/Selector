@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from 'react'
-import { DEFAULT_SETTINGS, type Settings } from '@shared/types'
+import { DEFAULT_SETTINGS, IMPORT_MODES, type Settings } from '@shared/types'
+import { IMPORT_MODE_HINT, IMPORT_MODE_LABEL } from '@core/audioAvailability'
 import { countStatuses, useLibrary } from '@renderer/state/library'
 import { attempt, toast } from '@renderer/state/toasts'
 import { Icon } from '@renderer/components/Icon'
@@ -143,6 +144,7 @@ export function SettingsScreen() {
   }, [])
 
   const prepared = countStatuses(records).prepared
+  const referencedCount = records.filter((record) => record.audio?.storage === 'referenced').length
   const excluded = excludedCount(settings.recentExclusionRatio, prepared)
   const atDefaults = (Object.keys(SETTING_LIMITS) as NumericSetting[]).every((key) => settings[key] === DEFAULT_SETTINGS[key])
 
@@ -255,7 +257,7 @@ export function SettingsScreen() {
               <div className="field">
                 <span className="field-label">Library folder</span>
                 <code className="selectable library-dir">{libraryDir || 'Unknown'}</code>
-                <span className="field-hint">Records, audio files, preparation and cached analysis all live here.</span>
+                <span className="field-hint">Records, preparation, cached analysis and the audio files you chose to copy all live here.</span>
               </div>
               <div className="row">
                 <button type="button" className="btn" onClick={() => void chooseDir()} disabled={moving}>
@@ -264,6 +266,23 @@ export function SettingsScreen() {
                 <button type="button" className="btn btn-ghost" onClick={() => void attempt('Could not open the folder', () => window.selector.library.reveal())}>
                   <Icon name="external" /> Reveal in file manager
                 </button>
+              </div>
+              <div className="field" role="radiogroup" aria-label="When adding music" data-testid="settings-import-mode">
+                <span className="field-label">When adding music</span>
+                {IMPORT_MODES.map((mode) => (
+                  <label key={mode} className={`choice choice-compact${settings.importMode === mode ? ' is-selected' : ''}`}>
+                    <input type="radio" name="settings-import-mode" value={mode} checked={settings.importMode === mode} onChange={() => void save({ importMode: mode })} />
+                    <span className="col gap-1">
+                      <span>{IMPORT_MODE_LABEL[mode]}</span>
+                      <span className="field-hint">{IMPORT_MODE_HINT[mode]}</span>
+                    </span>
+                  </label>
+                ))}
+                <span className="field-hint">
+                  {settings.importMode
+                    ? `Applies to music you add from now on.${referencedCount > 0 ? ` ${referencedCount} of your records ${referencedCount === 1 ? 'plays' : 'play'} from where the file is; "Copy into library" in the Library takes a copy of any of them.` : ''}`
+                    : 'Not chosen yet: you will be asked the first time you add music.'}
+                </span>
               </div>
             </div>
           </section>

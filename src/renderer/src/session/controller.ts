@@ -17,6 +17,7 @@
  */
 import { SessionPlanner } from '@core/session'
 import { playabilityOf } from '@core/structure'
+import { UNAVAILABLE_REASON } from '@core/audioAvailability'
 import type { CommandResult, SessionLibrary } from '@core/session'
 import { masterBeatOf, mixOutEndMasterBeat, playStartMasterBeat, playableEndMasterBeat, playableEndRecordBeat, recordBeatOf } from '@core/timeline'
 import type {
@@ -434,6 +435,12 @@ export class SessionController {
   private pinned = new Map<RecordId, RecordAnalysis>()
   /** Records whose audio could not be prepared this session. The planner is told to leave them out. */
   private readonly quarantine = new Map<RecordId, Quarantined>()
+  /**
+   * Records left out because their file, left where the DJ keeps it, cannot be read right now (a drive that is
+   * not connected, a file that was moved). Kept apart from the quarantine: these come back by themselves the
+   * moment the file does, whatever was tried before.
+   */
+  private readonly unavailable = new Map<RecordId, string>()
   /** Plays whose record was found deleted or unplayable in the library, so each is dealt with (and logged) once. */
   private readonly vanished = new Set<PlayId>()
 
@@ -751,6 +758,8 @@ export class SessionController {
         loadLeadBeats: this.loadLeadBeats(),
       })
       for (const [recordId, entry] of this.quarantine) planner.excludeRecord(recordId, entry.reason)
+      this.unavailable.clear()
+      this.syncAvailability(planner)
       const result = planner.start(playlistId)
       if (!result.ok) {
         releasePrimed()
@@ -968,6 +977,30 @@ export class SessionController {
   }
 
   /**
+   * Tells the planner which records cannot be read right now, and which can again. Selection, the opener and the
+   * replacement of a late deck all leave an excluded record out and say why, so a stick pulled mid-set shrinks the
+   * crate instead of stalling the set; plugged back in, its records are candidates again.
+   */
+  private syncAvailability(planner: SessionPlanner): void {
+    const status = this.deps.getLibrary().audioStatus ?? {}
+    for (const [recordId, why] of Object.entries(status)) {
+      const reason = UNAVAILABLE_REASON[why]
+      if (this.unavailable.get(recordId) === reason) continue
+      this.unavailable.set(recordId, reason)
+      // A load that failed because the file was away says nothing about the file: it gets its chance when it is back.
+      this.quarantine.delete(recordId)
+      planner.excludeRecord(recordId, reason)
+    }
+    for (const recordId of [...this.unavailable.keys()]) {
+      if (status[recordId] !== undefined) continue
+      this.unavailable.delete(recordId)
+      const held = this.quarantine.get(recordId)
+      if (held) planner.excludeRecord(recordId, held.reason)
+      else planner.includeRecord(recordId)
+    }
+  }
+
+  /**
    * Call when the library changed: the analyses of the session's playlist are
    * brought (back) into memory so newly prepared records become selectable,
    * and a record whose audio was replaced gets another chance.
@@ -982,6 +1015,7 @@ export class SessionController {
         this.planner?.includeRecord(recordId)
       }
     }
+    if (this.planner) this.syncAvailability(this.planner)
     this.reviewPlannedRecords()
     const planner = this.planner
     if (!planner || (this.status !== 'playing' && this.status !== 'preparing')) return
@@ -1363,12 +1397,16 @@ export class SessionController {
       return
     }
     track.failed = reason
-    const why = `its audio could not be prepared for playback (${reason})`
-    this.quarantine.set(track.record.id, { tag: audioTag(track.record), reason: why })
-    this.lastError = `${title} could not be prepared for playback: ${reason}`
+    // A file left where the DJ keeps it that cannot be read right now (the stick was pulled): it is left out for
+    // as long as that lasts and no longer, so it is not quarantined for the session.
+    const away = this.deps.getLibrary().audioStatus?.[track.record.id]
+    const why = away ? UNAVAILABLE_REASON[away] : `its audio could not be prepared for playback (${reason})`
+    if (away) this.unavailable.set(track.record.id, why)
+    else this.quarantine.set(track.record.id, { tag: audioTag(track.record), reason: why })
+    this.lastError = `${title} could not be prepared for playback: ${away ? why : reason}`
     const planner = this.planner
     planner?.excludeRecord(track.record.id, why)
-    this.note('warning', `${title} could not be prepared for playback (${reason}). It is left out of the selection for the rest of this session.`)
+    this.note('warning', away ? `${title} could not be loaded: ${why}. It is left out until its file is back.` : `${title} could not be prepared for playback (${reason}). It is left out of the selection for the rest of this session.`)
     track.done.resolve(false)
 
     // The upcoming record cannot be played, so the planner chooses another, even inside the lock window. The
