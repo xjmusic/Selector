@@ -578,40 +578,51 @@ machine, by the reviewer:
 | golden check (9 formats, decode and prepared deck) | identical | identical | the windowed WAV/AIFF deck in the helper against the whole decode in the app window |
 | lock-in | 2 of 3 ready | 3 of 3 ready | |
 
-## Step 5a: streaming MP3 decode with WebCodecs (`2026-12-15-windows-step5a-*.md`)
+## Step 5a: streaming MP3 decode with WebCodecs, decks converted to the device rate (`2026-12-18-windows-step5a-*.md`, 0.1.3)
 
-MP3 records are now demuxed in-house (`src/dsp/demux/mp3.ts`) and decoded by WebCodecs `AudioDecoder` in the deck
-worker. Only the part of the record the deck can play is decoded (from just before its start to its window end),
-as Float32 at the file's own rate. Every other compressed format still goes through Chromium's `decodeAudioData`.
-Same machine, crate and 15-minute session, both runs one after the other: `-before` is main (de4c961), `-after`
-is the change. Both runs predate step 4 (windowed WAV/AIFF), which was merged into this branch afterwards; the
-MP3 figures are unaffected by it, the WAV/AIFF ones are step 4's above.
+MP3 records are demuxed in-house (`src/dsp/demux/mp3.ts`) and decoded by WebCodecs `AudioDecoder` in the decode
+helper (in the app window's deck worker only when no helper can start). A deck decodes only the part it can play, at
+the file's own rate. Every deck at another rate than the device's (WAV, AIFF, and now MP3) is then converted to the
+device rate once, in the helper, by `src/dsp/resample.ts`: a 32-tap windowed sinc like Chromium's own converter. Before
+0.1.3 those decks were converted while playing by the deck's 4-point interpolator, which on 44.1 kHz audio at a 48 kHz
+device loses 0.4 dB at 10 kHz, 2 dB at 16 kHz and 3 dB at 18 kHz. Files the demuxer will not stream go to Chromium's
+decoder as before.
 
-| | before (main) | after | |
+Same machine, crate and 15-minute session, one after the other: `-before` is main at 0.1.2 (d7ea636), `-after` the
+change (2a36ad7 plus what was committed as 841b5d4). The local machine was also running a game during both runs, so
+its timings are not comparable; the nightly runs below are.
+
+| | before (0.1.2) | after | |
 |---|---|---|---|
-| median | 419 MB | 422 MB | unchanged: the decks are the same size |
-| 95th percentile | 645 MB | 639 MB | |
-| peak | 1,571 MB | 1,567 MB | both are Prepare's audition decoding the M4A record with two decks held (not MP3) |
-| time above 500 MB | 10.4% | 13.9% | which formats come up when is random (rerolls) |
-| steady state | 418 MB, decks 278 MB | 420 MB, decks 273 MB | |
-| **MP3 preparation, median added** | **540 MB** (15) | **262 MB** (18) | largest 553 → 286 MB |
-| MP3 preparation, highest renderer peak | 908 MB | 776 MB (709 MB during a blend) | |
-| MP3 preparation, time | 2.1–4.6 s | 1.3–2.6 s | |
-| decoded record handed to the stretcher | 230 MB (whole, 48 kHz) | 131–133 MB (window, 44.1 kHz) | |
-| loads through Chromium's decoder | 42 | 29 | MP3 is no longer one |
+| app window median / p95 / peak | 197 / 274 / 441 MB | 193 / 272 / 438 MB | unchanged |
+| decode helper peak, MP3 deck | 586–595 MB | 550 MB | streamed, then converted to 48 kHz |
+| decode helper peak, WAV / AIFF deck | 387–391 MB | 475 / 441 MB | the converted span is held next to the decoded one |
+| decode helper peak, M4A (the whole app's peak) | 1,185–1,188 MB | 1,188 MB | not streamed yet (#28) |
+| whole app median / peak | 492 / 1,782 MB | 511 / 1,906 MB | |
+| lock-ins ready | 3 of 3 | 3 of 3 | |
+| golden check (helper against app window, 9 formats) | identical | identical | |
 
-How to read it:
+Nightly memory job on the hosted runners (3 × 15 minutes each; run 50277761188 on main, 50284421522 on the change).
+The macOS runner's device runs at 48 kHz, so its MP3, WAV and AIFF decks are converted; the Windows and Linux runners'
+dummy devices run at 44.1 kHz, so nothing is converted there and the MP3 decks are the streamed samples themselves.
 
-- **This step removes Chromium's decoder from the MP3 path only**, so the session-wide figures barely move: the
-  peak is still a platform decode (Prepare's M4A audition, 1.1 GB of Chromium working memory) and the median is
-  still two Float32 decks. FLAC, Ogg and M4A follow in the next PRs of step 5; Int16 decks (step 6) move the median.
-- **MP3 preparations now run during blends.** A streaming decode is not a platform decode, so the ledger no longer
-  holds it back for a blend; three did, with peaks of 685–709 MB.
-- **The timeline is Chromium's, to the sample.** `pnpm verify:decode` decodes 14 files both ways (CBR, VBR, LAME
-  and no-LAME Xing headers, no header, MPEG-2 and 2.5, ID3v2 with cover art, ID3v1, a truncated download, and the
-  crate's two ten-minute MP3s): same length, 0 samples of offset, 0.00000 dB, every sample identical, and every
-  window identical to the same frames of the whole decode.
+| highest decode-helper peak | macOS (48 kHz) | Windows (44.1 kHz) | Linux (44.1 kHz) |
+|---|---|---|---|
+| MP3 | 942 → 678 MB | 570 → 414 MB | 505 → 379 MB |
+| WAV | 457 → 608 MB | 388 → 387 MB | 254 → 375 MB |
+| AIFF | 490 → 531 MB | 384 → 386 MB | 373 → 371 MB |
 
-Both runs also predate step 4b. Since that was merged into this branch, the streaming decode runs in the decode
-helper's job (src/renderer/decoder/job.ts) for every MP3 decode, like the platform decoder it replaces there, and in
-the app renderer only on the fallback path when no helper can start; these figures were not re-measured after it.
+Every run passed its gate with every lock-in ready (9 of 9 per system). The slowest preparation of a ten-minute record
+on any runner was 3.7 s (an MP3 on macOS; 3.4 s on main), under the 8 s for which Reroll and the manual pick close
+before a lock-in.
+
+**Sound.** `pnpm verify:decode` decodes 21 MP3 files both ways in the built app. Streamed, every one it accepts is
+Chromium's decode to the sample (same length, 0 samples of offset, every sample identical, every window identical to
+the whole decode); five kinds it refuses (junk or zeros before the first frame, junk between frames, joined files) go to
+Chromium's decoder, as do a Xing frame with a CRC and a VBRI header. Converted to 48 kHz, the deck's audio is compared
+with what a 0.1.2 deck played (Chromium's decode at 48 kHz): 0 samples of offset, level within 0.001 dB, and the
+difference 73.6–85.4 dB below the music (the gate is 60 dB). With the deck's 4-point interpolator instead, the same
+comparison gave 14–30 dB.
+
+The helper's free-memory gate keeps Chromium's figure for MP3 (a file the demuxer refuses still needs it); its WAV/AIFF
+row was raised to the converted decks' peaks (`src/main/deckBuilder.ts`).

@@ -171,8 +171,8 @@ async function decodeWithPlatform(bytes: ArrayBuffer): Promise<LoadedAudio> {
  * - AIFF and plain WAV go straight to the pure decoders: Chromium cannot read
  *   AIFF at all (finding that out cost a copy of the whole file each time),
  *   and for WAV it only adds a rate conversion and several working copies.
- *   Decks play audio at the file's own rate (the worklet steps through it at
- *   bufferRate / outputRate), as they always have for AIFF.
+ *   A deck's span is then converted to the device rate once while it is
+ *   prepared (`atDeckRate`, @dsp/resample; 0.1.3), at Chromium's quality.
  * - Everything else is Chromium's alone, which decodes at the device rate.
  */
 export interface DecodeOptions {
