@@ -38,6 +38,12 @@ export function parseRange(header: string | null, size: number): ByteRange | nul
 /** The part of LibraryStore the media protocol needs. */
 export interface AudioLocator {
   audioPathOf(recordId: string): string | null
+  /**
+   * The same, looking at the disk first: for audio left where the DJ keeps it, whose drive may be gone or whose
+   * file may have been written to. `version` is the `v` of the URL (the `audio.importedAt` the caller has). When
+   * present it is used instead of `audioPathOf`.
+   */
+  openAudio?(recordId: string, version?: string): Promise<string | null>
   /** Cover art stored with the record; optional so a locator that only knows audio still serves audio. */
   artworkPathOf?(recordId: string): string | null
 }
@@ -88,19 +94,21 @@ export async function serveAudio(request: Request, library: AudioLocator): Promi
 
   let recordId: string
   let host: string
+  let version: string | undefined
   try {
     const url = new URL(request.url)
     const segments = url.pathname.split('/').filter((segment) => segment !== '')
     host = url.hostname
     if ((host !== 'audio' && host !== 'art') || segments.length !== 1) return plain(404, 'Not found')
     recordId = decodeURIComponent(segments[0])
+    version = url.searchParams.get('v') ?? undefined
   } catch {
     return plain(400, 'Bad request')
   }
   if (host === 'art') return serveArtwork(request, recordId, library)
 
-  const filePath = library.audioPathOf(recordId)
-  if (!filePath) return plain(404, 'No audio for this record')
+  const filePath = library.openAudio ? await library.openAudio(recordId, version) : library.audioPathOf(recordId)
+  if (!filePath) return plain(404, 'No audio for this record, or its file cannot be read right now')
   const stat = await fs.stat(filePath).catch(() => null)
   if (!stat || !stat.isFile()) return plain(404, 'Audio file is missing from the library')
 
@@ -116,6 +124,8 @@ export async function serveAudio(request: Request, library: AudioLocator): Promi
     'Content-Type': contentTypeOf(filePath),
     'Content-Length': String(length),
     'Accept-Ranges': 'bytes',
+    // The file is the user's own and may sit anywhere on disk: it is audio of the type named here and nothing else.
+    'X-Content-Type-Options': 'nosniff',
   }
   if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`
   const status = range ? 206 : 200

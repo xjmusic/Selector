@@ -2,14 +2,16 @@ import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { promises as fs } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { MEDIA_SCHEME } from '@shared/ipc'
+import { MAX_IMPORT_FILES, MEDIA_SCHEME } from '@shared/ipc'
 import type {
+  AudioUnavailable,
   LibrarySnapshot,
   Playlist,
   PlaylistId,
   RecordAnalysis,
   RecordAudio,
   RecordId,
+  RelocateResult,
   RemoteTrack,
   SelectorRecord,
   SeratoHints,
@@ -27,8 +29,11 @@ import {
   asStringArray,
 } from '../validate'
 import { SerialQueue, backupPathOf, moveFile, pathExists, readJsonWithBackup, writeFileAtomic } from './atomicFile'
-import { audioFormatOf, guessTagsFromFileName, sanitiseFileName } from './audioFiles'
-import { readAudioTagsOfBytes } from './audioTags'
+import { audioFormatOf, guessTagsFromFileName, isAudioFileName, sanitiseFileName } from './audioFiles'
+import { audioKeyOf, contentKeyOf } from './audioKey'
+import { TrustedFolders, foldPath, isForbiddenAudioPath, isWithin, volumeRootOf } from './audioLocation'
+import { readAudioTags, readAudioTagsOfBytes, sniffAudio, type AudioTags } from './audioTags'
+import { MAX_AUDIO_FILE_BYTES, scanSources } from './importScan'
 import {
   LIBRARY_SCHEMA_VERSION,
   NewerSchemaError,
@@ -143,7 +148,44 @@ interface Transaction {
   afterCommit(task: () => Promise<void>): void
 }
 
-const emptyLibrary = (): LibraryFile => ({ schemaVersion: LIBRARY_SCHEMA_VERSION, records: [], playlists: [] })
+/** The record's audio was left where the DJ keeps it (issue #13); the library holds no copy. */
+const isReferenced = (record: SelectorRecord | undefined): record is SelectorRecord & { audio: RecordAudio & { reference: NonNullable<RecordAudio['reference']> } } =>
+  record?.audio?.storage === 'referenced' && !!record.audio.reference
+
+/**
+ * library.json says schema 2 only while it holds a record whose audio was left
+ * in place: a version of the app from before that would look for the file in
+ * the record's folder and mark every such record unreadable, so it must refuse
+ * the library instead. A library that never uses the feature stays at 1 and
+ * opens in any version.
+ */
+const schemaVersionOf = (lib: LibraryFile): number => (lib.records.some((record) => record.audio?.storage === 'referenced') ? LIBRARY_SCHEMA_VERSION : 1)
+
+const emptyLibrary = (): LibraryFile => ({ schemaVersion: 1, records: [], playlists: [] })
+
+/** Where a file left in place was found, or why it cannot be read. */
+type Located = { status: 'ok'; path: string; sizeBytes: number; mtimeMs: number } | { status: AudioUnavailable; path: null }
+
+/** Size or modification time differ from what the library saw last: the file was written to since. */
+const hasChanged = (audio: RecordAudio, located: Extract<Located, { status: 'ok' }>): boolean =>
+  located.sizeBytes !== audio.sizeBytes || Math.abs(located.mtimeMs - (audio.reference?.mtimeMs ?? 0)) > 1
+
+/** What `consolidate`, `relocate` and the import need to know about a file to say whether it is the same audio. */
+interface FileKeys {
+  sizeBytes: number
+  mtimeMs: number
+  contentKey: string
+  audioKey: string | null
+}
+
+async function fileKeysOf(path: string): Promise<FileKeys> {
+  const stat = await fs.stat(path)
+  return { sizeBytes: stat.size, mtimeMs: stat.mtimeMs, contentKey: await contentKeyOf(path, stat.size), audioKey: await audioKeyOf(path) }
+}
+
+/** The same recording, whatever was done to its tags. */
+const sameAudio = (audio: RecordAudio, keys: FileKeys): boolean =>
+  (audio.audioKey !== undefined && keys.audioKey !== null && audio.audioKey === keys.audioKey) || (audio.contentKey !== undefined && audio.contentKey === keys.contentKey)
 
 const clone = <T>(value: T): T => structuredClone(value)
 
@@ -204,7 +246,7 @@ function repair(lib: LibraryFile): LibraryFile {
       source.playlistIds = Array.isArray(source.playlistIds) ? source.playlistIds.filter((id) => playlistIds.has(id)) : []
     }
   }
-  lib.schemaVersion = LIBRARY_SCHEMA_VERSION
+  lib.schemaVersion = schemaVersionOf(lib)
   return lib
 }
 
@@ -292,12 +334,24 @@ async function listFiles(root: string): Promise<Map<string, number>> {
  *   <libraryDir>/records/<recordId>/waveform.bin (see waveformCodec.ts)
  *   <libraryDir>/downloads/                      kept purchases (keptDownloads.ts); only moved along by `moveTo`
  *
+ * A record's audio is either a file in its folder ("managed") or a file left
+ * where the DJ keeps it ("referenced", issue #13). Nothing here ever writes to,
+ * moves or deletes a referenced file: the library only remembers where it is.
+ *
  * The in-memory state is replaced wholesale by each mutation and only after
  * the new library.json has been written, so a failed mutation changes nothing.
  * Emits `changed` with a fresh LibrarySnapshot after every committed mutation.
  */
 export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
   private readonly queue = new SerialQueue()
+  /** Where each referenced record's file was found when last looked at. Never written to disk. */
+  private readonly located = new Map<RecordId, Located>()
+  /** Whether each drive that referenced records live on was there when last looked at. */
+  private readonly drivesSeen = new Map<string, boolean>()
+  private refreshTail: Promise<unknown> = Promise.resolve()
+  /** Files already found to hold audio, by path, size and time, so a file is sniffed once per change. */
+  private readonly sniffed = new Map<string, boolean>()
+  private libraryRealDir: { dir: string; real: string } | null = null
 
   private constructor(
     private dir: string,
@@ -306,18 +360,23 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
     readonly recovery: LibraryRecovery,
     /** Leftovers of an interrupted earlier run that were removed on opening. */
     readonly swept: LibrarySweep,
+    /** Folders outside the library that audio may be read from. */
+    readonly trust: TrustedFolders,
   ) {
     super()
   }
 
-  /** Opens (creating if needed) the library in `libraryDir`. */
-  static async open(libraryDir: string): Promise<LibraryStore> {
+  /**
+   * Opens (creating if needed) the library in `libraryDir`. `trust` is the list of folders outside the library
+   * that audio may be read from; without one the list starts empty and lives in memory.
+   */
+  static async open(libraryDir: string, options: { trust?: TrustedFolders } = {}): Promise<LibraryStore> {
     const dir = resolve(libraryDir)
     const { state, recovery, intact } = await LibraryStore.load(dir, { resetIfUnrecoverable: true })
     // Only when library.json itself was read: after a recovery, or in a folder whose index is new, the index is no
     // authority on which record folders are abandoned, and their audio may be all that is left to rescue.
     const swept = intact ? await sweepLeftovers(dir, state) : { orphanFolders: 0, tempFiles: 0 }
-    return new LibraryStore(dir, state, recovery, swept)
+    return new LibraryStore(dir, state, recovery, swept, options.trust ?? new TrustedFolders())
   }
 
   private static async load(
@@ -365,7 +424,26 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
 
   /** A deep copy: callers may keep or modify it freely. */
   snapshot(): LibrarySnapshot {
-    return { libraryDir: this.dir, records: clone(this.state.records), playlists: clone(this.state.playlists) }
+    const audioStatus = this.audioStatus()
+    return {
+      libraryDir: this.dir,
+      records: clone(this.state.records),
+      playlists: clone(this.state.playlists),
+      ...(Object.keys(audioStatus).length > 0 ? { audioStatus } : {}),
+    }
+  }
+
+  /** Referenced records whose file cannot be read right now, and why. */
+  private audioStatus(): Record<RecordId, AudioUnavailable> {
+    const status: Record<RecordId, AudioUnavailable> = {}
+    for (const [recordId, located] of this.located) if (located.status !== 'ok') status[recordId] = located.status
+    return status
+  }
+
+  /** Why a record's file cannot be read right now; undefined when it can, or when it has not been looked at yet. */
+  audioStatusOf(recordId: RecordId): AudioUnavailable | undefined {
+    const located = this.located.get(recordId)
+    return located && located.status !== 'ok' ? located.status : undefined
   }
 
   getRecord(recordId: RecordId): SelectorRecord | undefined {
@@ -397,6 +475,11 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
     const record = this.state.records.find((r) => r.id === recordId)
     const fileName = record?.audio?.fileName
     if (!record || !fileName) return null
+    if (record.audio?.storage === 'referenced') {
+      // Where it was last found. Whether it may be served is decided by `openAudio`, which looks again.
+      const located = this.located.get(record.id)
+      return located?.status === 'ok' ? located.path : null
+    }
     // library.json can be edited or adopted from elsewhere: never let a stored name point outside the record's folder.
     if (basename(fileName) !== fileName || fileName === '.' || fileName === '..') return null
     try {
@@ -428,18 +511,21 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
    * before content keys existed, their size and audio path so a key can be
    * computed for the few whose size matches a candidate.
    */
-  importIndex(): { byKey: Map<string, RecordId>; unkeyed: { recordId: RecordId; sizeBytes: number; path: string }[] } {
+  importIndex(): { byKey: Map<string, RecordId>; byAudioKey: Map<string, RecordId>; unkeyed: { recordId: RecordId; sizeBytes: number; path: string }[] } {
     const byKey = new Map<string, RecordId>()
+    /** Keys of the audio alone: how the original of a copy that was retagged since is recognised. */
+    const byAudioKey = new Map<string, RecordId>()
     const unkeyed: { recordId: RecordId; sizeBytes: number; path: string }[] = []
     for (const record of this.state.records) {
       if (!record.audio) continue
+      if (record.audio.audioKey) byAudioKey.set(record.audio.audioKey, record.id)
       if (record.audio.contentKey) byKey.set(record.audio.contentKey, record.id)
       else {
         const path = this.audioPathOf(record.id)
         if (path) unkeyed.push({ recordId: record.id, sizeBytes: record.audio.sizeBytes, path })
       }
     }
-    return { byKey, unkeyed }
+    return { byKey, byAudioKey, unkeyed }
   }
 
   /** Resolves once every mutation queued so far has been written. */
@@ -450,6 +536,7 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
   // -------------------------------------------------------------- mutations
 
   private async persist(lib: LibraryFile, dir = this.dir): Promise<void> {
+    lib.schemaVersion = schemaVersionOf(lib)
     await writeFileAtomic(join(dir, LIBRARY_FILE), JSON.stringify(lib, null, 2), { keepBackup: true })
   }
 
@@ -481,8 +568,13 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
     for (const playlist of tx.lib.playlists) {
       if (playlist.recordIds.includes(recordId)) playlist.recordIds = playlist.recordIds.filter((id) => id !== recordId)
     }
+    // The record's folder holds what the library made (analysis, waveform, cover) and, for managed audio, its copy
+    // of the file. A file left in place is not in it, and is not touched.
     const dir = this.recordDirOf(recordId)
-    tx.afterCommit(() => removeQuietly(dir))
+    tx.afterCommit(async () => {
+      this.located.delete(recordId)
+      await removeQuietly(dir)
+    })
   }
 
   /**
@@ -814,6 +906,8 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
       return commit
     })
     await Promise.all(droppedDirs.map((dir) => removeQuietly(dir)))
+    const referenced = staged.filter(({ record }) => record.audio?.storage === 'referenced').map(({ record }) => record.id)
+    if (referenced.length > 0) await this.refreshAudio(referenced).catch(() => undefined)
     return result
   }
 
@@ -925,7 +1019,8 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
       const sizeBytes = (await fs.stat(stagedPath)).size
       return await this.mutate(async (tx) => {
         const record = requireRecord(tx.lib, recordId)
-        const previous = record.audio?.fileName
+        // Only a file the library holds itself is removed afterwards; one left in place is merely forgotten.
+        const previous = record.audio?.storage === 'referenced' ? undefined : record.audio?.fileName
         // Never reuse the name of a file already there: the renderer may still be
         // streaming the old audio (Windows would refuse the replace), and a failed
         // commit must leave that old file intact.
@@ -945,6 +1040,7 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
           if (previous && previous !== finalName && basename(previous) === previous) await removeQuietly(join(dir, previous))
           await removeQuietly(join(dir, ANALYSIS_FILE))
           await removeQuietly(join(dir, WAVEFORM_FILE))
+          this.located.delete(recordId)
         })
         return record
       })
@@ -962,7 +1058,8 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
   async detachAudio(recordId: RecordId): Promise<void> {
     return this.mutate((tx) => {
       const record = requireRecord(tx.lib, recordId)
-      const fileName = record.audio?.fileName
+      // A file left in place stays where it is: only what the library made for it goes.
+      const fileName = record.audio?.storage === 'referenced' ? undefined : record.audio?.fileName
       const dir = this.recordDirOf(recordId)
       delete record.audio
       delete record.analysisKey
@@ -975,6 +1072,7 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
         if (fileName && basename(fileName) === fileName) await removeQuietly(join(dir, fileName))
         await removeQuietly(join(dir, ANALYSIS_FILE))
         await removeQuietly(join(dir, WAVEFORM_FILE))
+        this.located.delete(recordId)
       })
     })
   }
@@ -1133,6 +1231,395 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
     })
   }
 
+  // ------------------------------------------------- audio left in place
+
+  private async isTrusted(realPath: string): Promise<boolean> {
+    if (this.libraryRealDir?.dir !== this.dir) {
+      this.libraryRealDir = { dir: this.dir, real: await fs.realpath(this.dir).catch(() => this.dir) }
+    }
+    return isWithin(this.libraryRealDir.real, realPath) || this.trust.covers(realPath)
+  }
+
+  /**
+   * Looks for a referenced record's file. The path comes out of library.json,
+   * which can be edited or brought from another computer, so every rule that
+   * decides whether the file may be read is applied here, each time:
+   * an absolute path with an audio extension and no device or stream syntax;
+   * a regular file no larger than an import would take; and its real path
+   * (links and junctions followed) inside the library or a trusted folder.
+   */
+  private async locate(record: SelectorRecord): Promise<Located> {
+    const path = record.audio?.reference?.path
+    if (!path || isForbiddenAudioPath(path) || !isAudioFileName(path)) return { status: 'untrusted', path: null }
+    const stat = await fs.stat(path).catch(() => null)
+    if (!stat || !stat.isFile()) {
+      // The drive is there and the file is not: it was moved, renamed or deleted. No drive: it is only unplugged.
+      return { status: (await pathExists(volumeRootOf(path))) ? 'missing' : 'offline', path: null }
+    }
+    const real = await fs.realpath(path).catch(() => null)
+    if (!real || !isAudioFileName(real) || stat.size > MAX_AUDIO_FILE_BYTES || !(await this.isTrusted(real))) return { status: 'untrusted', path: null }
+    return { status: 'ok', path: real, sizeBytes: stat.size, mtimeMs: stat.mtimeMs }
+  }
+
+  /**
+   * Looks again at where the files of referenced records are (all of them, or
+   * `recordIds`), and takes in what changed on disk since they were last seen:
+   *
+   * - a file that is gone is marked offline or missing; nothing is written;
+   * - a file whose tags were edited (the same audio: a title fixed elsewhere, a
+   *   cue set in Serato) keeps its analysis, waveform and preparation, and the
+   *   Serato hints are read again;
+   * - a file whose audio is different is treated as newly attached audio: its
+   *   analysis goes and its preparation has to be confirmed again.
+   *
+   * Calls run one after another. `changed` is emitted when anything differs.
+   */
+  refreshAudio(recordIds?: readonly RecordId[]): Promise<void> {
+    const run = this.refreshTail.then(() => this.refreshNow(recordIds))
+    this.refreshTail = run.catch(() => undefined)
+    return run
+  }
+
+  private async refreshNow(recordIds?: readonly RecordId[]): Promise<void> {
+    const wanted = recordIds ? new Set(recordIds) : null
+    const records = this.state.records.filter((record) => isReferenced(record) && (!wanted || wanted.has(record.id)))
+    const before = JSON.stringify(this.audioStatus())
+    const written: { recordId: RecordId; path: string; located: Extract<Located, { status: 'ok' }> }[] = []
+    const BATCH = 16
+    for (let i = 0; i < records.length; i += BATCH) {
+      await Promise.all(
+        records.slice(i, i + BATCH).map(async (record) => {
+          const located = await this.locate(record)
+          if (located.status === 'ok' && record.audio && hasChanged(record.audio, located)) written.push({ recordId: record.id, path: record.audio.reference?.path ?? '', located })
+          else this.located.set(record.id, located)
+        }),
+      )
+    }
+    if (!wanted) {
+      const known = new Set(records.map((record) => record.id))
+      for (const recordId of this.located.keys()) if (!known.has(recordId)) this.located.delete(recordId)
+      for (const record of records) {
+        const root = volumeRootOf(record.audio?.reference?.path ?? '')
+        if (!this.drivesSeen.has(root)) this.drivesSeen.set(root, await pathExists(root))
+      }
+    }
+    if (written.length > 0) await this.takeInWrittenFiles(written)
+    else if (JSON.stringify(this.audioStatus()) !== before) this.emitChanged()
+  }
+
+  private async takeInWrittenFiles(written: readonly { recordId: RecordId; path: string; located: Extract<Located, { status: 'ok' }> }[]): Promise<void> {
+    const read: { recordId: RecordId; path: string; located: Extract<Located, { status: 'ok' }>; keys: FileKeys; tags: AudioTags | null }[] = []
+    for (const entry of written) {
+      try {
+        read.push({ ...entry, keys: await fileKeysOf(entry.located.path), tags: await readAudioTags(entry.located.path).catch(() => null) })
+      } catch {
+        // It went away while being read: the next look says so.
+        this.located.set(entry.recordId, { status: 'missing', path: null })
+      }
+    }
+    await this.mutate((tx) => {
+      for (const { recordId, path, located, keys, tags } of read) {
+        const record = tx.lib.records.find((r) => r.id === recordId)
+        // Detached, relocated or copied into the library while the file was being read: not this file's business any more.
+        if (!isReferenced(record) || record.audio.reference.path !== path) continue
+        const audio = record.audio
+        const same = sameAudio(audio, keys)
+        audio.sizeBytes = keys.sizeBytes
+        audio.contentKey = keys.contentKey
+        if (keys.audioKey) audio.audioKey = keys.audioKey
+        else delete audio.audioKey
+        audio.reference = { path, mtimeMs: keys.mtimeMs, verifiedAt: new Date().toISOString() }
+        if (!same) {
+          // Different audio under the same name: everything derived from the old audio goes, as when a file is attached.
+          audio.importedAt = new Date().toISOString()
+          delete audio.durationSec
+          delete audio.sampleRate
+          delete audio.channels
+          delete record.analysisKey
+          delete record.key
+          const cover = forgetDerivedFromAudio(record)
+          record.prep.confirmed = false
+          const dir = this.recordDirOf(recordId)
+          tx.afterCommit(async () => {
+            if (cover) await removeQuietly(join(dir, cover))
+            await removeQuietly(join(dir, ANALYSIS_FILE))
+            await removeQuietly(join(dir, WAVEFORM_FILE))
+          })
+        }
+        // What the file's tags say now. Title and artists are the DJ's to keep; the hints are only ever hints.
+        if (tags) {
+          const tagHints = { ...(tags.bpm !== undefined ? { bpm: tags.bpm } : {}), ...(tags.key ? { key: tags.key.slice(0, 32) } : {}) }
+          if (Object.keys(tagHints).length > 0) record.tagHints = tagHints
+          if (tags.serato) record.serato = tags.serato
+        }
+        touch(record)
+        tx.afterCommit(async () => void this.located.set(recordId, { ...located, sizeBytes: keys.sizeBytes, mtimeMs: keys.mtimeMs }))
+      }
+    })
+  }
+
+  /**
+   * The quick look a timer can afford: whether the drives that referenced
+   * records live on have come or gone, and whether files that were missing are
+   * back. Only records on a drive whose state changed are looked at again.
+   */
+  async refreshDrives(): Promise<void> {
+    const byRoot = new Map<string, RecordId[]>()
+    for (const record of this.state.records) {
+      if (!isReferenced(record)) continue
+      const root = volumeRootOf(record.audio.reference.path)
+      byRoot.set(root, [...(byRoot.get(root) ?? []), record.id])
+    }
+    const again = new Set<RecordId>()
+    for (const [root, recordIds] of byRoot) {
+      const present = await pathExists(root)
+      if (this.drivesSeen.get(root) === present) continue
+      this.drivesSeen.set(root, present)
+      for (const recordId of recordIds) again.add(recordId)
+    }
+    for (const [recordId, located] of this.located) if (located.status === 'missing') again.add(recordId)
+    // Records never looked at (imported by another route, or the first look has not happened).
+    for (const recordIds of byRoot.values()) for (const recordId of recordIds) if (!this.located.has(recordId)) again.add(recordId)
+    if (again.size > 0) await this.refreshAudio([...again])
+  }
+
+  /**
+   * The file to serve for a record, or null. For the media protocol: unlike
+   * `audioPathOf` it looks at the disk, so a drive pulled a second ago, or a
+   * file written to since, is noticed before a byte is sent.
+   *
+   * `version` is the `audio.importedAt` the caller believes the record has (the
+   * `v` of the media URL). A file is never served under another one: if the
+   * audio turned out to be different, the caller's analysis of the old audio
+   * must not be fed the new bytes.
+   */
+  async openAudio(recordId: RecordId, version?: string): Promise<string | null> {
+    let record = this.state.records.find((r) => r.id === recordId)
+    if (!isReferenced(record)) return this.audioPathOf(recordId)
+    let located = await this.locate(record)
+    if (located.status === 'ok' && hasChanged(record.audio, located)) {
+      await this.refreshAudio([recordId])
+      record = this.state.records.find((r) => r.id === recordId)
+      if (!isReferenced(record)) return this.audioPathOf(recordId)
+      located = await this.locate(record)
+      if (located.status === 'ok' && hasChanged(record.audio, located)) return null
+    }
+    const previous = this.located.get(recordId)?.status
+    this.located.set(recordId, located)
+    if (previous !== located.status && (previous !== undefined || located.status !== 'ok')) this.emitChanged()
+    if (located.status !== 'ok') return null
+    if (version !== undefined && version !== record.audio.importedAt) return null
+    // The extension is a claim; what is served must really be audio.
+    const sniffKey = `${located.path}|${located.sizeBytes}|${located.mtimeMs}`
+    let isAudio = this.sniffed.get(sniffKey)
+    if (isAudio === undefined) {
+      isAudio = (await sniffAudio(located.path).catch(() => ({ container: null }))).container !== null
+      if (this.sniffed.size > 20_000) this.sniffed.clear()
+      this.sniffed.set(sniffKey, isAudio)
+    }
+    return isAudio ? located.path : null
+  }
+
+  /** Where a referenced record's file is right now, for showing it in the file manager; null if it cannot be found. */
+  referencedPathOf(recordId: RecordId): string | null {
+    const record = this.state.records.find((r) => r.id === recordId)
+    if (!isReferenced(record)) return null
+    const located = this.located.get(recordId)
+    return located?.status === 'ok' ? located.path : null
+  }
+
+  /**
+   * Makes a file, left where it is, the record's audio, replacing any previous
+   * audio (the counterpart of `attachAudio`, which copies). A previous copy in
+   * the library is removed; a previous file left in place is only forgotten.
+   */
+  async attachReference(recordId: RecordId, filePath: string): Promise<SelectorRecord> {
+    const source = await this.inspectSourceFile(filePath)
+    if (isInside(join(this.dir, RECORDS_DIR), source.path)) {
+      throw new ValidationError('That file is already inside the library; choose the original file instead')
+    }
+    const keys = await fileKeysOf(source.path)
+    const dir = this.recordDirOf(recordId)
+    const record = await this.mutate((tx) => {
+      const record = requireRecord(tx.lib, recordId)
+      const previous = record.audio?.storage === 'referenced' ? undefined : record.audio?.fileName
+      const now = new Date().toISOString()
+      record.audio = {
+        fileName: basename(source.path),
+        format: source.format,
+        sizeBytes: keys.sizeBytes,
+        importedAt: now,
+        origin: 'manual',
+        contentKey: keys.contentKey,
+        ...(keys.audioKey ? { audioKey: keys.audioKey } : {}),
+        storage: 'referenced',
+        reference: { path: source.path, mtimeMs: keys.mtimeMs, verifiedAt: now },
+      }
+      delete record.analysisKey
+      delete record.key
+      const cover = forgetDerivedFromAudio(record)
+      record.prep.confirmed = false
+      touch(record)
+      tx.afterCommit(async () => {
+        if (cover) await removeQuietly(join(dir, cover))
+        if (previous && basename(previous) === previous) await removeQuietly(join(dir, previous))
+        await removeQuietly(join(dir, ANALYSIS_FILE))
+        await removeQuietly(join(dir, WAVEFORM_FILE))
+      })
+      return record
+    })
+    await this.refreshAudio([recordId])
+    return record
+  }
+
+  /**
+   * Points a referenced record at where its file is now. The same audio (by
+   * content, whatever the name or the tags) is taken at once and everything
+   * the DJ did to the record is kept. Different audio is refused with
+   * `'different'` unless `acceptDifferent`, and then counts as new audio.
+   * A file that is already another record's audio is always refused.
+   */
+  async relocate(recordId: RecordId, filePath: string, acceptDifferent = false): Promise<'same' | 'different' | 'replaced'> {
+    const source = await this.inspectSourceFile(filePath)
+    const current = this.state.records.find((r) => r.id === recordId)
+    if (!current) throw new ValidationError(`Record not found: ${recordId}`)
+    if (!isReferenced(current)) throw new ValidationError('Only a record whose file was left where it is can be pointed at another file')
+    const folded = foldPath(source.path)
+    const other = this.state.records.find((r) => r.id !== recordId && isReferenced(r) && foldPath(r.audio.reference.path) === folded)
+    if (other) throw new ValidationError(`This file is already the audio of "${other.title}".`)
+    const keys = await fileKeysOf(source.path)
+    if (!sameAudio(current.audio, keys)) {
+      if (!acceptDifferent) return 'different'
+      await this.attachReference(recordId, source.path)
+      return 'replaced'
+    }
+    await this.mutate(({ lib }) => {
+      const record = requireRecord(lib, recordId)
+      if (!isReferenced(record)) throw new ValidationError('The record changed in the meantime')
+      record.audio.reference = { path: source.path, mtimeMs: keys.mtimeMs, verifiedAt: new Date().toISOString() }
+      record.audio.fileName = basename(source.path)
+      record.audio.sizeBytes = keys.sizeBytes
+      record.audio.contentKey = keys.contentKey
+      if (keys.audioKey) record.audio.audioKey = keys.audioKey
+      touch(record)
+    })
+    await this.refreshAudio([recordId])
+    return 'same'
+  }
+
+  /**
+   * Looks in `folders` for the files of referenced records that cannot be
+   * found, and points each record at its file. A file is matched by its
+   * content only (the audio key, else the whole-file key): a name and a size
+   * decide which files are read first, never which file is taken. So a renamed
+   * or retagged file is found, and a different recording under the old name is not.
+   */
+  async findMissing(folders: readonly string[], signal?: AbortSignal): Promise<RelocateResult> {
+    await this.refreshAudio()
+    const missing = this.state.records.filter((record) => isReferenced(record) && this.audioStatusOf(record.id) !== undefined)
+    if (missing.length === 0) return { found: [], stillMissing: [] }
+    const scan = await scanSources(folders, { maxFiles: MAX_IMPORT_FILES * 4, exclude: [join(this.dir, RECORDS_DIR), downloadsDirOf(this.dir)], ...(signal ? { signal } : {}) })
+    const inUse = new Set(this.state.records.filter((record) => isReferenced(record) && this.audioStatusOf(record.id) === undefined).map((record) => foldPath(record.audio?.reference?.path ?? '')))
+    const byAudioKey = new Map<string, RecordId>()
+    const byContentKey = new Map<string, RecordId>()
+    const likely = new Set<string>()
+    for (const record of missing) {
+      if (record.audio?.audioKey) byAudioKey.set(record.audio.audioKey, record.id)
+      if (record.audio?.contentKey) byContentKey.set(record.audio.contentKey, record.id)
+      likely.add(`${record.audio?.fileName.toLowerCase()}|${record.audio?.sizeBytes}`)
+    }
+    const isLikely = (file: { path: string; sizeBytes: number }): boolean => likely.has(`${basename(file.path).toLowerCase()}|${file.sizeBytes}`)
+    const candidates = [...scan.files.filter(isLikely), ...scan.files.filter((file) => !isLikely(file))]
+    const matches = new Map<RecordId, { path: string; keys: FileKeys }>()
+    for (const file of candidates) {
+      if (matches.size === missing.length || signal?.aborted) break
+      if (inUse.has(foldPath(file.path))) continue
+      const keys = await fileKeysOf(file.path).catch(() => null)
+      if (!keys) continue
+      const recordId = byContentKey.get(keys.contentKey) ?? (keys.audioKey ? byAudioKey.get(keys.audioKey) : undefined)
+      if (recordId && !matches.has(recordId)) matches.set(recordId, { path: file.path, keys })
+    }
+    if (matches.size > 0) {
+      await this.mutate(({ lib }) => {
+        for (const [recordId, { path, keys }] of matches) {
+          const record = lib.records.find((r) => r.id === recordId)
+          if (!isReferenced(record)) continue
+          record.audio.reference = { path, mtimeMs: keys.mtimeMs, verifiedAt: new Date().toISOString() }
+          record.audio.fileName = basename(path)
+          record.audio.sizeBytes = keys.sizeBytes
+          record.audio.contentKey = keys.contentKey
+          if (keys.audioKey) record.audio.audioKey = keys.audioKey
+          touch(record)
+        }
+      })
+      await this.refreshAudio([...matches.keys()])
+    }
+    const found = [...matches.keys()].filter((recordId) => this.audioStatusOf(recordId) === undefined)
+    return { found, stillMissing: missing.map((record) => record.id).filter((recordId) => !found.includes(recordId)) }
+  }
+
+  /**
+   * "Copy into library": the files of these referenced records are copied into
+   * their record folders and the records switch to the copies. Each copy is
+   * compared with its original before the switch, and the switch is one write
+   * of library.json, so a record is at every instant either wholly referenced
+   * or wholly in the library. The audio is the same, so analysis, waveform and
+   * preparation are kept. The originals are not touched. Records that are not
+   * referenced, or whose file cannot be found, are passed over.
+   */
+  async consolidate(recordIds: readonly RecordId[]): Promise<RecordId[]> {
+    const staged: { recordId: RecordId; from: string; stagedPath: string; sizeBytes: number; contentKey: string }[] = []
+    try {
+      for (const recordId of recordIds) {
+        const record = this.state.records.find((r) => r.id === recordId)
+        if (!isReferenced(record)) continue
+        const from = await this.openAudio(recordId)
+        if (!from) continue
+        const dir = this.recordDirOf(recordId)
+        await fs.mkdir(dir, { recursive: true })
+        const stagedPath = join(dir, `.incoming-${randomUUID()}`)
+        staged.push({ recordId, from: record.audio.reference.path, stagedPath, sizeBytes: 0, contentKey: '' })
+        await fs.copyFile(from, stagedPath)
+        const entry = staged[staged.length - 1]
+        entry.sizeBytes = (await fs.stat(stagedPath)).size
+        entry.contentKey = await contentKeyOf(stagedPath, entry.sizeBytes)
+        const original = await fs.stat(from)
+        if (original.size !== entry.sizeBytes || (await contentKeyOf(from, original.size)) !== entry.contentKey) {
+          throw new Error(`The copy of "${record.title}" does not match its original`)
+        }
+      }
+      if (staged.length === 0) return []
+      const placed: string[] = []
+      try {
+        return await this.mutate(async (tx) => {
+          const copied: RecordId[] = []
+          for (const entry of staged) {
+            const record = tx.lib.records.find((r) => r.id === entry.recordId)
+            // Changed under our hands (detached, relocated): its copy is a leftover, removed below.
+            if (!isReferenced(record) || record.audio.reference.path !== entry.from) continue
+            const dir = this.recordDirOf(entry.recordId)
+            const finalName = await uniqueFileName(dir, sanitiseFileName(record.audio.fileName))
+            await fs.rename(entry.stagedPath, join(dir, finalName))
+            placed.push(join(dir, finalName))
+            const { storage: _storage, reference: _reference, ...rest } = record.audio
+            const switched: SelectorRecord = record
+            switched.audio = { ...rest, fileName: finalName, sizeBytes: entry.sizeBytes, contentKey: entry.contentKey }
+            touch(switched)
+            copied.push(entry.recordId)
+            tx.afterCommit(async () => void this.located.delete(entry.recordId))
+          }
+          return copied
+        })
+      } catch (error) {
+        await Promise.all(placed.map((path) => removeQuietly(path)))
+        throw error
+      }
+    } finally {
+      // Whatever was not renamed into place is a leftover of this call.
+      await Promise.all(staged.map((entry) => removeQuietly(entry.stagedPath)))
+    }
+  }
+
   // ------------------------------------------------------------------- move
 
   /**
@@ -1166,7 +1653,12 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
         await commit?.(target)
         this.dir = target
         this.state = state
+        // A library from elsewhere names its own files: none is served until it has been looked at, against the
+        // folders this installation trusts.
+        this.located.clear()
+        this.drivesSeen.clear()
         this.emitChanged()
+        void this.refreshAudio().catch(() => undefined)
         return { snapshot: this.snapshot(), adopted: true }
       }
 

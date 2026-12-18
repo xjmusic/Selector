@@ -273,7 +273,11 @@ export function sanitiseRemoteTrack(input: unknown, index: number): RemoteTrack 
   return track
 }
 
-export const LIBRARY_SCHEMA_VERSION = 1
+/**
+ * The newest library.json this build reads. 2 = a record's audio may be a file left where the DJ keeps it
+ * (`audio.storage: 'referenced'`, issue #13); a library without such a record is still written as 1.
+ */
+export const LIBRARY_SCHEMA_VERSION = 2
 
 /** Not corruption: the file is fine, this build is just too old to read it. */
 export class NewerSchemaError extends Error {
@@ -359,6 +363,18 @@ function scrubImportFields(record: Record<string, unknown>): void {
   if (typeof record.audio === 'object' && record.audio !== null) {
     const audio = record.audio as Record<string, unknown>
     if (audio.contentKey !== undefined && !isText(audio.contentKey, 128)) delete audio.contentKey
+    if (audio.audioKey !== undefined && !isText(audio.audioKey, 128)) delete audio.audioKey
+    if (audio.storage === undefined || audio.storage === 'managed') {
+      delete audio.storage
+      delete audio.reference
+    } else {
+      // A file left in place: without a usable path there is no audio to speak of. The record keeps its grid and
+      // labels, and the file can be located again.
+      const reference = typeof audio.reference === 'object' && audio.reference !== null ? (audio.reference as Record<string, unknown>) : {}
+      const usable = audio.storage === 'referenced' && isText(reference.path, 4096) && typeof reference.mtimeMs === 'number' && Number.isFinite(reference.mtimeMs)
+      if (usable) audio.reference = { path: reference.path, mtimeMs: reference.mtimeMs, verifiedAt: isText(reference.verifiedAt, 64) ? reference.verifiedAt : '' }
+      else delete record.audio
+    }
   }
 }
 

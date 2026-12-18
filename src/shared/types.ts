@@ -49,8 +49,40 @@ export interface RecordSource {
 export type AudioFormat = 'mp3' | 'wav' | 'aiff' | 'flac' | 'm4a' | 'ogg'
 export const AUDIO_EXTENSIONS: readonly string[] = ['mp3', 'wav', 'aif', 'aiff', 'flac', 'm4a', 'aac', 'ogg']
 
+/** Where a record's audio file lives: in the record's folder of the library, or wherever the DJ keeps it. */
+export type AudioStorage = 'managed' | 'referenced'
+
+/** A file left where the DJ keeps it (issue #13). The library remembers where, and what it looked like. */
+export interface AudioReference {
+  /** Absolute path where the file was last found, in the OS's own form. */
+  path: string
+  /** Modification time last seen: together with `RecordAudio.sizeBytes`, the cheap "unchanged?" test. */
+  mtimeMs: number
+  /** ISO 8601: when the file was last found and checked. */
+  verifiedAt: string
+}
+
+/**
+ * Why a referenced record's audio cannot be read right now. Never stored: it
+ * changes when a drive is plugged in, so it travels in the snapshot.
+ */
+export type AudioUnavailable =
+  /** Its drive is not connected. */
+  | 'offline'
+  /** The drive is there, the file is not (renamed, moved, deleted). */
+  | 'missing'
+  /** The path is outside every folder this installation has been allowed to read. */
+  | 'untrusted'
+
+/** When adding music: leave each file where it is, or copy it into the library folder. */
+export type ImportMode = 'reference' | 'copy'
+export const IMPORT_MODES: readonly ImportMode[] = ['reference', 'copy']
+
 export interface RecordAudio {
-  /** File name relative to the record's folder in the library. */
+  /**
+   * managed: file name relative to the record's folder in the library.
+   * referenced: the file's own name, for display only; never joined to a folder.
+   */
   fileName: string
   format: AudioFormat
   sizeBytes: number
@@ -68,6 +100,17 @@ export interface RecordAudio {
    * the library. Absent on audio that arrived before v0.1.1 or by other routes.
    */
   contentKey?: string
+  /** Absent = 'managed'. */
+  storage?: AudioStorage
+  /** Present exactly when `storage` is 'referenced'. */
+  reference?: AudioReference
+  /**
+   * Fingerprint of the audio alone, tags left out (length of the audio plus a
+   * hash of its first and last 256 KiB): the same after a retag, which is how a
+   * title fixed in another program, or a cue set in Serato, is told from a
+   * different recording. Absent where the container could not be parsed.
+   */
+  audioKey?: string
 }
 
 /** What a file's own tags say about its tempo and key: shown beside the detected values, never used instead of them. */
@@ -271,6 +314,8 @@ export interface LibrarySnapshot {
   libraryDir: string
   records: SelectorRecord[]
   playlists: Playlist[]
+  /** Referenced records whose file cannot be read right now, and why. Absent = every file is there. */
+  audioStatus?: Record<RecordId, AudioUnavailable>
 }
 
 // ---------------------------------------------------------------------------
@@ -324,6 +369,11 @@ export interface Settings {
    * every reader must look it up and carry on without it when it is not there.
    */
   lastPlaylistId?: PlaylistId
+  /**
+   * What adding music does with the files (issue #13). Absent until the DJ has
+   * chosen: the first import asks, and the answer is kept here.
+   */
+  importMode?: ImportMode
   /**
    * The audio output chosen by the human; absent = follow the system default.
    * Device ids are only stable inside one profile (Chromium salts them), so
@@ -796,7 +846,8 @@ export interface ImportSkip {
 
 export interface ImportProgress {
   importId: string
-  stage: 'scanning' | 'copying' | 'done' | 'cancelled'
+  /** 'adding': files are being entered where they are; 'copying': they are being copied into the library. */
+  stage: 'scanning' | 'copying' | 'adding' | 'done' | 'cancelled'
   /** Audio files found so far while scanning. */
   found: number
   /** Files dealt with (imported or skipped) out of `total`. */
@@ -814,6 +865,22 @@ export interface ImportResult {
   alreadyInLibrary: RecordId[]
   skipped: ImportSkip[]
   cancelled: boolean
+  /** What this import did with the files. */
+  mode: ImportMode
+  /** How many of `imported` were copied although the import left files in place (files on a network share). */
+  copiedAnyway?: number
+}
+
+/** What looking for missing files found (`library.findMissingAudio`, `library.locateAudio`). */
+export interface RelocateResult {
+  /** Records whose file was found again. */
+  found: RecordId[]
+  /** Records still without their file. */
+  stillMissing: RecordId[]
+  /** Set when one file was offered for one record and it is different audio: nothing was changed. */
+  differentAudio?: boolean
+  /** One human sentence when something was refused. */
+  message?: string
 }
 
 export interface SyncProgress {
