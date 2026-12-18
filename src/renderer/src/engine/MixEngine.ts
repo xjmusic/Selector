@@ -153,7 +153,7 @@ export interface PrepareOptions {
 export interface MixEngineOptions {
   /** Where decoded audio comes from; defaults to the library (custom protocol). */
   /** `window`: the part of the record the deck can play; a loader may decode only that (the streaming decoder does). */
-  loadAudio?: (record: SelectorRecord, window?: DecodeWindow) => Promise<LoadedAudio>
+  loadAudio?: (record: SelectorRecord, window?: DecodeWindow, signal?: AbortSignal) => Promise<LoadedAudio>
   /**
    * The decode helper (issue #16, step 4b) that prepares decks in a process of its own: decode, cut and stretch, with
    * only the stretched deck coming back. Defaults to the app's when `loadAudio` is the default too; null (or a custom
@@ -276,7 +276,7 @@ export class MixEngine {
   private initPromise: Promise<void> | null = null
   private clock: MixClock | null = null
   private masterGain: number
-  private readonly loadAudio: (record: SelectorRecord, window?: DecodeWindow) => Promise<LoadedAudio>
+  private readonly loadAudio: (record: SelectorRecord, window?: DecodeWindow, signal?: AbortSignal) => Promise<LoadedAudio>
   private readonly decoder: DecoderClient | null
   private readonly loadWindow: ((record: SelectorRecord, window: SecondsWindow, signal: AbortSignal) => Promise<LoadedAudio>) | null
   private readonly dsp: DspClient
@@ -323,7 +323,8 @@ export class MixEngine {
     this.clockFallback = options.clockFallback ?? (() => 'none')
     this.loadAudio =
       options.loadAudio ??
-      ((record, window) => loadRecordAudio(record.id, record.audio?.importedAt, record.title, { priority: 'deck', ...decoderFactsOf(record.audio), ...(window ? { window } : {}) }))
+      ((record, window, signal) =>
+        loadRecordAudio(record.id, record.audio?.importedAt, record.title, { priority: 'deck', ...decoderFactsOf(record.audio), ...(window ? { window } : {}), ...(signal ? { signal } : {}) }))
     // A custom source of audio (the tests, the smoke checks' synthesized records) is used as given, here.
     this.decoder = options.decoder !== undefined ? options.decoder : options.loadAudio ? null : getDecoderClient()
     // A custom source of whole records (the tests, the smoke checks' synthesized audio) is not second-guessed by
@@ -966,6 +967,8 @@ export class MixEngine {
     const decoder = this.decoder
     const context = this.context
     if (!decoder?.available || !context) return null
+    // Whether the admission already took this record for Chromium's decoder (and counted it as such).
+    const admittedAsPlatform = decodesOnPlatform(record.audio?.format, recordDecodeKey(record.id, record.audio?.importedAt))
     memory.stage = 'decoding'
     memory.inHelper = true
     memory.fileBytes = 0
@@ -997,7 +1000,7 @@ export class MixEngine {
         // The helper's streaming decoder refused the file (#16, step 5): it went to Chromium's decoder there, and
         // this record's next preparation is admitted as such.
         noteStreamRefusal(recordDecodeKey(record.id, record.audio?.importedAt))
-        this.memory.countPlatformDecode()
+        if (!admittedAsPlatform) this.memory.countPlatformDecode()
         this.memory.log(`Loading "${record.title}" the slow way (unusual file: ${result.fallback}); the next record may lock in later.`)
       }
       return finishPreparedDeck(record, play, targetBpm, { span: result.span, sampleRate: result.sampleRate }, result.source)
@@ -1038,10 +1041,11 @@ export class MixEngine {
       }
     }
     memory.fileBytes = record.audio?.sizeBytes ?? 0
+    const admittedAsPlatform = decodesOnPlatform(record.audio?.format, recordDecodeKey(record.id, record.audio?.importedAt))
     // Only the part the deck can play: the streaming decoder (MP3 so far) decodes nothing else (#16, step 5).
-    const audio = await this.loadAudio(record, decodeWindowFor(record, play) ?? undefined)
+    const audio = await this.loadAudio(record, decodeWindowFor(record, play) ?? undefined, signal)
     if (audio.fallback) {
-      this.memory.countPlatformDecode()
+      if (!admittedAsPlatform) this.memory.countPlatformDecode()
       this.memory.log(`Loading "${record.title}" the slow way (unusual file: ${audio.fallback}); the next record may lock in later.`)
     }
     return audio

@@ -198,6 +198,21 @@ describe('runDecoderJob (what the decode helper does with a job)', () => {
       expect(asked[1]).toBeUndefined()
     })
 
+    it("honours a decode job's window (the app window's fallback preparation) and says where it starts", async () => {
+      const asked: (DecodeWindow | undefined)[] = []
+      const windowed = async (_job: DecoderJob, window?: DecodeWindow): Promise<LoadedAudio> => {
+        asked.push(window)
+        const whole = await load()
+        return { ...whole, channels: whole.channels.map((c) => c.slice(1000, 5000)), startFrame: 1000, totalFrames: whole.channels[0].length, decoder: 'stream' }
+      }
+      const { message } = await runDecoderJob({ kind: 'decode', priority: 'deck', ...base, window: { fromSec: 1, toSec: 2 } }, { load: windowed })
+      expect(asked).toEqual([{ fromSec: 1, toSec: 2 }])
+      expect(message.type === 'decoded' && [message.startFrame, message.channels[0].length]).toEqual([1000, 4000])
+      // The audition's Int16 copy is always the whole record.
+      await runDecoderJob({ kind: 'decode', priority: 'audition', ...base, as: 'int16', window: { fromSec: 1 } }, { load: windowed })
+      expect(asked[1]).toBeUndefined()
+    })
+
     it('passes on why a refused file went to Chromium\'s decoder', async () => {
       const refused = async (): Promise<LoadedAudio> => ({ ...(await load()), decoder: 'platform', fallback: 'free-format stream' })
       const { message } = await runDecoderJob(job, { load: refused })

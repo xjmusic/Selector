@@ -1,24 +1,13 @@
 /**
- * Smoke checks of the streaming decoder (issue #16, step 5), run inside the built app by `pnpm smoke`.
+ * Smoke check of the streaming decoder (issue #16, step 5), run inside the built app by `pnpm smoke`. (Whether this
+ * build's WebCodecs has the codecs at all is main's `codec-support` check, diagnostics/codecSupportSmokeCheck.ts.)
  *
- * - `codec-support`: the deck worker's WebCodecs can decode every codec #16 streams (MP3 now; AAC, FLAC, Vorbis and
- *   Opus in the steps after). An Electron upgrade, or a platform build, that drops one sends that format back to
- *   Chromium's whole-file decoder: this says so before a set does.
  * - `mp3-stream`: the golden test on the small fixtures (src/dsp/demux/testing/mp3Fixtures.ts): the same samples
  *   as `decodeAudioData`, at 0 offset, for whole files and for windows; and a file the demuxer refuses comes back
  *   intact for the slow path.
  */
-import { STREAM_CODECS } from '@dsp/demux/registry'
 import { registerSmokeCheck, smokeAssert } from '../smoke'
 import { getDeckDspClient } from './dspClient'
-
-registerSmokeCheck('codec-support', async () => {
-  const support = await getDeckDspClient().codecSupport(STREAM_CODECS)
-  smokeAssert(support !== null, 'the deck worker has no WebCodecs AudioDecoder')
-  const missing = STREAM_CODECS.filter((codec) => !support[codec])
-  console.info(`[stream-smoke] codec-support ${JSON.stringify(support)}`)
-  smokeAssert(missing.length === 0, `the deck worker cannot decode ${missing.join(', ')}`)
-})
 
 registerSmokeCheck(
   'mp3-stream',

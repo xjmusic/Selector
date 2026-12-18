@@ -89,6 +89,10 @@ const SPIKE_FORMAT_OF: Record<string, SpikeFormat> = { m4a: 'm4a', mp4: 'm4a', a
  *
  * WAV and AIFF are read in windows by the app's own decoders (step 4), so their peak follows the play's window, which
  * these facts do not carry: the value covers the longest window measured (the typical one is 25–35% lower).
+ * MP3 keeps Chromium's figure although the streaming decoder (#16 step 5, released in 0.1.3) holds about 30% less
+ * (Windows, ten minutes: 413–419 MB against 586–595 MB): the helper cannot know before decoding whether the demuxer
+ * will refuse the file and hand it to Chromium's whole-file decoder, which needs all of it. The memory report flags
+ * only an MP3 preparation above the estimate (scripts/memory-report.mjs, `BOUND_ONLY_FORMATS`).
  * A platform not measured (FreeBSD, …) takes the highest value of any platform; a format not known, the platform's
  * M4A value (the job's facts say "unknown is assumed large").
  */

@@ -129,10 +129,20 @@ export interface XingInfo {
   lame: { encoder: string; delay: number; padding: number } | null
 }
 
-/** The Xing/Info header (and its LAME tag) in the frame at `offset`, or null when the frame is ordinary audio. */
+/**
+ * The Xing/Info header (and its LAME tag) in the frame at `offset`, or null when the frame is ordinary audio.
+ *
+ * Refuses a frame with a CRC that carries the tag just after its side info with or without the CRC's two bytes:
+ * where FFmpeg (and so Chromium) looks for it in such a frame is not measured, and reading it at the other place
+ * would decode the Xing frame as audio and trim nothing, a shift of more than a frame the sample count cannot see.
+ */
 export function readXingHeader(bytes: Uint8Array, offset: number, header: Mp3FrameHeader): XingInfo | null {
   const end = offset + header.frameBytes
-  let p = offset + 4 + (header.crc ? 2 : 0) + header.sideInfoBytes
+  const isTag = (at: number): boolean => ['Xing', 'Info'].includes(ascii(bytes, at, 4))
+  if (header.crc && (isTag(offset + 4 + header.sideInfoBytes) || isTag(offset + 6 + header.sideInfoBytes))) {
+    throw new DemuxRefusal('a Xing/Info header in a frame with a CRC (where Chromium reads it is not verified)')
+  }
+  let p = offset + 4 + header.sideInfoBytes
   const tag = ascii(bytes, p, 4)
   if (tag !== 'Xing' && tag !== 'Info') return null
   if (p + 8 > end) return null

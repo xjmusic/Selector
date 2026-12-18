@@ -281,6 +281,8 @@ export class Audition {
         // Taken back for a deck: asked again below, once the slot is given back.
         if (!preempted) throw error
       }
+      // A file the streaming decoder refused went to Chromium's decoder, which the admission did not expect: counted.
+      if (decoded?.fallback && !platformDecode) ledger.countPlatformDecode()
       if (decoded && !stale()) mono = await monoOf(decoded.pcm, stale)
       if (decoded && (!mono || stale())) {
         discardBuffers([...decoded.pcm, decoded.scales])

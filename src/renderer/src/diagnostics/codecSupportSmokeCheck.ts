@@ -4,12 +4,12 @@
  * macOS and Linux), so an Electron upgrade that drops a codec fails a build instead of a DJ's crate.
  *
  * Two halves, both fast (a quarter of a second of audio per format, decoded in the app window; under 1 MB in all):
- * - WebCodecs: `AudioDecoder.isConfigSupported` is true for mp3, mp4a.40.2, flac, vorbis and opus. The app does not
- *   decode through WebCodecs today (that work is parked in #28), but it is the platform's own statement of which
- *   codecs its FFmpeg build carries, and the precondition for #28.
+ * - WebCodecs: `AudioDecoder.isConfigSupported` is true for mp3, mp4a.40.2, flac, vorbis and opus. MP3 decodes
+ *   through WebCodecs since 0.1.3 (#16 step 5, src/renderer/src/audio/streamDecode.ts); the other formats are #28's,
+ *   for which this is the precondition.
  * - What the app actually uses: a tiny file of each crate format (WAV, AIFF, MP3, M4A, FLAC, Ogg Vorbis, Ogg Opus;
  *   scripts/gen-codec-fixtures.mjs) decodes through the app's own decode path (`decodeAudioBytes`: the pure decoders
- *   for WAV and AIFF, Chromium's `decodeAudioData` for the rest) to a tone of the right length, level and pitch, and
+ *   for WAV and AIFF, the streaming decoder in the deck worker for MP3, Chromium's `decodeAudioData` for the rest) to a tone of the right length, level and pitch, and
  *   every format Chromium can read also decodes through a bare `decodeAudioData` (AIFF is the app's alone).
  */
 import { decodeAudioBytes, decodePcmInline } from '../audio/decode'

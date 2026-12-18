@@ -69,6 +69,18 @@ describe('demuxMp3 on the fixtures', () => {
     expect(String.fromCharCode(...bytes.subarray(bytes.length - 128, bytes.length - 125))).toBe('TAG')
     expect(stream.offsets[stream.packetCount]).toBe(bytes.length - 128)
   })
+  it('refuses a Xing frame with a CRC, wherever its tag sits', () => {
+    for (const shift of [0, 2]) {
+      const bytes = fixture('cbrLame')
+      const first = id3v2Size(bytes, 0)
+      // Clear every frame's protection bit: the stream now says it carries CRCs.
+      for (let at = first, h = readMp3FrameHeader(bytes, at); h && h.frameBytes > 0; at += h.frameBytes, h = readMp3FrameHeader(bytes, at)) bytes[at + 1] &= 0xfe
+      // The tag two bytes later, inside the (208-byte) Xing frame.
+      const frameEnd = first + (readMp3FrameHeader(bytes, first)?.frameBytes ?? 0)
+      if (shift) bytes.copyWithin(first + 4 + 32 + shift, first + 4 + 32, frameEnd - shift)
+      expect(() => demuxMp3(bytes)).toThrow(/Xing\/Info header in a frame with a CRC/)
+    }
+  })
   it('trims nothing when the Xing frame has no LAME tag (as Chromium does)', () => {
     const bytes = fixture('cbrLame')
     const at = String.fromCharCode(...bytes).indexOf('Lavc')

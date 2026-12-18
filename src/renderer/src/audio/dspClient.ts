@@ -13,7 +13,7 @@ import type { SynthOptions } from '@dsp/synth'
 import type { BeatGrid, GridSuggestion, RecordAnalysis, RecordId } from '@shared/types'
 import { discardBuffers } from './discard'
 import type { AudioFormat } from '@shared/types'
-import type { CodecSupport, DecodeResult, DecodeStreamResult, DecodeWindowResult, DspJob, DspRequest, DspResponse, DspResults, SynthResult } from './dspProtocol'
+import type { DecodeResult, DecodeStreamResult, DecodeWindowResult, DspJob, DspRequest, DspResponse, DspResults, SynthResult } from './dspProtocol'
 
 export class DspCancelledError extends Error {
   constructor(message = 'The job was cancelled.') {
@@ -148,11 +148,6 @@ export class DspClient {
    */
   decodeStream(input: { bytes: ArrayBuffer; format: AudioFormat; fromSec?: number; toSec?: number }, options: DspJobOptions = {}): Promise<DecodeStreamResult> {
     return this.enqueue({ op: 'decodeStream', ...input }, [input.bytes], options)
-  }
-
-  /** Which WebCodecs audio codecs the worker can decode; null when it has no AudioDecoder at all. */
-  codecSupport(codecs: readonly string[], options: DspJobOptions = {}): Promise<CodecSupport> {
-    return this.enqueue({ op: 'codecSupport', codecs: [...codecs] }, [], options)
   }
 
   /** Synthesizes a demo track; with `wav` the result also carries its 16-bit WAV encoding. */

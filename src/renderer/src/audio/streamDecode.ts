@@ -20,6 +20,12 @@ import type { DecodeStreamResult } from './dspProtocol'
 
 /** Chunks in the decoder's queue before feeding waits for it: enough to keep it busy, few enough to hold little. */
 const MAX_QUEUED_CHUNKS = 64
+/**
+ * How long the decoder may take to give back its last queued chunks (at most MAX_QUEUED_CHUNKS, milliseconds of work)
+ * before the decode is given up and the file goes to the slow path. The decode helper has its own job timeout; this
+ * keeps a decoder that never finishes from holding the app window's deck worker when no helper could start.
+ */
+const FLUSH_TIMEOUT_MS = 30_000
 
 export interface StreamWindow {
   /** One or two channels of record frames `[startFrame, startFrame + length)`, at `sampleRate`. */
@@ -71,19 +77,6 @@ export async function decodeStreamBytes(
   }
 }
 
-/** Which WebCodecs audio codecs this runtime can decode; null when it has no AudioDecoder at all. */
-export async function codecSupport(codecs: readonly string[]): Promise<Record<string, boolean> | null> {
-  const api = webCodecs()
-  if (!api) return null
-  const support: Record<string, boolean> = {}
-  for (const codec of codecs) {
-    // The rate and channels of the reference crate; isConfigSupported answers for the codec, not the file.
-    const answer = await api.AudioDecoder.isConfigSupported({ codec, sampleRate: 44100, numberOfChannels: 2 }).catch(() => null)
-    support[codec] = answer?.supported === true
-  }
-  return support
-}
-
 /**
  * Decodes record frames `[fromFrame, toFrame)` (clamped to the record; `toFrame` defaults to the end). Keeps at most
  * two channels. Throws when the decoder fails, or when its output does not add up to what was fed (a frame it
@@ -127,7 +120,7 @@ export async function decodeWindow(audio: DemuxedAudio, fromFrame: number, toFra
       if (decoder.decodeQueueSize > MAX_QUEUED_CHUNKS) await dequeued(decoder)
       decoder.decode(new Chunk({ type: 'key', timestamp: Math.round((audio.packetStart(i) * 1e6) / rate), data: audio.packet(i) }))
     }
-    if (!failure) await decoder.flush()
+    if (!failure) await flushWithin(decoder, FLUSH_TIMEOUT_MS)
   } catch (error) {
     failure ??= error instanceof Error ? error : new Error(String(error))
   } finally {
@@ -138,6 +131,15 @@ export async function decodeWindow(audio: DemuxedAudio, fromFrame: number, toFra
     throw new Error(`the decoder returned ${writer.received} samples for packets that hold ${plan.decoderSamples}`)
   }
   return result()
+}
+
+/** The decoder's flush, or an error once `ms` have gone by without it (the caller then closes the decoder). */
+function flushWithin(decoder: AudioDecoder, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`the decoder did not finish within ${ms / 1000} s`)), ms)
+  })
+  return Promise.race([decoder.flush(), timeout]).finally(() => clearTimeout(timer))
 }
 
 /**

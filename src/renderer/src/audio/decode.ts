@@ -109,10 +109,11 @@ export const decodePcmInline: PcmDecoder = async (bytes, format) => {
 }
 
 /** The streaming decoder. May take (detach) `bytes`; a refused file comes back in the result. */
-export type StreamDecoder = (input: { bytes: ArrayBuffer; format: AudioFormat; fromSec?: number; toSec?: number }) => Promise<DecodeStreamResult>
+export type StreamDecoder = (input: { bytes: ArrayBuffer; format: AudioFormat; fromSec?: number; toSec?: number }, signal?: AbortSignal) => Promise<DecodeStreamResult>
 
 /** The deck worker's `decodeStream`: the app window's, when it decodes itself because no helper could start. */
-const decodeStreamOffThread: StreamDecoder | null = typeof Worker === 'undefined' ? null : (input) => getDeckDspClient().decodeStream(input)
+const decodeStreamOffThread: StreamDecoder | null =
+  typeof Worker === 'undefined' ? null : (input, signal) => getDeckDspClient().decodeStream(input, signal ? { signal } : {})
 
 /**
  * The streaming decoder on the calling thread: what the decode helper uses (step 4b), as it does `decodePcmInline`.
@@ -183,6 +184,8 @@ export interface DecodeOptions {
   refetch?: () => Promise<ArrayBuffer>
   /** The streaming decoder (default: the deck worker's; the decode helper's `decodeStreamInline`); null to never stream. */
   stream?: StreamDecoder | null
+  /** Cancels the deck worker's streaming decode (a preparation that is no longer wanted). */
+  signal?: AbortSignal
 }
 
 export async function decodeAudioBytes(bytes: ArrayBuffer, what = 'audio', decodePcm: PcmDecoder = decodePcmOffThread, options: DecodeOptions = {}): Promise<LoadedAudio> {
@@ -209,7 +212,10 @@ export async function decodeAudioBytes(bytes: ArrayBuffer, what = 'audio', decod
   if (format && streamsFormat(format) && stream) {
     let result: DecodeStreamResult | null = null
     try {
-      result = await stream({ bytes, format, ...(options.window ? { fromSec: options.window.fromSec, ...(options.window.toSec !== undefined ? { toSec: options.window.toSec } : {}) } : {}) })
+      result = await stream(
+        { bytes, format, ...(options.window ? { fromSec: options.window.fromSec, ...(options.window.toSec !== undefined ? { toSec: options.window.toSec } : {}) } : {}) },
+        options.signal,
+      )
     } catch (error) {
       if (isDspCancelled(error)) throw error
       // The worker went down with the file's bytes (they were handed to it): read again for the slow path.
@@ -233,7 +239,8 @@ export async function decodeAudioBytes(bytes: ArrayBuffer, what = 'audio', decod
       fallback = result.reason
       bytes = result.bytes
     }
-    if (options.recordKey !== undefined) refusedByStream.add(options.recordKey)
+    // Only a file the demuxer refused is known to be Chromium's next time: a worker that went down may not again.
+    if (result?.kind === 'refused' && options.recordKey !== undefined) refusedByStream.add(options.recordKey)
     // A file the demuxers reject is still played, through the decoder that cannot be bounded: say so.
     console.warn(`[decode] the ${what} is decoded the slow way (whole file, Chromium's decoder): ${fallback}`)
   }
@@ -270,8 +277,8 @@ export interface LoadRecordOptions {
   facts?: DecoderJobFacts
   signal?: AbortSignal
   /**
-   * Only this part of the record is needed: honoured by the streaming decoder when the record is decoded in this
-   * window (no helper could start). The helper's `decode` job always decodes the whole record.
+   * Only this part of the record is needed: honoured by the streaming decoder, in the helper or (when no helper can
+   * start) in this window. Every other decoder returns the whole record.
    */
   window?: DecodeWindow
 }
@@ -297,6 +304,7 @@ export async function loadRecordAudio(recordId: RecordId, cacheBust?: string, ti
           contextRate: decodeSampleRate,
           priority: options.priority ?? 'audition',
           ...(options.facts ? { facts: options.facts } : {}),
+          ...(options.window ? { window: options.window } : {}),
         },
         options.signal ? { signal: options.signal } : {},
       )
@@ -309,6 +317,8 @@ export async function loadRecordAudio(recordId: RecordId, cacheBust?: string, ti
         sampleRate: result.sampleRate,
         durationSec: result.durationSec,
         owned: true,
+        ...(result.startFrame !== undefined ? { startFrame: result.startFrame } : {}),
+        ...(result.totalFrames !== undefined ? { totalFrames: result.totalFrames } : {}),
         ...(result.decoder ? { decoder: result.decoder } : {}),
         ...(result.fallback ? { fallback: result.fallback } : {}),
       }
@@ -317,7 +327,10 @@ export async function loadRecordAudio(recordId: RecordId, cacheBust?: string, ti
       inWindow(`no decode helper (${error.message}); decoding ${nameForMessage(recordId, title)} in the app window`)
     }
   }
-  return loadRecordAudioHere(recordId, cacheBust, title, decodePcmOffThread, options.window ? { window: options.window } : {})
+  return loadRecordAudioHere(recordId, cacheBust, title, decodePcmOffThread, {
+    ...(options.window ? { window: options.window } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
+  })
 }
 
 /** A whole record as Int16 (`quantizeToInt16`): what Prepare's audition holds (#16 step 6b). */
@@ -330,6 +343,8 @@ export interface LoadedInt16Audio {
   durationSec: number
   /** Largest absolute sample of the decoded Float32 audio. */
   peak: number
+  /** Why a file of a format the streaming decoder takes went to Chromium's whole-file decoder instead. */
+  fallback?: string
 }
 
 /**
@@ -356,7 +371,14 @@ export async function loadRecordAudioInt16(recordId: RecordId, cacheBust?: strin
       )
       if (result.type !== 'decodedInt16') throw new Error('the decode helper answered with Float32 audio')
       if (result.fallback) noteStreamRefusal(recordDecodeKey(recordId, cacheBust))
-      return { pcm: result.audio.pcm, scales: result.audio.scales, sampleRate: result.sampleRate, durationSec: result.durationSec, peak: result.peak }
+      return {
+        pcm: result.audio.pcm,
+        scales: result.audio.scales,
+        sampleRate: result.sampleRate,
+        durationSec: result.durationSec,
+        peak: result.peak,
+        ...(result.fallback ? { fallback: result.fallback } : {}),
+      }
     } catch (error) {
       if (!isDecoderUnavailable(error)) throw error
       inWindow(`no decode helper (${error.message}); decoding ${nameForMessage(recordId, title)} in the app window`)
@@ -373,7 +395,7 @@ export async function loadRecordAudioInt16(recordId: RecordId, cacheBust?: strin
   }
   const { pcm, scales } = quantizeToInt16(channels)
   if (audio.owned) discardBuffers(audio.channels)
-  return { pcm, scales, sampleRate: audio.sampleRate, durationSec: audio.durationSec, peak }
+  return { pcm, scales, sampleRate: audio.sampleRate, durationSec: audio.durationSec, peak, ...(audio.fallback ? { fallback: audio.fallback } : {}) }
 }
 
 /**
@@ -386,7 +408,7 @@ export async function loadRecordAudioHere(
   cacheBust?: string,
   title?: string,
   decodePcm: PcmDecoder = decodePcmOffThread,
-  options: { window?: DecodeWindow; stream?: StreamDecoder | null } = {},
+  options: { window?: DecodeWindow; stream?: StreamDecoder | null; signal?: AbortSignal } = {},
 ): Promise<LoadedAudio> {
   const name = nameForMessage(recordId, title)
   const read = async (): Promise<ArrayBuffer> => {
@@ -410,6 +432,7 @@ export async function loadRecordAudioHere(
   const decoded = await decodeAudioBytes(bytes, `audio of ${name}`, decodePcm, {
     ...(options.window ? { window: options.window } : {}),
     ...(options.stream !== undefined ? { stream: options.stream } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
     recordKey: recordDecodeKey(recordId, cacheBust),
     refetch: read,
   })

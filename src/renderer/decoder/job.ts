@@ -68,7 +68,8 @@ async function loadFor(job: DecoderJob, deps: JobDeps): Promise<LoadedAudio> {
   const load = deps.load ?? defaultLoad
   const loadWindow = deps.loadWindow === undefined ? defaultLoadWindow : deps.loadWindow
   if (job.kind === 'prepare' && streamsFormat(job.record.audio?.format)) return load(job, decodeWindowFor(job.record, job.play) ?? undefined)
-  if (job.kind !== 'prepare' || !loadWindow) return load(job)
+  if (job.kind === 'decode') return load(job, job.as !== 'int16' && job.window ? job.window : undefined)
+  if (!loadWindow) return load(job)
   const format = job.record.audio?.format
   const window = format === 'wav' || format === 'aiff' ? playSpanSeconds(job.record, job.play) : null
   if (!window) return load(job)
@@ -96,7 +97,15 @@ export async function runDecoderJob(job: DecoderJob, deps: JobDeps = {}): Promis
       }
     }
     return {
-      message: { type: 'decoded', channels, sampleRate: audio.sampleRate, durationSec: audio.durationSec, ...originOf(audio) },
+      message: {
+        type: 'decoded',
+        channels,
+        sampleRate: audio.sampleRate,
+        durationSec: audio.durationSec,
+        ...(audio.startFrame !== undefined ? { startFrame: audio.startFrame } : {}),
+        ...(audio.totalFrames !== undefined ? { totalFrames: audio.totalFrames } : {}),
+        ...originOf(audio),
+      },
       transfer: buffersOf(channels),
     }
   }

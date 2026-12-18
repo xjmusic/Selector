@@ -394,6 +394,15 @@ describe('the decode-factor drift flag (issue #16 C32, step 10b; per platform si
     expect(decodeFactors([prep('a', 580)], records, { platform: 'darwin' })[0].predictedBytes).toBe(1034 * MB)
   })
 
+  it('does not flag a streamed MP3 for needing far less than the gate\'s bound, which a refused file still needs', () => {
+    // 413 MB against 634 MB: -35%, flagged for any other format.
+    const [mp3] = decodeFactors([prep('a', 413), prep('a', 419)], records, { contextRate: 48000, platform: 'win32' })
+    expect(mp3.drift).toBeLessThan(-0.2)
+    expect(mp3.boundOnly).toBe(true)
+    expect(mp3.flagged).toBe(false)
+    expect(driftFlags([mp3])).toEqual([])
+  })
+
   it('flags a helper that needed more than estimated, and leaves out preparations it cannot judge', () => {
     const factors = decodeFactors(
       [prep('a', 900), prep('a', 900, { inHelper: false }), prep('a', 900, { ran: false }), prep('a', undefined, { helperPeak: undefined }), prep('nobody', 900)],

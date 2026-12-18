@@ -29,6 +29,3 @@ export function demux(format: AudioFormat, bytes: Uint8Array): DemuxedAudio {
     throw new DemuxRefusal(`the ${format} demuxer failed: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
-
-/** WebCodecs codec strings the app relies on now or in the later steps of #16 (the `codec-support` smoke check). */
-export const STREAM_CODECS = ['mp3', 'mp4a.40.2', 'flac', 'vorbis', 'opus'] as const

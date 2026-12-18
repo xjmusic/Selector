@@ -4,6 +4,11 @@
 // cross-correlation, level within 0.01 dB, and every window a deck could ask for identical to the same frames of
 // the whole decode. The small fixtures get the same test in every `pnpm smoke` run (the `mp3-stream` check).
 //
+// Since 0.1.3 a deck plays MP3 at the file's own rate (owner's decision on #23), read by the deck's interpolator,
+// where before Chromium's decoder resampled it to the device rate. Every streamed file is also compared at 48 kHz
+// against what a deck played before: 0 samples of offset, level within 0.1 dB, and a signal-to-difference ratio of
+// at least DEVICE_RATE_MIN_SNR_DB (audio/streamGolden.ts `compareAtDeviceRate`).
+//
 //   pnpm verify:decode                        build, generate the files, verify, clean up
 //   node scripts/verify-decode.mjs [--fixture <dir>] [--quick] [--markdown]
 //
@@ -249,6 +254,14 @@ try {
       result = entry.refuse && /the streaming decoder refused the file/.test(message) ? { failures: [], refused: message } : { failures: [message] }
     }
     if (entry.refuse && !result.refused) result.failures.push('streamed, but Chromium puts this file on a timeline the demuxer does not model: it must be refused')
+    if (!result.refused) {
+      try {
+        result.device = await page(`window.__selectorMemoryProbe.deviceRateGolden(${JSON.stringify(base64)}, 'mp3', 48000)`)
+        result.failures.push(...result.device.failures.map((failure) => `at 48 kHz: ${failure}`))
+      } catch (error) {
+        result.failures.push(`at 48 kHz: ${error.message.split('\n')[0]}`)
+      }
+    }
     if (result.failures.length > 0) failed++
     rows.push({ ...entry, ...result })
     if (result.refused) {
@@ -256,7 +269,7 @@ try {
       continue
     }
     log(
-      `${result.failures.length === 0 ? 'ok  ' : 'FAIL'} ${entry.name}: ${result.streamFrames ?? '?'}/${result.platformFrames ?? '?'} frames, lag ${result.lagSamples ?? '?'}, level ${result.levelDiffDb?.toFixed(5) ?? '?'} dB, max diff ${result.maxAbsDiff ?? '?'}, ${result.windows?.length ?? 0} windows${result.failures.length ? ` — ${result.failures.join('; ')}` : ''}`,
+      `${result.failures.length === 0 ? 'ok  ' : 'FAIL'} ${entry.name}: ${result.streamFrames ?? '?'}/${result.platformFrames ?? '?'} frames, lag ${result.lagSamples ?? '?'}, level ${result.levelDiffDb?.toFixed(5) ?? '?'} dB, max diff ${result.maxAbsDiff ?? '?'}, ${result.windows?.length ?? 0} windows; at 48 kHz against before: lag ${result.device?.lagSamples ?? '?'}, ${result.device?.snrDb?.toFixed(1) ?? '?'} dB, level ${result.device?.levelDiffDb?.toFixed(3) ?? '?'} dB, best ${result.device?.alignedSnrDb?.toFixed(1) ?? '?'} dB at ${result.device?.bestOffsetSamples ?? '?'} samples${result.failures.length ? ` — ${result.failures.join('; ')}` : ''}`,
     )
   }
 } catch (error) {
@@ -266,16 +279,16 @@ try {
 cleanUp()
 
 if (flag('--markdown')) {
-  console.log('\n| file | streamed / Chromium frames | offset | level | largest sample difference | windows identical | stream / Chromium ms |')
-  console.log('|---|---|---|---|---|---|---|')
+  console.log('\n| file | streamed / Chromium frames | offset | level | largest sample difference | windows identical | stream / Chromium ms | at 48 kHz against before: offset, signal to difference, level |')
+  console.log('|---|---|---|---|---|---|---|---|')
   for (const row of rows) {
     if (row.refused) {
-      console.log(`| ${row.name} (${row.about}) | refused (Chromium's decoder plays it) | — | — | — | — | — |`)
+      console.log(`| ${row.name} (${row.about}) | refused (Chromium's decoder plays it) | — | — | — | — | — | unchanged |`)
       continue
     }
     const windows = row.windows ? `${row.windows.filter((w) => w.maxAbsDiff === 0).length} of ${row.windows.length}` : '—'
     console.log(
-      `| ${row.name} (${row.about}) | ${row.streamFrames ?? '—'} / ${row.platformFrames ?? '—'} | ${row.lagSamples ?? '—'} | ${row.levelDiffDb !== undefined ? `${row.levelDiffDb.toFixed(5)} dB` : '—'} | ${row.maxAbsDiff ?? '—'} | ${windows} | ${row.streamMs ?? '—'} / ${row.platformMs ?? '—'} |`,
+      `| ${row.name} (${row.about}) | ${row.streamFrames ?? '—'} / ${row.platformFrames ?? '—'} | ${row.lagSamples ?? '—'} | ${row.levelDiffDb !== undefined ? `${row.levelDiffDb.toFixed(5)} dB` : '—'} | ${row.maxAbsDiff ?? '—'} | ${windows} | ${row.streamMs ?? '—'} / ${row.platformMs ?? '—'} | ${row.device ? `${row.device.lagSamples}, ${row.device.snrDb.toFixed(1)} dB, ${row.device.levelDiffDb.toFixed(3)} dB` : '—'} |`,
     )
   }
 }

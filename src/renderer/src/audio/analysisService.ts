@@ -273,7 +273,10 @@ async function decodeForAnalysis(record: SelectorRecord): Promise<LoadedAudio> {
     mayExceed: () => ledger.bytesOfKind('deck') === 0,
   })
   try {
-    return await loadRecordAudio(record.id, record.audio?.importedAt, record.title, { priority: 'analysis', ...decoderFactsOf(facts) })
+    const audio = await loadRecordAudio(record.id, record.audio?.importedAt, record.title, { priority: 'analysis', ...decoderFactsOf(facts) })
+    // A file the streaming decoder refused went to Chromium's decoder, which the admission did not expect: counted.
+    if (audio.fallback && !platformDecode) ledger.countPlatformDecode()
+    return audio
   } finally {
     admission.done()
     ledger.release(id)

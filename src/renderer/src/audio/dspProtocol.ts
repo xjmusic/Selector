@@ -34,8 +34,6 @@ export type DspJob =
    * went in, for the slow path.
    */
   | { op: 'decodeStream'; bytes: ArrayBuffer; format: AudioFormat; fromSec?: number; toSec?: number }
-  /** Which WebCodecs audio codecs this worker can decode (`AudioDecoder.isConfigSupported`); null without AudioDecoder. */
-  | { op: 'codecSupport'; codecs: string[] }
 
 /** A synthesized track, optionally with its WAV encoding (16-bit PCM). */
 export type SynthResult = SynthTrack & { wav?: ArrayBuffer }
@@ -71,13 +69,10 @@ export type DecodeStreamResult =
     }
   | { kind: 'refused'; reason: string; bytes: ArrayBuffer }
 
-export type CodecSupport = Record<string, boolean> | null
-
 export interface DspResults {
   decode: DecodeResult
   decodeWindow: DecodeWindowResult
   decodeStream: DecodeStreamResult
-  codecSupport: CodecSupport
   analyze: AnalyzeResult
   refresh: RecordAnalysis
   phase: GridSuggestion

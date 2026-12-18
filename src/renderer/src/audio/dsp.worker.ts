@@ -14,7 +14,7 @@ import { detectGrid } from '@dsp/tempo'
 import { toMono } from '@dsp/util'
 import type { DecodeWindowResult, DspJob, DspRequest, DspResponse } from './dspProtocol'
 import { httpRangeReader } from './rangeReader'
-import { codecSupport, decodeStreamBytes } from './streamDecode'
+import { decodeStreamBytes } from './streamDecode'
 
 interface WorkerScope {
   onmessage: ((event: MessageEvent<DspRequest>) => void) | null
@@ -64,19 +64,12 @@ async function decodeStreamJob(id: number, job: Extract<DspJob, { op: 'decodeStr
   scope.postMessage({ id, type: 'result', result }, result.kind === 'decoded' ? buffersOf(result.channels) : [result.bytes])
 }
 
-async function codecSupportJob(id: number, codecs: string[]): Promise<void> {
-  scope.postMessage({ id, type: 'result', result: await codecSupport(codecs) })
-}
-
 scope.onmessage = (event) => {
   const { id, job } = event.data
   const onProgress = progressReporter(id)
   if (job.op === 'decodeStream') {
-    void decodeStreamJob(id, job)
-    return
-  }
-  if (job.op === 'codecSupport') {
-    void codecSupportJob(id, job.codecs).catch((error: unknown) => scope.postMessage({ id, type: 'error', message: error instanceof Error ? error.message : String(error) }))
+    // It answers every failure itself; this only catches one it could not post (the page would wait forever).
+    void decodeStreamJob(id, job).catch((error: unknown) => scope.postMessage({ id, type: 'error', message: error instanceof Error ? error.message : String(error) }))
     return
   }
   try {
