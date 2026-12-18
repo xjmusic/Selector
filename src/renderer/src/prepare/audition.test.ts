@@ -6,6 +6,9 @@ const decodes = vi.hoisted(() => ({ calls: [] as { signal?: AbortSignal; settle:
 
 vi.mock('../audio/decode', () => ({
   getDecodeSampleRate: () => 48000,
+  // Whole-file platform decode for every format but WAV and AIFF: these tests are about the ledger, not the decoder.
+  decodesOnPlatform: (format: string | null | undefined) => format !== 'wav' && format !== 'aiff',
+  recordDecodeKey: (recordId: string, importedAt?: string) => `${recordId}|${importedAt ?? ''}`,
   loadRecordAudioInt16: (_recordId: string, _cacheBust?: string, _title?: string, options: { signal?: AbortSignal } = {}) =>
     new Promise((resolve, reject) => {
       const call = { ...(options.signal ? { signal: options.signal } : {}), settle: resolve, fail: reject }
