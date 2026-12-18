@@ -117,14 +117,29 @@ export function resampleWindow(audio: RateWindow, outRate: number): RateWindow {
   const right = audio.channels.length > 1 ? audio.channels[1] : null
   const outLeft = out[0]
   const outRight = out.length > 1 ? out[1] : null
+  // Input frame i and remainder (k × inRate − i × outRate) of output frame k. With whole-number rates they are stepped
+  // exactly, without a division per frame (which cost about 40% of the time); otherwise computed for each frame.
+  let i = Math.floor((kStart * inRate) / outRate)
+  let remainder = kStart * inRate - i * outRate
+  const unit = exact ? outRate / exact.phases : 1
   for (let j = 0; j < frames; j++) {
-    const k = kStart + j
-    const scaled = k * inRate
-    const i = Math.floor(scaled / outRate)
-    const remainder = scaled - i * outRate
+    if (j > 0) {
+      if (exact) {
+        remainder += inRate
+        while (remainder >= outRate) {
+          remainder -= outRate
+          i++
+        }
+      } else {
+        const scaled = (kStart + j) * inRate
+        i = Math.floor(scaled / outRate)
+        remainder = scaled - i * outRate
+      }
+    }
     if (exact) {
       kernel = table
-      at = ((remainder * exact.phases) / outRate) * RESAMPLE_TAPS
+      // The phase: the remainder is a whole multiple of `unit` (the rates' greatest common divisor).
+      at = (remainder / unit) * RESAMPLE_TAPS
     } else {
       const position = (remainder / outRate) * FRACTIONS
       const f = Math.floor(position)
