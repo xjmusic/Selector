@@ -1513,8 +1513,11 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
    * content only (the audio key, else the whole-file key): a name and a size
    * decide which files are read first, never which file is taken. So a renamed
    * or retagged file is found, and a different recording under the old name is not.
+   * `folders` must come from the DJ, never from the window: they become trusted.
    */
   async findMissing(folders: readonly string[], signal?: AbortSignal): Promise<RelocateResult> {
+    // The folders are the DJ's choice (a native dialog): music may be read from them from now on.
+    await this.trust.add(folders)
     await this.refreshAudio()
     const missing = this.state.records.filter((record) => isReferenced(record) && this.audioStatusOf(record.id) !== undefined)
     if (missing.length === 0) return { found: [], stillMissing: [] }

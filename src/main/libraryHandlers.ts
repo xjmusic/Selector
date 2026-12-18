@@ -215,8 +215,7 @@ export function createLibraryHandlers(ctx: MainContext): NamespaceHandlers<'libr
     findMissingAudio: async () => {
       const picked = await showOpenDialog({ title: 'Where is the music now?', properties: ['openDirectory', 'multiSelections'] })
       if (picked.canceled || picked.filePaths.length === 0) return null
-      // Chosen in a native dialog: these are folders the DJ wants music read from.
-      await library.trust.add(picked.filePaths)
+      // Chosen in a native dialog: these are folders the DJ wants music read from (the store trusts them).
       return library.findMissing(picked.filePaths)
     },
 
