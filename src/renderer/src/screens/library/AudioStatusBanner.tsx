@@ -59,7 +59,7 @@ export function AudioStatusBanner() {
         ]
           .filter(Boolean)
           .join('; ')}
-        . They are left out of sets until then; nothing you prepared is lost.
+        . Left out of sets until then; nothing you prepared is lost.
       </span>
       {missing + offline > 0 && (
         <button type="button" className="btn btn-sm" onClick={() => void findMissing()} disabled={busy} data-testid="library-find-missing">

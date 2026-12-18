@@ -774,6 +774,12 @@
   background: var(--accent-dim);
 }
 
+/* The words: they wrap, and a long folder path is cut short instead of widening the box. */
+.choice > span {
+  flex: 1;
+  min-width: 0;
+}
+
 .choice > input {
   flex: none;
   margin-top: 3px;
