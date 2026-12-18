@@ -85,6 +85,12 @@ export interface PreparationEstimateInput {
    * counted.
    */
   holdsFile?: boolean
+  /**
+   * The deck's rate (the context's) when it differs from `decodedRate`: the decoded span is converted to it before the
+   * stretch (`atDeckRate`, 0.1.3), so the stretcher's input and the deck source are at this rate, and for a moment
+   * the decoded audio and its converted span are held together.
+   */
+  deckRate?: number
 }
 
 export interface PreparationEstimate {
@@ -133,9 +139,13 @@ export function estimatePreparationBytes(input: PreparationEstimateInput): Prepa
   // others decode the whole record, every channel.
   const decodedBytes = input.windowed ? spanFrames * Math.min(2, channels) * F32 : frames * channels * F32
   const ratio = input.ratio > 0 && Number.isFinite(input.ratio) ? input.ratio : 1
-  const outputBytes = deckSourceEstimateBytes(spanFrames, channels, ratio)
-  const decodeStageBytes = (input.windowed && !input.holdsFile ? 0 : Math.max(0, input.fileBytes)) + decodedBytes
-  const stretchStageBytes = decodedBytes + Math.max(planningBytes(spanFrames), outputBytes)
+  // Converted to the deck's rate before the stretch: the span at that rate, held next to the decoded audio.
+  const converts = input.deckRate !== undefined && input.deckRate > 0 && input.deckRate !== rate
+  const deckSpanFrames = converts ? Math.ceil((spanFrames * (input.deckRate as number)) / rate) : spanFrames
+  const convertedBytes = converts ? deckSpanFrames * Math.min(2, channels) * F32 : 0
+  const outputBytes = deckSourceEstimateBytes(deckSpanFrames, channels, ratio)
+  const decodeStageBytes = (input.windowed && !input.holdsFile ? 0 : Math.max(0, input.fileBytes)) + decodedBytes + convertedBytes
+  const stretchStageBytes = (converts ? convertedBytes : decodedBytes) + Math.max(planningBytes(deckSpanFrames), outputBytes)
   return { decodedBytes, decodeStageBytes, stretchStageBytes, outputBytes, peakBytes: Math.max(decodeStageBytes, stretchStageBytes) }
 }
 

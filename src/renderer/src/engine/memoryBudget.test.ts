@@ -121,6 +121,19 @@ describe('estimatePreparationBytes', () => {
     expect(estimatePreparationBytes({ ...input, spanEndSec: Number.POSITIVE_INFINITY }).outputBytes).toBe(estimatePreparationBytes({ ...input, spanEndSec: undefined }).outputBytes)
   })
 
+  it('counts the conversion to the deck rate: the converted span next to the decoded one, and a deck at that rate (0.1.3)', () => {
+    const input = { fileBytes: 24 * MB, durationSec: 600, decodedRate: 44100, channels: 2, spanStartSec: 90, spanEndSec: 466, ratio: 1, windowed: true, holdsFile: true }
+    const plain = estimatePreparationBytes(input)
+    const converted = estimatePreparationBytes({ ...input, deckRate: 48000 })
+    const spanAt = (rate: number): number => Math.ceil(466 * rate) - Math.floor(90 * rate)
+    expect(converted.decodedBytes).toBe(plain.decodedBytes)
+    expect(converted.decodeStageBytes - plain.decodeStageBytes).toBe(Math.ceil((spanAt(44100) * 48000) / 44100) * 2 * 4)
+    // The deck is about 9% larger at 48 kHz than at 44.1 kHz.
+    expect(converted.outputBytes / plain.outputBytes).toBeCloseTo(48000 / 44100, 2)
+    // The same rate: nothing to convert.
+    expect(estimatePreparationBytes({ ...input, deckRate: 44100 })).toEqual(plain)
+  })
+
   it('keeps every channel for the decode and at most two for the stretch', () => {
     const stereo = estimatePreparationBytes({ ...REFERENCE_PREPARATION, channels: 2 })
     const six = estimatePreparationBytes({ ...REFERENCE_PREPARATION, channels: 6 })

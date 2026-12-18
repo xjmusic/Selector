@@ -32,7 +32,7 @@ import {
   type LoadedAudio,
   type SecondsWindow,
 } from '../src/audio/decode'
-import { cutForStretch, decodeWindowFor, playSpanSeconds } from '../src/engine/prepare'
+import { atDeckRate, cutForStretch, decodeWindowFor, playSpanSeconds, windowForConversion } from '../src/engine/prepare'
 
 export interface JobDeps {
   /**
@@ -71,7 +71,8 @@ async function loadFor(job: DecoderJob, deps: JobDeps): Promise<LoadedAudio> {
   if (job.kind === 'decode') return load(job, job.as !== 'int16' && job.window ? job.window : undefined)
   if (!loadWindow) return load(job)
   const format = job.record.audio?.format
-  const window = format === 'wav' || format === 'aiff' ? playSpanSeconds(job.record, job.play) : null
+  const span = format === 'wav' || format === 'aiff' ? playSpanSeconds(job.record, job.play) : null
+  const window = span ? windowForConversion(span) : null
   if (!window) return load(job)
   try {
     return await loadWindow(job, window)
@@ -110,8 +111,10 @@ export async function runDecoderJob(job: DecoderJob, deps: JobDeps = {}): Promis
     }
   }
   const decodedFrames = audio.channels[0]?.length ?? 0
+  // At the deck's rate, converted once at Chromium's quality (a WAV, AIFF or streamed MP3 at the file's own rate).
+  const atRate = atDeckRate(audio, job.contextRate)
   // The decoded record is this job's alone: it is handed to the stretch as it is, which cuts the span out of it.
-  const cut = cutForStretch(job.record, job.play, job.targetBpm, audio, { take: true })
+  const cut = cutForStretch(job.record, job.play, job.targetBpm, atRate, { take: true })
   const input = takeSpan(cut.channels, cut.skipFrames, cut.frames)
   progress('stretching', 0)
   const source = buildDeckSource(input, cut.sampleRate, cut.span.ratio, job.format ?? 'int16', { onProgress: (fraction) => progress('stretching', fraction) })

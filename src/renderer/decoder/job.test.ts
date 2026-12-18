@@ -11,7 +11,7 @@ import { INT16_BLOCK_SHIFT } from '@dsp/pcm16'
 import type { DecoderJob, DecoderStage } from '@shared/decoder'
 import type { PrimeStructure, SelectorRecord } from '@shared/types'
 import { decodeAudioBytes, decodePcmInline } from '../src/audio/decode'
-import { cutForStretch, decodeWindowFor, playSpanSeconds, prepareKey } from '../src/engine/prepare'
+import { atDeckRate, cutForStretch, decodeWindowFor, playSpanSeconds, prepareKey, windowForConversion } from '../src/engine/prepare'
 import type { DecodeWindow, LoadedAudio, SecondsWindow } from '../src/audio/decode'
 import { runDecoderJob } from './job'
 
@@ -50,9 +50,9 @@ describe('runDecoderJob (what the decode helper does with a job)', () => {
     // The Float32 source: rendered through its plan it must be the app window's stretched deck to the bit.
     const job: DecoderJob = { kind: 'prepare', priority: 'deck', ...base, record, play, targetBpm: 126, format: 'float32' }
     const { message, transfer } = await runDecoderJob(job, { load, progress: (stage) => stages.push(stage) })
-    // The path MixEngine took before step 4b: decode, cutForStretch (taking the decoded record), the deck worker's
-    // takeSpan and timeStretch.
-    const cut = cutForStretch(record, play, 126, await load(), { take: true })
+    // The path MixEngine takes without a helper: decode, convert to the deck's rate (0.1.3), cutForStretch (taking the
+    // decoded record), the deck worker's takeSpan and timeStretch.
+    const cut = cutForStretch(record, play, 126, atDeckRate(await load(), 48000), { take: true })
     const expected = timeStretch(takeSpan(cut.channels, cut.skipFrames, cut.frames), cut.sampleRate, cut.span.ratio)
     expect(message.type).toBe('prepared')
     if (message.type !== 'prepared') return
@@ -142,7 +142,8 @@ describe('runDecoderJob (what the decode helper does with a job)', () => {
       const windowed = await runDecoderJob(job, { load: counted, loadWindow })
       const whole = await runDecoderJob(job, { load, loadWindow: null })
       expect(wholeLoads).toBe(0)
-      expect(windows).toEqual([playSpanSeconds(wavRecord, play)])
+      // The span and the converter's margin on both sides (`windowForConversion`).
+      expect(windows).toEqual([windowForConversion(playSpanSeconds(wavRecord, play) as SecondsWindow)])
       if (windowed.message.type !== 'prepared' || whole.message.type !== 'prepared') throw new Error('not prepared')
       expect(windowed.message.span).toEqual(whole.message.span)
       expect(windowed.message.sampleRate).toBe(whole.message.sampleRate)

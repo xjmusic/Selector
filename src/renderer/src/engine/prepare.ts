@@ -11,6 +11,7 @@
  */
 import { LATE_RUNWAY_BEATS, audioEndRecordBeat, playableEndRecordBeat } from '@core/timeline'
 import { deckSourceBytes, type DeckSource, type DeckSourceFormat } from '@dsp/deckSource'
+import { resampleWindow } from '@dsp/resample'
 import { frameSpan } from '@dsp/span'
 import type { BeatGrid, Play, RecordId, SelectorRecord } from '@shared/types'
 
@@ -120,6 +121,31 @@ export function playSpanSeconds(record: SelectorRecord, play: PlaySpan): { fromS
   const grid = record.prep.grid
   if (!grid || !(grid.bpm > 0)) return null
   return spanSeconds(grid, play.startRecordBeat, windowEndRecordBeat(play))
+}
+
+/**
+ * Seconds read on either side of a play's span for a WAV or AIFF window: the rate converter (`atDeckRate`) needs 16
+ * input frames past each end of the span, which this covers at any rate up to 320 kHz.
+ */
+export const CONVERSION_MARGIN_SEC = 0.05
+
+/** A play's span widened by `CONVERSION_MARGIN_SEC` on both sides, for a window read by range. */
+export function windowForConversion(window: { fromSec: number; toSec: number }): { fromSec: number; toSec: number } {
+  return { fromSec: Math.max(0, window.fromSec - CONVERSION_MARGIN_SEC), toSec: window.toSec + CONVERSION_MARGIN_SEC }
+}
+
+/**
+ * Decoded audio at the deck's rate (the device's), converted once with Chromium-quality filtering (@dsp/resample) if
+ * it is at another (#23 for 0.1.3): a WAV or AIFF read by the app's own decoders, or an MP3 streamed at the file's
+ * rate. The deck then plays it frame for frame, as it always played Chromium's decodes, instead of converting with its
+ * 4-point interpolator. The result's arrays are new and its own (`owned`); the input is left as it was.
+ */
+export function atDeckRate<T extends DecodedForStretch & { owned?: boolean }>(audio: T, deckRate: number): T {
+  if (!(deckRate > 0) || audio.sampleRate === deckRate || audio.channels.length === 0) return audio
+  const startFrame = audio.startFrame ?? 0
+  const held = Math.min(...audio.channels.slice(0, 2).map((channel) => channel.length))
+  const converted = resampleWindow({ channels: audio.channels.slice(0, 2), sampleRate: audio.sampleRate, startFrame, totalFrames: audio.totalFrames ?? startFrame + held }, deckRate)
+  return { ...audio, channels: converted.channels, sampleRate: deckRate, startFrame: converted.startFrame, totalFrames: converted.totalFrames, owned: true }
 }
 
 /** Buffer frame (fractional) of a record beat in a prepared deck. */

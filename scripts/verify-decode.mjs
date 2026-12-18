@@ -4,10 +4,10 @@
 // cross-correlation, level within 0.01 dB, and every window a deck could ask for identical to the same frames of
 // the whole decode. The small fixtures get the same test in every `pnpm smoke` run (the `mp3-stream` check).
 //
-// Since 0.1.3 a deck plays MP3 at the file's own rate (owner's decision on #23), read by the deck's interpolator,
-// where before Chromium's decoder resampled it to the device rate. Every streamed file is also compared at 48 kHz
-// against what a deck played before: 0 samples of offset, level within 0.1 dB, and a signal-to-difference ratio of
-// at least DEVICE_RATE_MIN_SNR_DB (audio/streamGolden.ts `compareAtDeviceRate`).
+// Since 0.1.3 an MP3 is streamed at the file's own rate and the deck's window converted to the device rate by the
+// app's own converter (@dsp/resample, #23), where before Chromium's decoder resampled the whole file. Every streamed
+// file is also compared at 48 kHz against what a deck played before: 0 samples of offset, level within 0.01 dB, and
+// a signal-to-difference ratio of at least DEVICE_RATE_MIN_SNR_DB (audio/streamGolden.ts `compareAtDeviceRate`).
 //
 //   pnpm verify:decode                        build, generate the files, verify, clean up
 //   node scripts/verify-decode.mjs [--fixture <dir>] [--quick] [--markdown]
@@ -269,7 +269,7 @@ try {
       continue
     }
     log(
-      `${result.failures.length === 0 ? 'ok  ' : 'FAIL'} ${entry.name}: ${result.streamFrames ?? '?'}/${result.platformFrames ?? '?'} frames, lag ${result.lagSamples ?? '?'}, level ${result.levelDiffDb?.toFixed(5) ?? '?'} dB, max diff ${result.maxAbsDiff ?? '?'}, ${result.windows?.length ?? 0} windows; at 48 kHz against before: lag ${result.device?.lagSamples ?? '?'}, ${result.device?.snrDb?.toFixed(1) ?? '?'} dB, level ${result.device?.levelDiffDb?.toFixed(3) ?? '?'} dB, best ${result.device?.alignedSnrDb?.toFixed(1) ?? '?'} dB at ${result.device?.bestOffsetSamples ?? '?'} samples${result.failures.length ? ` — ${result.failures.join('; ')}` : ''}`,
+      `${result.failures.length === 0 ? 'ok  ' : 'FAIL'} ${entry.name}: ${result.streamFrames ?? '?'}/${result.platformFrames ?? '?'} frames, lag ${result.lagSamples ?? '?'}, level ${result.levelDiffDb?.toFixed(5) ?? '?'} dB, max diff ${result.maxAbsDiff ?? '?'}, ${result.windows?.length ?? 0} windows; at 48 kHz against before: lag ${result.device?.lagSamples ?? '?'}, ${result.device?.snrDb?.toFixed(1) ?? '?'} dB, level ${result.device?.levelDiffDb?.toFixed(3) ?? '?'} dB${result.failures.length ? ` — ${result.failures.join('; ')}` : ''}`,
     )
   }
 } catch (error) {

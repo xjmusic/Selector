@@ -49,7 +49,7 @@ import {
   type LedgerKind,
   type PreparationEstimate,
 } from './memoryBudget'
-import { cutForStretch, decodeWindowFor, finishPreparedDeck, playSpanSeconds, prepareKey, type CutForStretch, type PreparedDeck } from './prepare'
+import { atDeckRate, cutForStretch, decodeWindowFor, finishPreparedDeck, playSpanSeconds, prepareKey, windowForConversion, type CutForStretch, type PreparedDeck } from './prepare'
 
 export type { EngineMemorySnapshot, PreparationMemory } from './memorySnapshot'
 
@@ -846,7 +846,10 @@ export class MixEngine {
         // The decoded record (about 160 MB for seven minutes) is only needed as the stretcher's input. It is handed
         // to the worker itself, never copied here, and goes when that worker is replaced after the job.
         memory.stage = 'decoding'
-        const audio = await this.decodeForPreparation(record, play, memory, abort.signal)
+        const decoded = await this.decodeForPreparation(record, play, memory, abort.signal)
+        // At the deck's rate (the context's), converted once at Chromium's quality: see `atDeckRate`.
+        const audio = atDeckRate(decoded, this.context?.sampleRate ?? decoded.sampleRate)
+        if (audio !== decoded && decoded.owned) discardBuffers(decoded.channels)
         // The file's bytes are gone once decoded (they are handed to the decoder, which consumes them).
         memory.fileBytes = 0
         memory.decodedBytes = audio.channels.reduce((total, channel) => total + channel.byteLength, 0)
@@ -1019,7 +1022,9 @@ export class MixEngine {
   private windowToDecode(record: SelectorRecord, play: Play): SecondsWindow | null {
     const format = record.audio?.format
     if (!this.loadWindow || (format !== 'wav' && format !== 'aiff')) return null
-    return playSpanSeconds(record, play)
+    const span = playSpanSeconds(record, play)
+    // A little wider than the span: the rate converter needs a few frames past each end (`windowForConversion`).
+    return span ? windowForConversion(span) : null
   }
 
   /**
@@ -1107,6 +1112,8 @@ export class MixEngine {
       ratio: grid && targetBpm > 0 ? grid.bpm / targetBpm : 1,
       windowed,
       ...(streamed ? { holdsFile: true } : {}),
+      // Decks play at the context's rate: audio decoded at another is converted first (`atDeckRate`).
+      deckRate: contextRate,
     })
   }
 
