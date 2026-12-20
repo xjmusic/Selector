@@ -4,6 +4,7 @@ import type { OnboardingState } from '@shared/types'
 import type { LibraryStore } from './store/LibraryStore'
 import type { SecretStore } from './store/SecretStore'
 import type { SettingsStore } from './store/SettingsStore'
+import type { UsageReporting } from './usageReporting'
 
 /** Namespaces of SelectorApi that are invoke channels (everything except onEvent). */
 export type InvokeNamespace = keyof typeof API_SHAPE
@@ -41,6 +42,11 @@ export interface MainContext {
   getMainWindow(): BrowserWindow | null
   /** Electron's userData folder (settings.json, secrets.json; put provider caches here). */
   userDataDir: string
+  /**
+   * Opt-in usage reporting (src/main/usageReporting.ts). Always there: in a build that reports nothing (run from a
+   * checkout, built without a key) every call on it does nothing, so no caller asks first.
+   */
+  usage: UsageReporting
   /** Called after the renderer changed the tutorial's progress: keeps the Help menu's "Show Tutorial Tips" tick in step. */
   onOnboardingChanged?(onboarding: OnboardingState): void
 }

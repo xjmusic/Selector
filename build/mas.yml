@@ -1,0 +1,32 @@
+# The full edition for the Mac App Store:
+#   electron-vite build && electron-builder --mac --config build/mas.yml
+# (the demo edition is build/mas-demo.yml).
+#
+# A Mac App Store build is not the Developer ID build with another signature. It is sandboxed
+# (build/entitlements.mas.plist), signed with the "Apple Distribution" and "3rd Party Mac Developer
+# Installer" certificates, carries a provisioning profile, and comes out as a .pkg for App Store
+# Connect. Certificates and the profile are the builder's: nothing of them is in this repository.
+# Give the profile on the command line, e.g. -c.mas.provisioningProfile=/path/to/profile.
+#
+# `extends` is read from the project folder, not from this file's folder.
+extends: ./electron-builder.yml
+
+mac:
+  # ONE target, written as a mapping and not as a list item, on purpose. When configurations merge,
+  # electron-builder appends a list to the parent's list, which would build the dmg and zip of
+  # electron-builder.yml as well; a mapping takes the list's place.
+  # One universal package: the App Store takes one build per version, for both kinds of Mac.
+  target:
+    target: mas
+    arch: [universal]
+
+mas:
+  category: public.app-category.music
+  entitlements: build/entitlements.mas.plist
+  entitlementsInherit: build/entitlements.mas.inherit.plist
+  # The hardened runtime is for Developer ID builds; the App Store's sandbox takes its place.
+  hardenedRuntime: false
+  # Apple notarises nothing that goes through App Store review.
+  notarize: false
+  # `mas` in the name: a .pkg for the store must not be taken for an installer to hand out.
+  artifactName: xj-selector-${version}-mas-${arch}.${ext}

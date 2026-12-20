@@ -413,6 +413,21 @@ export const DEFAULT_SETTINGS: Settings = {
  */
 export const DEMO_ARTIST = 'XJ Selector Demo'
 
+/**
+ * One of the six synthesized records of the Demo Crate (content both editions of the app have). Not to be confused
+ * with the demo EDITION of the app (./edition): the value above happens to read like its product name, and stays as
+ * it is because libraries in the field carry it.
+ */
+export const isDemoCrateRecord = (record: Pick<SelectorRecord, 'artists'>): boolean => record.artists.includes(DEMO_ARTIST)
+
+/**
+ * A track, as the demo edition's library limit counts them (DEMO_TRACK_LIMIT in ./edition): a record that has audio
+ * and is not one of the Demo Crate's. A record without audio (from a synced playlist) is not a track until audio is
+ * attached to it. This is where the two meanings of "demo" meet: the Demo Crate is the app's own content, so it
+ * never uses up the demo edition's room.
+ */
+export const isLibraryTrack = (record: Pick<SelectorRecord, 'artists' | 'audio'>): boolean => record.audio !== undefined && !isDemoCrateRecord(record)
+
 /** Bump when the shape of OnboardingState changes; a file of another version starts over (keeping welcomeSeen). */
 export const ONBOARDING_VERSION = 1
 
@@ -833,6 +848,8 @@ export type ImportSkipReason =
   | 'too-many'
   | 'unreadable'
   | 'cancelled'
+  /** The demo edition's library is full (DEMO_TRACK_LIMIT in ./edition): the file was not copied or entered. */
+  | 'demo-limit'
 
 export interface ImportSkip {
   /** File (or folder) name, for display. */

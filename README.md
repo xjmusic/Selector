@@ -31,33 +31,65 @@ Next-level DJ app
 10. the user interface during playback should be a truly next-gen DJ interface insofar as it showcases  everything aforementioned as prior art, so essentially everything a first gen DJ would do is now automatically done. The surface of this UI is specifically designed for a human being to modify the sounds live. if the human does absolutely nothing, it will still spund excellent. the baseline is perfect DJing. However I want a rich and excitingly touchable framework for the human to see a timeline assembled live moving from right to left (time shown past on the left, future on the right) the view should feature the audio waveform of the record showing the point of playback, as well as 100% of the metadata for each record, and all rivh insights from step 8e, all decisionmaking logic laid bare, all knobs laid bare, so a human can twiddle the knobs of the EQs or hit killswitchesnof effect or pitch dips or scratches or anything we can think of, also modifying the plan the we auto made, like after selecting the next track and deciding where the EQ changes and fades are gonna go, a human should be able to drag all the choices around, ncluding a "reroll" of track selection or manual track selection override, as long ss the next track isn't "locked in" meaning there isn't enough time before it starts playing
 11. ability to direct playback to switch to another playlist (mixing a track from preceding playlist into a track from following playlist)
 
+## How it's distributed
+
+XJ Selector comes in two editions, built from this one codebase.
+
+- **XJ Selector**, the full edition: $9.99, paid once, for a lifetime licence. It is coming to Steam, the Microsoft Store and the Mac App Store, at the same price in each. It is not in any of them yet.
+- **XJ Selector Demo**, free: everything the full edition does, with a library that holds 10 tracks. It is coming to the same stores.
+
+The page for both is [xjmusic.com/selector](https://xjmusic.com/selector/).
+
+The store is where the full edition is bought, and that is all there is to it: the app has no licence key, no account of its own and no online check. The demo's 10-track library is the only difference between the editions.
+
+- **What counts as a track.** A record with audio. A record without audio (one a synced playlist is waiting on) counts once audio is attached to it, and the six records of the built-in Demo Crate never count.
+- **When the demo is full.** An import takes what fits, in folder order, says how many it left out, and copies nothing it has no room for. Removing a track makes room again.
+- **The same library in both.** Both editions keep their settings and their library in the same place, so the full edition opens what the demo made, and nothing has to be moved. For the same reason only one of the two runs at a time.
+- **A library that already holds more.** The demo opens it whole. Everything in it is shown, plays and can be prepared; nothing more can be added until it is back under 10.
+
+The source is open: this repository is all of it, and anyone can build either edition from it (see "Building it yourself"). XJ Selector uses patented technology, U.S. Patent 10,446,126 (see "Branding and ownership").
+
 ## Installing
 
-Download from the latest release under **Releases** on [github.com/xjmusic/Selector](https://github.com/xjmusic/Selector/releases) (`<version>` is the release number, such as `0.1.1`):
+Install from the store you have it from. The store installs the app, keeps it up to date and removes it; there is nothing to approve and no warning to click through, because a store build is signed for its store.
 
-| Your computer | Download | Then |
+| Your computer | What it runs |
+|---|---|
+| Windows 10/11, Intel or AMD, or Windows 11 on Arm | the Windows build |
+| Mac with Apple silicon (M1 and later) or an Intel processor | the macOS build |
+| Linux, 64-bit Intel or AMD | the Linux build |
+
+Until a store has it, build it yourself (below). Releases up to v0.1.4 also have unsigned builds attached on [github.com/xjmusic/Selector](https://github.com/xjmusic/Selector/releases); a release after that is its notes and the tag to build from.
+
+Settings and your library stay where they are when a newer version replaces an older one, and when the full edition replaces the demo. Removing the app leaves your library folder (`<Music>/XJ Selector` unless you moved it) alone.
+
+### Building it yourself
+
+With Node 22 and pnpm (see "Development"):
+
+```
+pnpm install
+pnpm dist        # the full edition, for the operating system you are on, into release/
+pnpm dist:demo   # the demo edition
+```
+
+`pnpm dist:dir` and `pnpm dist:demo:dir` make only the unpacked app, which is quicker. On Windows the installer step fails with "could not open file" if the checkout sits in a very long path (the NSIS compiler is limited to 260 characters); a normal clone location is fine, and the unpacked app is not affected.
+
+| System | Files in `release/` | Then |
 |---|---|---|
-| Windows 10/11, Intel or AMD | `xj-selector-<version>-win-x64-setup.exe` | Run it; it installs for you only, no administrator rights needed |
-| Windows 11 on Arm | `xj-selector-<version>-win-arm64-setup.exe` | as above |
-| Windows, without installing | `xj-selector-<version>-win-x64.zip` (or `…-win-arm64.zip`) | Unzip and run `XJ Selector.exe` |
-| Mac with Apple silicon (M1 and later) | `xj-selector-<version>-mac-arm64.dmg` | Open it and drag **XJ Selector** onto **Applications** |
-| Mac with an Intel processor | `xj-selector-<version>-mac-x64.dmg` | as above |
-| Linux, any distribution | `xj-selector-<version>-linux-x86_64.AppImage` | `chmod +x xj-selector-<version>-linux-x86_64.AppImage`, then run it |
-| Debian, Ubuntu and relatives | `xj-selector-<version>-linux-amd64.deb` | `sudo apt install ./xj-selector-<version>-linux-amd64.deb`; start **XJ Selector** from the app menu or run `xj-selector` |
+| Windows | `xj-selector-<version>-win-x64-setup.exe` (and `…-win-arm64-setup.exe`) | Run it; it installs for you only, no administrator rights needed |
+| Windows, without installing | `xj-selector-<version>-win-x64.zip` (and `…-win-arm64.zip`) | Unzip and run `XJ Selector.exe` |
+| macOS | `xj-selector-<version>-mac-arm64.dmg`, `…-mac-x64.dmg` (and the same as `.zip`) | Open it and drag **XJ Selector** onto **Applications** |
+| Linux, any distribution | `xj-selector-<version>-linux-x86_64.AppImage` | `chmod +x` it, then run it |
+| Debian, Ubuntu and relatives | `xj-selector-<version>-linux-amd64.deb` | `sudo apt install ./xj-selector-<version>-linux-amd64.deb`; start **XJ Selector** from the app menu or run `xj-selector`; `sudo apt remove xj-selector` removes it |
 
-**The builds are not signed yet**, so the operating system warns the first time. This is expected; once past it, the app opens normally from then on.
+The demo's files are named `xj-selector-demo-…`, its app **XJ Selector Demo**, and its Debian package and command `xj-selector-demo`, so the two editions install side by side.
 
-- **Windows.** SmartScreen says *Windows protected your PC*. Click **More info**, then **Run anyway**. (On a PC with *Smart App Control* switched on, Windows 11 blocks unsigned apps outright and offers no Run anyway; there the app cannot be installed until the builds are signed.)
-- **macOS 15 Sequoia and macOS 26 Tahoe** (Apple silicon and Intel alike). Right-click → **Open** no longer gets past the warning on these versions. Instead:
-  1. Double-click **XJ Selector** in Applications. macOS says *"XJ Selector" Not Opened — Apple could not verify "XJ Selector" is free of malware…*. Click **Done** (not *Move to Trash*).
-  2. Open **System Settings → Privacy & Security** and scroll down to **Security**. Next to *"XJ Selector" was blocked to protect your Mac* click **Open Anyway**. The button is there for about an hour after the blocked attempt.
-  3. In the dialog that follows click **Open Anyway** again and enter your password (or use Touch ID). XJ Selector opens, and macOS remembers the exception.
+**A build you make yourself is not signed**, so the operating system may warn the first time it is opened, above all on another computer than the one that built it. Once past the warning, the app opens normally from then on.
 
-  Or, from Terminal, once: `xattr -dr com.apple.quarantine "/Applications/XJ Selector.app"` — this removes the download mark, and the app then opens without a dialog. Use this route too if macOS says *"XJ Selector" is damaged and can't be opened*: the app is not damaged; that wording appears when the download mark meets an app that is not notarised (it can also happen when the `.zip` was unpacked by a tool other than Finder, so prefer the `.dmg`).
-- **macOS 14 Sonoma and earlier.** Right-click (or Control-click) **XJ Selector** in Applications, choose **Open**, then **Open** again. The `xattr` command above works too.
+- **Windows.** SmartScreen says *Windows protected your PC*. Click **More info**, then **Run anyway**. (On a PC with *Smart App Control* switched on, Windows 11 blocks unsigned apps outright and offers no Run anyway.)
+- **macOS.** Without a Developer ID certificate, package with the ad-hoc overlay, because an Apple-silicon Mac refuses to run code with no signature at all: `pnpm build`, then `pnpm exec electron-builder --mac --publish never --config build/mac-adhoc.yml`. Such an app is not notarised. If macOS says it could not verify the app, on macOS 15 Sequoia and later click **Done**, open **System Settings → Privacy & Security**, and next to *"XJ Selector" was blocked to protect your Mac* click **Open Anyway** (the button is there for about an hour after the blocked attempt); on macOS 14 Sonoma and earlier right-click the app and choose **Open**, twice. Or, from Terminal, once: `xattr -dr com.apple.quarantine "/Applications/XJ Selector.app"`. Use that route too if macOS says the app *is damaged and can't be opened*: it is not damaged; that wording appears when a download mark meets an app that is not notarised.
 - **Linux.** Nothing to approve. If the AppImage does not start on a recent Ubuntu, install FUSE 2 (`sudo apt install libfuse2t64`; `libfuse2` before 24.04), or use the `.deb`.
-
-Settings and your library stay where they are when you install a newer version over an older one. To remove the app: Windows *Settings → Apps*, macOS drag it from Applications to the Trash, Debian `sudo apt remove xj-selector`; your library folder (`<Music>/XJ Selector` unless you moved it) is left alone.
 
 ## Development
 
@@ -75,11 +107,14 @@ Prerequisites: Node 22 and pnpm. `packageManager` in `package.json` pins pnpm 9.
 | `pnpm verify:memory` | Builds, generates the 10-minute reference crate (`scripts/gen-fixture.mjs --long`: nine formats with their structure as ground truth), imports and confirms it in the built app with its window hidden, plays a session with a Reroll every 15 seconds (and opens Prepare with a cue output half-way, if the machine has a second output), samples the memory of every process every 50 ms, and writes `benchmarks/memory/<date>-<os>.md` with the app window's renderer, the decode helpers and the whole app side by side. Before the session it decodes and prepares every record in a decode helper and in the app window and compares them by SHA-256; a mismatch, or a helper in the app window's process, fails the run. `--minutes <n>` (default 15) for a shorter run; the other options are listed at the top of `scripts/verify-memory.mjs`. Issue #16. |
 | `pnpm bench:stretch` | Measures the time-stretcher's plan (`planStretch`) and overlap-add (`synthesizeStretch`) on 10-minute records in Node: plan size, plan time, synthesis cost per output frame from a Float32 and an Int16 source. With `SELECTOR_STRETCH_CRATE=<dir>` (a crate from `scripts/gen-fixture.mjs <dir> --long`, decoded by `ffmpeg`) it also checks that the split matches the pre-split stretcher sample for sample on every record and reports the Int16 SNR. Results in `benchmarks/stretch/README.md`. Issue #16. |
 | `pnpm bench:worklet` | Builds, plays three decks in the built app's real AudioWorklet (each pushed to 2x with a loop roll, a 44.1 kHz record on the output's rate) and times every `process()` call from Chromium's own trace: per render quantum p50, p99 and max against the quantum's budget, and any `processorerror`. Fails when p99 is 25% of the budget or more. `--throttle 1,4,6` also runs under DevTools CPU throttling, `--sources int16,float32,stretched` compares what the decks hold. Issue #16; results in `benchmarks/worklet/`. |
-| `pnpm dist` | Builds and packages installers for the current platform with electron-builder (`pnpm dist:dir` for an unpacked app only). |
+| `pnpm dist` | Builds and packages installers of the full edition for the current platform with electron-builder (`pnpm dist:dir` for an unpacked app only). |
+| `pnpm dist:demo` | The same for the demo edition, "XJ Selector Demo" (`pnpm dist:demo:dir` for an unpacked app only): builds with `SELECTOR_EDITION=demo` and packages with `build/edition-demo.yml` (`scripts/dist-edition.mjs`). |
 
 Seven environment variables exist for tests and tooling: `SELECTOR_USER_DATA=<dir>` puts settings, secrets and the default library in that folder instead of the real ones; `SELECTOR_SMOKE=1` runs the self-checks and exits (`pnpm smoke` sets both); and `SELECTOR_SMOKE_NO_AUDIO=1`, which only has an effect together with `SELECTOR_SMOKE=1`, keeps the audio engine from opening an output and runs it on its simulated clock, as on a machine without an audio device (`SELECTOR_SMOKE_NO_AUDIO=1 pnpm smoke`). Without it the engine probes the audio clock and falls back to the simulated one only when that clock stands still. On the simulated clock the live-session checks still run, but the meters, the worklet effects and the Prepare audition are not checked. `SELECTOR_HIDDEN=1`, which only has an effect together with `SELECTOR_USER_DATA`, runs the app as usual but never shows its window, for scripts that drive it over the DevTools protocol (`scripts/verify-formats.mjs`). `SELECTOR_MEMORY_PROBE=1`, also only together with `SELECTOR_USER_DATA`, makes the renderer install the memory probe that `scripts/verify-memory.mjs` drives the session through and samples memory with. `SELECTOR_MEMORY_TIER=low` (or `standard`), only in a smoke run or together with `SELECTOR_USER_DATA`, forces the tier of the renderer's audio-memory budget instead of choosing it from the machine's memory, to test or measure the low tier on a large machine (`node scripts/verify-memory.mjs --tier low`). `SELECTOR_STRETCH_CRATE=<dir>`, read only by `pnpm bench:stretch`, adds the bit-exactness and Int16 checks on a reference crate in that folder. Help → Diagnostics… shows the budget, its tier and what is held against it.
 
-Without the override, settings and secrets live in the per-user application data folder named after the product — `%APPDATA%\XJ Selector` on Windows, `~/Library/Application Support/XJ Selector` on macOS, `~/.config/XJ Selector` on Linux — the same folder whether the app runs from source or from an installed package. The library of a new installation is created in `<Music>/XJ Selector` and can be moved under Settings. (The npm package, the `window.selector` bridge, the `selector-media://` scheme and the `SELECTOR_*` variables keep the short internal name.)
+Three more are read when the app is built, not when it runs. `electron.vite.config.ts` checks them, refuses a value it does not know, and bakes them into the main process, the preload script and the renderer, so a build is one edition for good. `SELECTOR_EDITION` is `full` (the default) or `demo`: the demo is "XJ Selector Demo", whose library holds 10 tracks (`src/shared/edition.ts` is the one place that says what an edition is). `SELECTOR_STORE` is empty (the default: a build for no store) or `steam`, `microsoft-store` or `mac-app-store`: it decides where the demo's "Get the full version" button leads (the store's own page once that store's id is filled in in `src/shared/edition.ts`; until then, and in a build for no store, [xjmusic.com/selector](https://xjmusic.com/selector/)). `SELECTOR_SIGNAL_KEY` overrides the stream key in `src/main/usage.ts` for a build that should report to another stream; that key is empty, so no build reports anything today (see [Usage reporting](#usage-reporting)). The build writes its edition and store to `out/main/edition.json`, which `scripts/check-asar.mjs` and `scripts/smoke.mjs` read. `pnpm smoke` against a demo build runs the demo's own three checks (`boot`, `edition`, `edition-limit`) and says why: the full self-test imports more than the demo holds.
+
+Without the override, settings and secrets live in the per-user application data folder named after the product — `%APPDATA%\XJ Selector` on Windows, `~/Library/Application Support/XJ Selector` on macOS, `~/.config/XJ Selector` on Linux — the same folder whether the app runs from source or from an installed package. Both editions use that folder, and the same default library. The library of a new installation is created in `<Music>/XJ Selector` and can be moved under Settings. (The npm package, the `window.selector` bridge, the `selector-media://` scheme and the `SELECTOR_*` variables keep the short internal name.)
 
 ## Using XJ Selector
 
@@ -184,9 +219,19 @@ scripts/verify-memory.mjs, memory-report.mjs  measure the renderer's memory thro
 
 (The README has no 9h.)
 
+## Usage reporting
+
+XJ Selector can send a few anonymous usage numbers to Signal, Outright Mental's own first-party analytics service, and only after the person has said yes to a question the app asks once. [PRIVACY.md](PRIVACY.md) says exactly what is asked, what is sent (every field), what is never sent, and how to switch it off.
+
+- **No build reports anything today.** Reporting needs the public key of the app's Signal stream, `SIGNAL_STREAM_KEY` in `src/main/usage.ts`, and it is empty. A build without a key, and any run that is not a packaged app (`pnpm dev`, `pnpm test`, `pnpm smoke`), has no reporting client at all: nothing is counted, asked, written or sent, and Settings › Privacy says *This build does not report usage.*
+- **Off switches**, whatever was answered: the environment variable `SIGNAL_DISABLE=1`, the argument `--no-telemetry`, or an empty file named `signal-disable` in the configuration folder.
+- **Where it is.** `.signal/` is what the app counts, and `src/main/signal/catalog.mjs` is generated from it. `src/main/usageReporting.ts` holds the one client, in the main process (the window's Content-Security-Policy allows no connection out, and that is unchanged); the window can only name events from the closed list in `src/shared/usage.ts`. `src/renderer/src/usage/` is the question and Settings › Privacy. `vendor/signal/` is Signal's client, vendored unchanged and held to its checksums by `src/main/signal/vendor.test.ts`.
+
 ## Branding and ownership
 
 XJ Selector is an XJ music product. XJ music is the property of Outright Mental Inc. © 2026 Outright Mental Inc.
+
+XJ Selector uses patented technology: U.S. Patent 10,446,126.
 
 - **Symbol and icons.** `build/brand/xj-symbol.png` is the XJ ribbon symbol, the icon artwork of the XJ music workstation from [github.com/xjmusic/xjmusic](https://github.com/xjmusic/xjmusic). `node scripts/make-icon.mjs` resizes it, with no dependencies, into `build/icon.png` (macOS: inset tile with rounded corners), `build/icon-square.png` (Linux: edge to edge), `build/icon.ico` (Windows exe, installer and uninstaller: 16–256 px, each size resampled from the artwork) and `src/renderer/src/assets/xj-symbol.png` (the mark in the app's rail and under Settings → About); `node scripts/make-icon.mjs --check` confirms the committed files are exactly what the source produces (a unit test runs it). The app also gives every window it opens the icon at run time (`src/main/appIcon.ts`) and sets the Windows AppUserModelID to the `appId`, so the XJ icon shows when running from source too, where the executable is Electron's own.
 - **Look.** `src/renderer/src/styles/tokens.css` follows the XJ music workstation's default theme: neutral greys, white type, XJ blue (`#2aa7d0`) as the only accent.
@@ -423,50 +468,55 @@ What a second pair of first runs by professional DJs found, and what changed. **
 
 ## Releasing
 
-Pushing a version tag builds the binaries for Windows, macOS and Linux and attaches them to the GitHub Release of that tag (`.github/workflows/distro.yml`).
+A release here is a tag and its notes. Pushing a version tag verifies the code at the tag and publishes the GitHub Release of that tag with its notes (`.github/workflows/release.yml`). No binary is built or attached: the builds people install are made from the tag for the stores (see "How it's distributed"), outside this repository, which holds no signing credential and no store credential.
 
-1. Bump `version` in `package.json`, write the release notes as `docs/release-notes/v<version>.md` (what is new for someone opening the app, how to install, known limitations), commit, and get both onto `main`. (The tag decides the version of the binaries; the workflow only warns if `package.json` disagrees.)
+1. Bump `version` in `package.json`, write the release notes as `docs/release-notes/v<version>.md` (what is new for someone opening the app, known limitations), commit, and get both onto `main`. (Builds take their version from `package.json`, so the workflow refuses a tag that disagrees with it.)
 2. Tag and push:
    ```
    git tag v0.2.0
    git push origin v0.2.0
    ```
    Publishing a release with a new tag in the GitHub UI does the same thing, because it pushes the tag.
-3. Watch the **Distro** run under the repository's Actions tab. It verifies (typecheck, unit tests, build), packages on a Windows, a macOS and a Linux runner in parallel, then creates the release — its body is `docs/release-notes/<tag>.md` followed by GitHub's generated list of pull requests (a prerelease such as `v0.2.0-rc.1` falls back to `docs/release-notes/v0.2.0.md`; with no file, only the generated list) — or reuses the release if one already exists for the tag, keeping its notes, and uploads the files. About 10 minutes (v0.1.0 took 7).
+3. Watch the **Release** run under the repository's Actions tab. It verifies (typecheck, unit tests, a build of each edition), then creates the release. Its body is `docs/release-notes/<tag>.md` followed by GitHub's generated list of pull requests (a prerelease such as `v0.2.0-rc.1` falls back to `docs/release-notes/v0.2.0.md`; with no file, only the generated list). If a release already exists for the tag, it is kept as it is.
 
-The tag must be `vMAJOR.MINOR.PATCH`, optionally with a prerelease suffix; anything else fails the run in its first step. A suffix (`v0.2.0-beta.1`) makes the release a GitHub *prerelease*.
+The tag must be `vMAJOR.MINOR.PATCH`, optionally with a prerelease suffix; anything else fails the run in its first step. A suffix (`v0.2.0-beta.1`) makes the release a GitHub *prerelease*, and such a tag may carry the version it leads to (`0.2.0`) in `package.json`.
 
-The binaries appear under **Releases** on github.com/xjmusic/Selector (the repository keeps its name; the files are named after the product):
+**What a tag has to build.** Whoever builds from a tag, a store pipeline or you, uses these and nothing else:
 
-| File | For |
-|---|---|
-| `xj-selector-<version>-win-x64-setup.exe`, `…-win-arm64-setup.exe` | Windows installer (per user, no administrator rights) |
-| `xj-selector-<version>-win-x64.zip`, `…-win-arm64.zip` | Windows, portable: unzip and run `XJ Selector.exe` |
-| `xj-selector-<version>-mac-arm64.dmg`, `…-mac-x64.dmg` | macOS disk image, Apple silicon / Intel |
-| `xj-selector-<version>-mac-arm64.zip`, `…-mac-x64.zip` | macOS app (`XJ Selector.app`), zipped |
-| `xj-selector-<version>-linux-x86_64.AppImage` | Linux, any distribution: `chmod +x`, run |
-| `xj-selector-<version>-linux-amd64.deb` | Debian / Ubuntu package named `xj-selector` (`sudo apt install ./xj-selector-<version>-linux-amd64.deb`, `sudo apt remove xj-selector`); installs the `xj-selector` command and an "XJ Selector" launcher |
-| `SHA256SUMS.txt` | Checksums of all of the above (`sha256sum -c SHA256SUMS.txt`) |
+| Build | Code | Package |
+|---|---|---|
+| Full edition | `pnpm build` | `electron-builder --config electron-builder.yml` |
+| Demo edition | `SELECTOR_EDITION=demo pnpm build` | `electron-builder --config build/edition-demo.yml` |
+| Full edition, Mac App Store | `SELECTOR_STORE=mac-app-store pnpm build` | `electron-builder --mac --config build/mas.yml` |
+| Demo edition, Mac App Store | `SELECTOR_EDITION=demo SELECTOR_STORE=mac-app-store pnpm build` | `electron-builder --mac --config build/mas-demo.yml` |
 
-**Re-running.** If a run failed for a reason outside the code, use *Re-run failed jobs* on it. To rebuild a tag after fixing the workflow itself, run **Distro** by hand (Actions → Distro → Run workflow) from `main` and type the existing tag: it checks out the tag's code, rebuilds, and replaces the release's files (the release notes are kept). To change the code of a release, make a new tag.
+`SELECTOR_STORE` is `steam` or `microsoft-store` for a build made for those stores, with the edition's ordinary configuration. `build/edition-demo.yml` exists from the first tag that supports editions; a tag without it builds the full edition only.
 
-**Locally.** `pnpm dist` builds the installers for the operating system you are on into `release/` (`pnpm dist:dir` only the unpacked app). On Windows the NSIS step fails with "could not open file" if the checkout sits in a very long path (the compiler is limited to 260 characters); a normal clone location is fine. The icons in `build/` are derived from `build/brand/xj-symbol.png` by `node scripts/make-icon.mjs` (see "Branding and ownership").
+| | Full edition | Demo edition |
+|---|---|---|
+| App id (and Windows AppUserModelID) | `com.xjmusic.selector` | `com.xjmusic.selector.demo` |
+| Name of the app | XJ Selector | XJ Selector Demo |
+| Files | `xj-selector-<version>-<os>-<arch>.<ext>` | `xj-selector-demo-<version>-<os>-<arch>.<ext>` |
+| Debian package, Linux command | `xj-selector` | `xj-selector-demo` |
+| Settings and library | `XJ Selector` | `XJ Selector` (shared) |
 
-**Pull requests** run `.github/workflows/ci.yml`: typecheck, tests, build, and an unpacked packaging dry run on all three systems; the macOS one signs the app ad hoc and verifies the signature, as a release without a certificate does. Its *Self-checks* job runs `pnpm smoke` on Linux with a virtual display and a dummy audio output (a PulseAudio null sink, so the checks that need a running audio clock are kept; `SELECTOR_SMOKE_NO_AUDIO` is not set there); it is marked as allowed to fail until it has been seen passing on GitHub's runners.
+The code and the configuration are two steps, so they can disagree. `node scripts/check-asar.mjs <path to app.asar> --edition demo` (or `full`) fails a package that holds anything but the built app, whose code and configuration are not the same edition, or that is not the edition named.
 
-**Rehearsing.** The full release build (both macOS architectures signed ad hoc and verified, disk images, installers, AppImage, deb) only ever runs in the Distro workflow; it first ran, successfully, for v0.1.0. To rehearse a change to the workflow, push a throwaway prerelease tag such as `v0.2.0-rc.1`, then delete that prerelease and its tag.
+**The Mac App Store builds** are sandboxed (`build/entitlements.mas.plist`: network client, the local listener the sign-in to Spotify and YouTube answers on, files the user chooses, and bookmarks to them) and come out as one universal `.pkg`. They need the builder's own *Apple Distribution* and *3rd Party Mac Developer Installer* certificates and a provisioning profile, given at build time (`-c.mas.provisioningProfile=<file>`) and never committed. These two configurations have been checked as far as electron-builder merging and accepting them; no Mac App Store build has been made or started yet, and the sandbox has not been tried against the library folder in `<Music>`.
 
-### Unsigned builds and signing
+**Re-running.** If a run failed for a reason outside the code, use *Re-run failed jobs* on it. To run again for a tag after fixing the workflow itself, run **Release** by hand (Actions → Release → Run workflow) from `main` and type the existing tag: it checks out the tag's code, verifies it, and publishes the release if the tag has none yet (the notes of an existing release are kept). To change the code of a release, make a new tag.
 
-No signing secrets are required: without them the workflow still succeeds and produces unsigned builds. What people then see:
+**Locally.** See "Building it yourself" under "Installing". The icons in `build/` are derived from `build/brand/xj-symbol.png` by `node scripts/make-icon.mjs` (see "Branding and ownership").
 
-- **Windows** — SmartScreen shows "Windows protected your PC"; *More info → Run anyway* starts the installer. Smart App Control, where it is on, blocks it with no way past.
-- **macOS** — the app is ad-hoc signed (so it can run on Apple silicon) but not notarised. On first launch macOS refuses to open it; since macOS 15 right-click → Open no longer helps, and it has to be allowed under *System Settings → Privacy & Security → Open Anyway*, or with `xattr -dr com.apple.quarantine "/Applications/XJ Selector.app"` (step by step under "Installing").
-- **Linux** — nothing; AppImage and deb are not signed.
+**Pull requests** run `.github/workflows/ci.yml`: typecheck, tests, build, and an unpacked packaging dry run on all three systems, with the macOS one signing the app ad hoc and verifying the signature. A fourth leg builds the demo edition on Linux, starts it once to check its 10-track library, and packages it with `build/edition-demo.yml`. Its *Self-checks* job runs `pnpm smoke` on Linux with a virtual display and a dummy audio output (a PulseAudio null sink, so the checks that need a running audio clock are kept; `SELECTOR_SMOKE_NO_AUDIO` is not set there); it is marked as allowed to fail until it has been seen passing on GitHub's runners.
 
-Adding these repository secrets (Settings → Secrets and variables → Actions) turns signing on at the next release, with no change to the workflow:
+**Rehearsing.** To rehearse a change to the workflow, push a throwaway prerelease tag such as `v0.2.0-rc.1`, then delete that prerelease and its tag. The installers themselves (both macOS architectures, disk images, NSIS installers, AppImage, deb) were last built on GitHub's runners for v0.1.4, by the workflow this one replaced; `ci.yml` builds only the unpacked apps.
 
-| Secret | Effect |
+### Signing
+
+This repository signs nothing and needs no secret. A store build is signed for its store by whoever builds it. A build made with `pnpm dist` is unsigned unless the standard electron-builder variables are set in the environment of that build:
+
+| Variable | Effect |
 |---|---|
 | `CSC_LINK` | macOS: base64 of a *Developer ID Application* certificate exported as `.p12`. Enables real signing with the hardened runtime and the entitlements in `build/entitlements.mac.plist`. |
 | `CSC_KEY_PASSWORD` | Password of that `.p12`. |
@@ -474,4 +524,4 @@ Adding these repository secrets (Settings → Secrets and variables → Actions)
 | `WIN_CSC_LINK` | Windows: base64 of a code-signing certificate as `.pfx`/`.p12`. Signs the app and the installers. |
 | `WIN_CSC_KEY_PASSWORD` | Password of that file. |
 
-Certificates that live on a hardware token or in a cloud HSM (now the norm for new Windows certificates) cannot be exported to a file; they need a signing service configured in `electron-builder.yml` instead and are not set up here.
+Without them: Windows shows the SmartScreen warning, macOS needs the ad-hoc overlay and the approval described under "Building it yourself", and Linux packages are not signed at all. Certificates that live on a hardware token or in a cloud HSM (now the norm for new Windows certificates) cannot be exported to a file; they need a signing service configured in `electron-builder.yml` instead and are not set up here.

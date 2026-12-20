@@ -1,11 +1,14 @@
 import { useEffect, useId, useState } from 'react'
+import { productNameOf } from '@shared/edition'
 import { DEFAULT_SETTINGS, IMPORT_MODES, type Settings } from '@shared/types'
 import { IMPORT_MODE_HINT, IMPORT_MODE_LABEL } from '@core/audioAvailability'
 import { countStatuses, useLibrary } from '@renderer/state/library'
 import { attempt, toast } from '@renderer/state/toasts'
+import { FullVersionLink } from '@renderer/components/FullVersionLink'
 import { Icon } from '@renderer/components/Icon'
 import { CueOutputPicker, OutputPicker } from '@renderer/components/OutputPicker'
 import { sessionActions } from '@renderer/session/store'
+import { PrivacyPanel } from '@renderer/usage/PrivacyPanel'
 import { CHOICE_LOAD_LEAD_SEC } from '@renderer/session/controller'
 import xjSymbol from '@renderer/assets/xj-symbol.png'
 import { SETTING_LIMITS, excludedCount, gainToDb, normalizeSetting, parseSettingInput, pickNumeric, type NumericSetting } from './settingsFields'
@@ -287,6 +290,8 @@ export function SettingsScreen() {
             </div>
           </section>
 
+          <PrivacyPanel />
+
           <section className="panel" aria-label="About">
             <div className="panel-header">
               <span className="panel-title">About</span>
@@ -295,9 +300,15 @@ export function SettingsScreen() {
               <img className="about-mark" src={xjSymbol} alt="" width={56} height={56} draggable={false} />
               <div className="col gap-2">
                 <p className="about-name">
-                  XJ Selector <span className="num selectable">{appInfo ? `v${appInfo.version}` : 'version unknown'}</span>
+                  {/* The edition's name: "XJ Selector Demo" for the demo. */}
+                  {productNameOf(appInfo?.edition ?? 'full')} <span className="num selectable">{appInfo ? `v${appInfo.version}` : 'version unknown'}</span>
                 </p>
                 <p className="muted">Next-gen Record Party{appInfo ? ` · ${appInfo.platform}` : ''}</p>
+                {appInfo?.trackLimit != null && (
+                  <p className="muted" data-testid="about-edition">
+                    Demo: a {appInfo.trackLimit}-track library. <FullVersionLink className="guide-link" />
+                  </p>
+                )}
                 <p className="muted">XJ Selector — an XJ music product. © 2026 Outright Mental Inc.</p>
               </div>
             </div>

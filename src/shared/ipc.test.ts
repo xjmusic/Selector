@@ -44,4 +44,8 @@ describe('API_SHAPE', () => {
   it('has the read-only diagnostics namespace the memory measurements sample through', () => {
     expect(API_SHAPE.diagnostics).toEqual(['getMemory'])
   })
+
+  it('has the five calls of opt-in usage reporting, and no more: one of them records, and it takes a name only', () => {
+    expect(API_SHAPE.usage).toEqual(['getPrivacy', 'setConsent', 'resetLocal', 'privacyOpened', 'record'])
+  })
 })

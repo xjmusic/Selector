@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { ImportSkip } from '@shared/types'
 import { cancelImport, dismissImportResult, useImportJob } from '@renderer/state/importJob'
+import { FullVersionLink } from '@renderer/components/FullVersionLink'
 import { Icon } from '@renderer/components/Icon'
 import { useLibrary } from '@renderer/state/library'
 import { errorMessage, toast } from '@renderer/state/toasts'
@@ -37,6 +38,7 @@ export function ImportBanner() {
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [copying, setCopying] = useState(false)
   const records = useLibrary((s) => s.library.records)
+  const trackLimit = useLibrary((s) => s.appInfo?.trackLimit)
 
   if (importId) {
     // Until the first event the picker may still be open: say nothing yet.
@@ -73,7 +75,7 @@ export function ImportBanner() {
   }
 
   if (!result) return null
-  const summary = summariseImport(result)
+  const summary = summariseImport(result, trackLimit ?? undefined)
   const shown = result.skipped.slice(0, MAX_DETAIL_ROWS)
   // The choice again, for this one import, after the fact: what was left in place can still be copied.
   const inPlace = result.imported.filter((id) => records.find((record) => record.id === id)?.audio?.storage === 'referenced')
@@ -98,7 +100,10 @@ export function ImportBanner() {
           {summary.placeLine && inPlace.length > 0 && <> {summary.placeLine}</>}
           {summary.placeLine && inPlace.length === 0 && result.imported.length > 0 && <> The files are in your library.</>}
           {summary.skippedLine && <> {summary.skippedLine}</>}
+          {summary.limitLine && <> <span data-testid="library-import-limit">{summary.limitLine}</span></>}
         </span>
+        {/* The demo edition's library was full: said once, with the one link. */}
+        {summary.limitLine && <FullVersionLink />}
         {inPlace.length > 0 && (
           <button type="button" className="btn btn-sm" onClick={() => void copyInstead()} disabled={copying} title="Copy these files into the library folder. The originals stay where they are." data-testid="library-import-copy">
             {copying && <span className="spinner" />} Copy into library instead

@@ -1,0 +1,9 @@
+# The app asks for nothing else: no "How is it going?" pulse, no store review
+# request, and no feedback form. Signal's feedback form takes typed text, and
+# XJ Selector sends nothing typed. Feedback goes to GitHub issues.
+pulse:
+  enabled: false
+review:
+  enabled: false
+feedback:
+  enabled: false

@@ -14,6 +14,7 @@ import { quickGridOf, quickPreparation } from '@core/quickPrep'
 import { loadAnalysis, refreshForGrid } from '../audio/analysisService'
 import { useLibrary } from '../state/library'
 import { errorMessage } from '../state/toasts'
+import { reportUsage } from '../usage/report'
 import { roundBpm } from './gridMath'
 import { usePrepare } from './session'
 
@@ -94,5 +95,7 @@ export async function acceptQuick(records: readonly SelectorRecord[], onProgress
     done++
   }
   onProgress?.(done, records.length)
+  // Suggestions were accepted for at least one record: one use of the feature, for usage reporting.
+  if (result.accepted.length > 0) reportUsage('suggestions-accepted')
   return result
 }

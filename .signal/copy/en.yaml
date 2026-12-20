@@ -1,0 +1,17 @@
+# The words of the app's own Signal screens: the question and Settings ›
+# Privacy. Every line not here is Signal's standard copy.
+prompt_title: Help improve {GAME}?
+prompt_body: "If you say yes, the app sends a few anonymous numbers when a set ends and when you quit: how long it was open, which screens you used, which features you touched, how long a set played, and whether anything failed. Never your name, an account or any identifier, never your music, your files or the names of your tracks and playlists, and nothing you type. They go to Signal, Outright Mental's own analytics service, which keeps only daily totals. Nothing is sent unless you say yes. You can see exactly what is sent, and change your mind any time, in Settings › Privacy."
+prompt_yes: Yes, share
+prompt_no: No thanks
+prompt_what: What exactly is sent?
+prompt_policy: Privacy policy
+privacy_title: Privacy
+privacy_share: Share anonymous usage numbers
+privacy_preview: What we send
+privacy_preview_next: Next summary, sent when a set ends or you quit
+privacy_preview_sent: Last sent
+privacy_preview_none: Nothing is being recorded, so nothing will be sent.
+privacy_reset: Reset local stats
+privacy_reset_done: Local stats cleared.
+privacy_policy: Privacy policy

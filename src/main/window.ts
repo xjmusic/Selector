@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { BrowserWindow, app, screen, session, shell } from 'electron'
+import { BUILD_EDITION, productNameOf } from '@shared/edition'
 import { appWindowIcon } from './appIcon'
 import { fitWindowState, readWindowState, writeWindowState, type WindowState } from './windowState'
 
@@ -69,7 +70,7 @@ export function createMainWindow(options: { show: boolean; stateFile?: string })
     show: false,
     // --surface-0 of the renderer's tokens.css, so the window does not flash another colour before the page paints.
     backgroundColor: '#202020',
-    title: 'XJ Selector',
+    title: productNameOf(BUILD_EDITION),
     // Title bar, taskbar and alt-tab on Windows and Linux; from source the window would otherwise carry electron.exe's icon.
     icon: appWindowIcon(),
     webPreferences: {
@@ -85,6 +86,10 @@ export function createMainWindow(options: { show: boolean; stateFile?: string })
       backgroundThrottling: false,
     },
   })
+
+  // The page's own <title> is the plain product name, and would replace the title above when it loads. The window
+  // keeps the edition's name ("XJ Selector Demo" for the demo), which the page does not know when it is parsed.
+  win.on('page-title-updated', (event) => event.preventDefault())
 
   win.once('ready-to-show', () => {
     if (!options.show) return

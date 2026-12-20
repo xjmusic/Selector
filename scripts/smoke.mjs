@@ -16,11 +16,40 @@
 // Contract with the renderer's 'library-import-folder' check (src/renderer/src/screens/library/smokeChecks.ts):
 //   <userData>/smoke-import/Smoke Crate/ holds a small folder of music with the usual mess in it, written
 //   below before the app starts. The check imports it by path, the way a dropped folder arrives.
+//
+// Editions (src/shared/edition.ts): the self-checks are the full edition's. Several of them import more than ten
+// tracks, which the demo edition's library does not hold, so against a demo build (`SELECTOR_EDITION=demo`, read
+// here from out/main/edition.json) those are left out, and the run says so: it runs DEMO_CHECKS, the few that are
+// about the edition itself. `pnpm smoke` builds the full edition unless the environment says otherwise. Checks
+// named with SELECTOR_SMOKE_ONLY run against either build: whoever names them answers for their fitting in a
+// ten-track library (CI names `codec-support`, which imports nothing).
+//
+//   <userData>/smoke-import/Edition Crate/ holds twelve short tracks, two more than the demo holds, for the
+//   'edition-limit' check, which runs in both editions and expects of each what that edition does.
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+
+/** The edition of the build in out/, as the build itself recorded it; 'full' for a build from before editions. */
+function builtEdition() {
+  try {
+    return JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'out', 'main', 'edition.json'), 'utf8')).edition ?? 'full'
+  } catch {
+    return 'full'
+  }
+}
+/** What a demo build is checked for: that it starts, that it is the demo, and that its library holds ten tracks. */
+const DEMO_CHECKS = 'boot,edition,edition-limit'
+const smokeOnly = (process.env.SELECTOR_SMOKE_ONLY ?? '').trim() || (builtEdition() === 'full' ? '' : DEMO_CHECKS)
+if (builtEdition() !== 'full' && !(process.env.SELECTOR_SMOKE_ONLY ?? '').trim()) {
+  console.log(
+    `smoke: the build in out/ is the ${builtEdition()} edition, whose library holds 10 tracks. The full self-test imports more, so it is ` +
+      `left out here and run against the full edition (pnpm build without SELECTOR_EDITION). Running the demo's own checks: ${DEMO_CHECKS}.`,
+  )
+}
 
 const require = createRequire(import.meta.url)
 const electronPath = require('electron')
@@ -74,11 +103,18 @@ writeFileSync(join(crate, 'never finished.mp3'), '')
 writeFileSync(join(crate, 'really a web page.mp3'), '<html><body>403 Forbidden</body></html>'.repeat(50))
 writeFileSync(join(crate, '.DS_Store'), 'ignored without a word')
 
+// Twelve different tracks (a second each: nothing here analyses them), named so that folder order is their number.
+const editionCrate = join(userData, 'smoke-import', 'Edition Crate')
+mkdirSync(editionCrate, { recursive: true })
+for (let i = 1; i <= 12; i++) {
+  writeFileSync(join(editionCrate, `${String(i).padStart(2, '0')} - Smoke Artist - Edition Tune ${i}.wav`), kickWav({ bpm: 120, seconds: 1, toneHz: 200 + i * 10 }))
+}
+
 // --js-flags=--expose-gc gives the smoke run's pages a `gc()` (and only the smoke run's: the app never gets this
 // switch). The run's memory gate (renderer/src/smoke.ts, issue #16 step 9) collects garbage before each check, so a
 // check's peak is what it holds and makes, not the garbage of the checks before it that V8 had no reason to collect yet.
 const child = spawn(electronPath, ['.', '--js-flags=--expose-gc', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])], {
-  env: { ...process.env, SELECTOR_SMOKE: '1', SELECTOR_USER_DATA: userData, ELECTRON_ENABLE_LOGGING: '1' },
+  env: { ...process.env, SELECTOR_SMOKE: '1', SELECTOR_SMOKE_ONLY: smokeOnly, SELECTOR_USER_DATA: userData, ELECTRON_ENABLE_LOGGING: '1' },
   stdio: ['ignore', 'pipe', 'pipe'],
 })
 

@@ -1,0 +1,157 @@
+# Publishes a release of the code: a tag and its notes, nothing else.
+# See "Releasing" in README.md.
+#
+# No binary is built, signed or attached here. The builds people install come from the stores
+# (see "How it's distributed" in README.md): they are built from the release tag outside this
+# repository, which is why this repository holds no store credential and no signing credential.
+# The only secret this workflow uses is the GITHUB_TOKEN that GitHub issues to every run.
+# Anyone can still build the app from a tag (see "Building it yourself" in README.md).
+#
+# Triggers
+#   push of a tag v*      the normal path: `git tag v1.2.3 && git push origin v1.2.3`, or
+#                         publishing a release in the GitHub UI with a new tag (that pushes the tag).
+#   workflow_dispatch     run again for a tag that already exists: verifies the code at the tag, and
+#                         publishes its release if it has none yet.
+# `release: published` is deliberately not a trigger: together with the tag push it would run
+# twice for the same tag.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to verify and publish, e.g. v0.1.1
+        required: true
+        type: string
+
+# Least privilege: only the release job is allowed to write, and only repository contents.
+permissions:
+  contents: read
+
+# One run per tag at a time; a second run for the same tag waits rather than racing the first.
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  # The tag name is attacker-influenced text, so it only ever reaches a shell through this
+  # variable ("$RELEASE_TAG"), never by being pasted into a script with ${{ }}.
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  NODE_VERSION: "22"
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - name: Read the version from the tag
+        id: version
+        shell: bash
+        run: |
+          semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          if [[ ! "$RELEASE_TAG" =~ $semver ]]; then
+            echo "::error::Tag '$RELEASE_TAG' is not a release version. Use vMAJOR.MINOR.PATCH (for example v1.2.3) or a prerelease such as v1.2.3-beta.1."
+            exit 1
+          fi
+          version="${RELEASE_TAG#v}"
+          prerelease=false
+          if [[ "$version" == *-* ]]; then prerelease=true; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "Releasing XJ Selector $version (prerelease: $prerelease)" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+
+      # No version input: the action reads the "packageManager" pin in package.json.
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      # Installing downloads no Electron binary: the electron package has no install script and
+      # fetches its binary the first time something runs it, which nothing in this job does.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The builds made from this tag take their version from package.json, so the two must agree
+      # before the tag is published as a release: a tag that says one thing and builds another is
+      # refused here, in seconds. A prerelease tag (v1.2.3-rc.1) may rehearse the version it
+      # leads to (1.2.3) as well as carry its own.
+      - name: Check that package.json carries the version of the tag
+        shell: bash
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          declared="$(node -p "require('./package.json').version")"
+          if [[ "$declared" != "$APP_VERSION" && "$declared" != "${APP_VERSION%%-*}" ]]; then
+            echo "::error::package.json says $declared but the tag says $APP_VERSION. Bump \"version\" in package.json, merge, and tag that commit."
+            exit 1
+          fi
+
+      - run: pnpm typecheck
+      - run: pnpm test
+      # Both editions must build from the tag: the full edition, and the demo with its ten-track library.
+      - run: pnpm build
+      - name: Build the demo edition
+        env:
+          SELECTOR_EDITION: demo
+        run: pnpm build
+
+  release:
+    name: Publish the GitHub Release
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # Only the release notes are needed from the repository: docs/release-notes/<tag>.md
+      # becomes the body of a new release (see the next step).
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          sparse-checkout: docs/release-notes
+          sparse-checkout-cone-mode: true
+
+      # Notes only: no file is ever attached. A release holds what changed and the tag to build from.
+      - name: Create the release if needed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          APP_VERSION: ${{ needs.verify.outputs.version }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+        run: |
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            echo "Release $RELEASE_TAG exists; its notes and settings are kept as they are."
+          else
+            # The written notes for this tag lead the release body; a prerelease such as
+            # v0.2.0-rc.1 uses the notes of v0.2.0 when it has none of its own, so a rehearsal
+            # shows what the release will say. GitHub appends its generated list of pull
+            # requests below a given body, and uses only that list when there is no file.
+            flags=(--title "XJ Selector $APP_VERSION" --generate-notes --verify-tag)
+            notes=""
+            for candidate in "docs/release-notes/$RELEASE_TAG.md" "docs/release-notes/${RELEASE_TAG%%-*}.md"; do
+              if [[ -f "$candidate" ]]; then notes="$candidate"; break; fi
+            done
+            if [[ -n "$notes" ]]; then
+              echo "Release notes: $notes, followed by the generated notes."
+              flags+=(--notes-file "$notes")
+            else
+              echo "::notice::No docs/release-notes/$RELEASE_TAG.md; the release gets generated notes only."
+            fi
+            if [[ "$PRERELEASE" == "true" ]]; then flags+=(--prerelease); fi
+            gh release create "$RELEASE_TAG" "${flags[@]}"
+          fi
+          echo "Published $(gh release view "$RELEASE_TAG" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"

@@ -1,18 +1,31 @@
 // Verifies what was packaged into an app.asar, without dependencies:
 //
 //   node scripts/check-asar.mjs release/win-unpacked/resources/app.asar
+//   node scripts/check-asar.mjs release/win-unpacked/resources/app.asar --edition demo
 //
 // The app is fully bundled by electron-vite, so the archive must hold package.json and
 // out/** and nothing else. This fails the build if sources, tests, node_modules or source
 // maps ever start shipping (for example after a change to `files` in electron-builder.yml),
 // or if one of the three entry points is missing. It also looks beside the archive, in the
 // package's resources folder, for the licence text of the fonts the archive redistributes.
+//
+// Editions (src/shared/edition.ts). A package is the full edition or the demo twice over: by the
+// code inside it (built with SELECTOR_EDITION, recorded in out/main/edition.json) and by the
+// electron-builder configuration that wrapped it (electron-builder.yml or build/edition-demo.yml).
+// The two are separate steps, so they can disagree: the demo's name around the full edition's code
+// would give the full app away, and the other way round would sell a limited one. This fails either.
+// With --edition the package must also be the edition named, for a pipeline that knows what it meant
+// to build.
 import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-const file = process.argv[2]
-if (!file) {
-  console.error('usage: node scripts/check-asar.mjs <path to app.asar>')
+const EDITIONS = ['full', 'demo']
+const args = process.argv.slice(2)
+const editionFlag = args.indexOf('--edition')
+const expectedEdition = editionFlag >= 0 ? args[editionFlag + 1] : undefined
+const file = args.find((arg, index) => !arg.startsWith('--') && (editionFlag < 0 || index !== editionFlag + 1))
+if (!file || (editionFlag >= 0 && !EDITIONS.includes(expectedEdition))) {
+  console.error(`usage: node scripts/check-asar.mjs <path to app.asar> [--edition ${EDITIONS.join('|')}]`)
   process.exit(2)
 }
 
@@ -62,7 +75,7 @@ function readPackedJson(path) {
 }
 const problems = []
 
-const REQUIRED = ['package.json', 'out/main/index.js', 'out/preload/index.js', 'out/renderer/index.html']
+const REQUIRED = ['package.json', 'out/main/index.js', 'out/main/edition.json', 'out/preload/index.js', 'out/renderer/index.html']
 for (const path of REQUIRED) {
   if (!files.some((entry) => entry.path === path)) problems.push(`missing ${path}`)
 }
@@ -96,9 +109,32 @@ try {
 if (fontLicenceText !== undefined && !/Apache License\s+Version 2\.0/.test(fontLicenceText)) {
   problems.push(`${fontLicence} is not the Apache License 2.0 text`)
 }
-// The name people see comes from the packaged package.json (Electron reads productName from it).
+// productName in the packaged package.json is what Electron names the app's data folder after, and it is
+// "XJ Selector" in BOTH editions: the demo and the full edition share their data on purpose (src/main/index.ts).
+// The name people see ("XJ Selector Demo" for the demo) is the bundle's and the installer's, set by productName in
+// the edition's electron-builder configuration, which never reaches this file.
 const manifest = readPackedJson('package.json')
-if (manifest?.productName !== 'XJ Selector') problems.push(`package.json productName is ${JSON.stringify(manifest?.productName)}, expected "XJ Selector"`)
+if (manifest?.productName !== 'XJ Selector') problems.push(`package.json productName is ${JSON.stringify(manifest?.productName)}, expected "XJ Selector" (the data folder's name, the same in both editions)`)
+
+// The edition, by the code and by the configuration (see the top of this file).
+const built = readPackedJson('out/main/edition.json')
+const builtEdition = built?.edition
+if (!EDITIONS.includes(builtEdition)) {
+  problems.push(`out/main/edition.json says the edition is ${JSON.stringify(builtEdition)}, expected one of: ${EDITIONS.join(', ')}`)
+} else {
+  // extraMetadata.desktopName is the one thing each edition's configuration writes into package.json.
+  const DESKTOP_NAMES = { full: 'xj-selector.desktop', demo: 'xj-selector-demo.desktop' }
+  const packagedEdition = Object.keys(DESKTOP_NAMES).find((edition) => DESKTOP_NAMES[edition] === manifest?.desktopName)
+  if (!packagedEdition) {
+    problems.push(`package.json desktopName is ${JSON.stringify(manifest?.desktopName)}, expected one of: ${Object.values(DESKTOP_NAMES).join(', ')}`)
+  } else if (packagedEdition !== builtEdition) {
+    problems.push(
+      `the code inside is the ${builtEdition} edition, but it was packaged with the ${packagedEdition} edition's configuration. ` +
+        `Build with SELECTOR_EDITION=${packagedEdition}, or package with ${builtEdition === 'demo' ? 'build/edition-demo.yml' : 'electron-builder.yml'}.`,
+    )
+  }
+  if (expectedEdition && expectedEdition !== builtEdition) problems.push(`this is the ${builtEdition} edition, expected the ${expectedEdition} edition (--edition)`)
+}
 
 // The bundle is under 2 MB today; an order of magnitude more means something was pulled in by mistake.
 const MAX_BYTES = 20 * 1024 * 1024
@@ -112,4 +148,4 @@ if (problems.length > 0) {
   for (const problem of problems) console.error(`check-asar: ${problem}`)
   process.exit(1)
 }
-console.log('check-asar: OK')
+console.log(`check-asar: OK (${builtEdition} edition${built?.store ? `, for ${built.store}` : ''})`)

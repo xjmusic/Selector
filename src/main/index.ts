@@ -1,11 +1,12 @@
 import { join, resolve } from 'node:path'
-import { app, dialog, safeStorage, shell, type BrowserWindow } from 'electron'
+import { app, dialog, net, powerMonitor, safeStorage, shell, type BrowserWindow } from 'electron'
 import type { MainContext } from './context'
 import type { ProviderWindows } from './providers'
 import { appWindowIcon, installAppIcon } from './appIcon'
 import { broadcast, handle, registerHandlers, trustWindow } from './ipc'
 import { installMediaProtocol, registerMediaScheme } from './media'
 import { PRODUCT_NAME, installAppMenu, setTipsVisibleInMenu } from './menu'
+import { DATA_NAME } from '@shared/edition'
 import { EVENT_CHANNEL, type AppEvent, type MenuCommand } from '@shared/ipc'
 import type { OnboardingPatch } from '@shared/types'
 import { SmokeRun } from './smoke'
@@ -17,6 +18,8 @@ import { createMainWindow, hardenSessions } from './window'
 import { watchWindowShown } from './windowShown'
 import { installDecoder } from './decoderService'
 import type { DeckBuilder } from './deckBuilder'
+import { USAGE } from './usage'
+import { UsageReporting } from './usageReporting'
 
 const isSmoke = process.env.SELECTOR_SMOKE === '1'
 // Only meaningful together with SELECTOR_SMOKE: the smoke run then never opens an audio output (see AppInfo.smokeNoAudio).
@@ -37,11 +40,17 @@ const isMemoryProbe = process.env.SELECTOR_MEMORY_PROBE === '1' && !!userDataOve
 const forcedTier = process.env.SELECTOR_MEMORY_TIER
 const memoryTier = (isSmoke || !!userDataOverride) && (forcedTier === 'low' || forcedTier === 'standard') ? forcedTier : null
 
-// The product name decides the userData folder (%APPDATA%/XJ Selector, ~/Library/Application
+// The app's name decides the userData folder (%APPDATA%/XJ Selector, ~/Library/Application
 // Support/XJ Selector, ~/.config/XJ Selector). Electron already takes it from productName in
 // package.json, in development and when packaged alike; setting it here as well means a
 // change to the packaging metadata can never move people's settings to a second folder.
-app.setName(PRODUCT_NAME)
+//
+// It is DATA_NAME in both editions, not the edition's product name: the demo and the full edition
+// share the data folder and the default library on purpose, so a library made in the demo is there
+// when the full edition is installed. (They also share the single-instance lock below, which is
+// keyed on that folder: two programs must never write one library.json.) What a person reads, the
+// window title, the menus, the About panel and the dialogs, says PRODUCT_NAME, the edition's.
+app.setName(DATA_NAME)
 
 // Everything below (single-instance lock, settings, secrets) is keyed on
 // userData, so the override has to be in place before anything else runs.
@@ -93,7 +102,7 @@ function openMainWindow(): BrowserWindow {
       type: 'warning',
       title: PRODUCT_NAME,
       message: 'Music is playing',
-      detail: 'Closing XJ Selector stops the music and ends the session.',
+      detail: `Closing ${PRODUCT_NAME} stops the music and ends the session.`,
       buttons: ['Stop and Close', 'Keep Playing'],
       defaultId: 1,
       cancelId: 1,
@@ -139,7 +148,7 @@ async function openLibrary(settings: SettingsStore, defaultDir: string, trust: T
     if (isSmoke || resolve(dir) === resolve(defaultDir)) throw error
     const choice = dialog.showMessageBoxSync({
       type: 'warning',
-      title: 'XJ Selector',
+      title: PRODUCT_NAME,
       message: 'The music library could not be opened',
       detail: `${dir}\n\n${error instanceof Error ? error.message : String(error)}\n\nOpen the default library at ${defaultDir} instead?`,
       buttons: ['Use Default Library', 'Quit'],
@@ -157,7 +166,7 @@ function reportRecovery(library: LibraryStore): void {
     library.recovery === 'backup'
       ? 'library.json was missing or damaged. The previous saved version (library.json.bak) was restored; your most recent change may be missing.'
       : 'Neither library.json nor its backup could be read. They were renamed to *.corrupt-… and an empty library was started. Audio files in the records folder were not touched.'
-  void dialog.showMessageBox({ type: 'warning', title: 'XJ Selector', message: 'The library index was recovered', detail })
+  void dialog.showMessageBox({ type: 'warning', title: PRODUCT_NAME, message: 'The library index was recovered', detail })
 }
 
 async function start(): Promise<void> {
@@ -166,7 +175,8 @@ async function start(): Promise<void> {
 
   const userDataDir = app.getPath('userData')
   // Under the override everything, library included, stays inside that folder so tests never touch real music.
-  const defaultLibraryDir = userDataOverride ? join(userDataDir, 'library') : join(app.getPath('music'), PRODUCT_NAME)
+  // <Music>/XJ Selector in both editions (see app.setName above).
+  const defaultLibraryDir = userDataOverride ? join(userDataDir, 'library') : join(app.getPath('music'), DATA_NAME)
 
   const settings = new SettingsStore(userDataDir, defaultLibraryDir)
   await settings.load()
@@ -179,6 +189,26 @@ async function start(): Promise<void> {
   await settings.upgradeOnboarding(library.snapshot())
   const secrets = new SecretStore(userDataDir, safeStorage)
 
+  // Opt-in usage reporting (src/main/usageReporting.ts; PRIVACY.md). It has a client only in a packaged build
+  // that carries a stream key: run from a checkout, in a self-test, or built without a key, this is an object
+  // whose every method does nothing. With a client, still nothing is written or sent until the person says yes.
+  const usage = new UsageReporting({
+    packaged: app.isPackaged,
+    key: USAGE.signalKey,
+    channel: USAGE.channel,
+    build: app.getVersion(),
+    folder: join(userDataDir, 'signal'),
+    locale: app.getLocale(),
+    smoke: isSmoke,
+    // Electron's own fetch, so the system's proxy settings are followed. Main process only: the window's
+    // Content-Security-Policy allows no connection out, and nothing here changes that.
+    fetch: (input, init) => net.fetch(input, init as RequestInit),
+  })
+  usage.start()
+  // Asleep is not in use: the session's clock stops with the computer.
+  powerMonitor.on('suspend', () => usage.pause())
+  powerMonitor.on('resume', () => usage.resume())
+
   const ctx: MainContext = {
     library,
     settings,
@@ -187,6 +217,7 @@ async function start(): Promise<void> {
     handle,
     getMainWindow: () => mainWindow,
     userDataDir,
+    usage,
     onOnboardingChanged: (onboarding) => setTipsVisibleInMenu(!onboarding.tipsHidden),
   }
 
@@ -263,6 +294,23 @@ async function start(): Promise<void> {
   // before, so it does not compete with the app's own start.
   win.webContents.once('did-finish-load', () => decoder?.warm())
   app.on('will-quit', () => decoder?.dispose())
+  // The app is up and waiting for the person: the first step of what usage reporting calls a session.
+  win.webContents.once('did-finish-load', () => usage.note('window-up'))
+  // The last thing before the process goes: the session's one summary is sent (only after a yes; PRIVACY.md).
+  // Held here and not in `before-quit`, because from here the quit can no longer be called off: every window has
+  // closed, the "Music is playing" question included, so a session is never ended for a quit that did not happen.
+  // The hold is once, asks nothing, and is over within the client's bound (one second, and a little) whatever the
+  // network does; `app.quit()` then runs the quit again, where the stores have nothing left to write. A build
+  // that reports nothing is not held at all.
+  let usageFinished = !usage.available
+  app.on('will-quit', (event) => {
+    if (usageFinished) return
+    event.preventDefault()
+    void usage.finish().finally(() => {
+      usageFinished = true
+      app.quit()
+    })
+  })
   // Music left where the DJ keeps it (issue #13): where every file is, once the window is up; then a cheap look
   // every few seconds at whether a drive came or went, and a full look whenever the window is returned to
   // (a tag fixed in another program in the meantime).
@@ -305,7 +353,7 @@ if (!app.requestSingleInstanceLock()) {
       return
     }
     console.error('[main] startup failed', error)
-    dialog.showErrorBox('XJ Selector could not start', message)
+    dialog.showErrorBox(`${PRODUCT_NAME} could not start`, message)
     app.exit(1)
   })
 }

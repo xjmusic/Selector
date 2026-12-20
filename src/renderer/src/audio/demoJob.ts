@@ -8,6 +8,7 @@
 import { create } from 'zustand'
 import type { PlaylistId } from '@shared/types'
 import { errorMessage, toast } from '../state/toasts'
+import { reportUsage } from '../usage/report'
 import { createDemoRecords, type DemoProgress } from './demo'
 
 interface DemoJob {
@@ -36,6 +37,8 @@ export function addDemoRecords(): Promise<PlaylistId | null> {
   current = createDemoRecords({ onProgress: (progress) => useDemoJob.setState({ progress }) })
     .then(
       (playlistId): PlaylistId | null => {
+        // The Demo Crate is in the library: told to usage reporting (a no-op unless the person said yes).
+        reportUsage('demo-crate-added')
         toast.success('Six demo records are in the "Demo Crate" playlist, prepared and ready to play.')
         return playlistId
       },

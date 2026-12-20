@@ -7,6 +7,7 @@ import type { MainContext, NamespaceHandlers } from './context'
 import { pathExists } from './store/atomicFile'
 import { dismissKeptDownloadsOf, downloadsDirOf, forgetKeptDownload, isKeptDownload, listKeptDownloads } from './store/keptDownloads'
 import { Importer } from './importer'
+import { isImportFailure } from './usageReporting'
 import { ValidationError, asArray, asId, asObject, asOneOf, asString, asStringArray } from './validate'
 
 const MAX_IMPORT_FILES = 2000
@@ -161,7 +162,13 @@ export function createLibraryHandlers(ctx: MainContext): NamespaceHandlers<'libr
       }
       // Asked for with this import, else as last chosen; copying, as before the choice existed, when nothing was.
       const mode = options.mode === undefined || options.mode === null ? (settings.get().importMode ?? 'copy') : asOneOf(options.mode, 'options.mode', IMPORT_MODES)
-      return importer.run(paths, { importId: id, mode, ...(target ? { playlistId: target } : {}) })
+      const result = await importer.run(paths, { importId: id, mode, ...(target ? { playlistId: target } : {}) })
+      // Usage reporting (a no-op unless the person said yes to it): that an import ran, whether a file in it could
+      // not be taken, and whether the demo edition's library was full. Three yes-or-no facts; nothing of the files.
+      ctx.usage.note('import')
+      if (result.skipped.some((skip) => isImportFailure(skip.reason))) ctx.usage.note('import-failed')
+      if (result.skipped.some((skip) => skip.reason === 'demo-limit')) ctx.usage.note('library-full')
+      return result
     },
     cancelImport: async (id) => {
       importer.cancel(importId(id))
@@ -262,6 +269,11 @@ export function createLibraryHandlers(ctx: MainContext): NamespaceHandlers<'libr
     saveAnalysis: (id, analysis, audioImportedAt) => library.saveAnalysis(recordId(id), analysis, audioImportedAt),
     getWaveform: (id) => library.getWaveform(recordId(id)),
     saveWaveform: (id, waveform, audioImportedAt) => library.saveWaveform(recordId(id), waveform, audioImportedAt),
-    setAnalysisFailure: (id, message, audioImportedAt) => library.setAnalysisFailure(recordId(id), message, audioImportedAt),
+    setAnalysisFailure: async (id, message, audioImportedAt) => {
+      const record = await library.setAnalysisFailure(recordId(id), message, audioImportedAt)
+      // Written down as failed (the row now says "Can't read file"), not cleared: one failure, for usage reporting.
+      if (record.analysisError) ctx.usage.note('analysis-failed')
+      return record
+    },
   }
 }

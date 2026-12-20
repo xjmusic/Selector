@@ -29,6 +29,8 @@ let library: LibraryStore
 let handlers: NamespaceHandlers<'library'>
 let settings: SettingsStore
 const broadcasts: AppEvent[] = []
+/** What the handlers told usage reporting they saw, in order. */
+const noted: string[] = []
 
 function audioFile(name: string): string {
   const path = join(root, 'sources', name)
@@ -47,7 +49,14 @@ beforeEach(async () => {
   settings = new SettingsStore(join(root, 'userData'), join(root, 'library'))
   await settings.load()
   broadcasts.length = 0
-  handlers = createLibraryHandlers({ library, settings, getMainWindow: () => null, broadcast: (event: AppEvent) => void broadcasts.push(event) } as unknown as MainContext)
+  noted.length = 0
+  handlers = createLibraryHandlers({
+    library,
+    settings,
+    getMainWindow: () => null,
+    broadcast: (event: AppEvent) => void broadcasts.push(event),
+    usage: { note: (fact: string) => void noted.push(fact) },
+  } as unknown as MainContext)
 })
 
 afterEach(async () => {
@@ -272,5 +281,83 @@ describe('library handlers: importing your own music', () => {
     // Cancelling an import that is not running is not an error.
     await handlers.cancelImport('import-1')
     await expect(handlers.cancelImport('bad id')).rejects.toThrow(/importId/)
+  })
+})
+
+describe('library handlers: what usage reporting is told', () => {
+  const options = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({ importId: 'import-1', ...extra })
+  const WAV = Buffer.concat([Buffer.from('RIFF\0\0\0\0WAVE'), Buffer.alloc(64, 1)])
+  const source = (name: string, bytes: Buffer): string => {
+    mkdirSync(join(root, 'sources'), { recursive: true })
+    const path = join(root, 'sources', name)
+    writeFileSync(path, bytes)
+    return path
+  }
+
+  it('an import that ran is one import, and nothing else when every file was taken', async () => {
+    const result = await handlers.importPaths([source('Good.wav', WAV)], options())
+    expect(result?.imported).toHaveLength(1)
+    expect(noted).toEqual(['import'])
+  })
+
+  it('a picker that was cancelled, and options that were refused, are no import', async () => {
+    expect(await handlers.importPaths(null, options({ pick: 'files' }))).toBeNull()
+    await expect(handlers.importPaths([], {})).rejects.toThrow(/importId/)
+    expect(noted).toEqual([])
+  })
+
+  it('a file the import could not take is one failure, however many there were', async () => {
+    // Named as audio, and not audio inside: damaged. Twice over, with a good file between.
+    const result = await handlers.importPaths([source('Broken.wav', Buffer.alloc(64, 7)), source('Good.wav', WAV), source('Worse.mp3', Buffer.alloc(64, 9))], options())
+    expect(result?.imported).toHaveLength(1)
+    expect(result?.skipped.map((skip) => skip.reason).sort()).toEqual(['damaged', 'damaged'])
+    expect(noted).toEqual(['import', 'import-failed'])
+  })
+
+  it('a file that is already in the library, or is not audio at all, is no failure', async () => {
+    const good = source('Good.wav', WAV)
+    await handlers.importPaths([good], options())
+    noted.length = 0
+    const again = await handlers.importPaths([good, source('notes.txt', Buffer.from('hello'))], options({ importId: 'import-2' }))
+    expect(again?.imported).toEqual([])
+    expect(noted).toEqual(['import'])
+  })
+
+  it('the demo edition: an import into a library with no room left says the library was full, and is no failure', async () => {
+    const demoRoot = join(root, 'demo')
+    const demo = await LibraryStore.open(join(demoRoot, 'library'), { edition: 'demo' })
+    try {
+      const demoHandlers = createLibraryHandlers({
+        library: demo,
+        settings,
+        getMainWindow: () => null,
+        broadcast: () => undefined,
+        usage: { note: (fact: string) => void noted.push(fact) },
+      } as unknown as MainContext)
+      // Each file its own audio: the same bytes twice would be one track.
+      const tracks = Array.from({ length: demo.trackLimit! + 2 }, (_, index) => source(`Track ${index}.wav`, Buffer.concat([WAV, Buffer.alloc(8, index + 1)])))
+      const within = await demoHandlers.importPaths(tracks.slice(0, 3), options())
+      expect(within?.imported).toHaveLength(3)
+      expect(noted).toEqual(['import'])
+      noted.length = 0
+      const over = await demoHandlers.importPaths(tracks.slice(3), options({ importId: 'import-2' }))
+      expect(over?.imported).toHaveLength(demo.trackLimit! - 3)
+      expect(over?.skipped.some((skip) => skip.reason === 'demo-limit')).toBe(true)
+      expect(noted).toEqual(['import', 'library-full'])
+    } finally {
+      await demo.flush()
+    }
+  })
+
+  it('a record whose analysis failed is one failure; clearing the failure is none', async () => {
+    const playlist = await library.createLocalPlaylist('Crate')
+    const [record] = await library.importFiles(playlist.id, [audioFile('a.wav')])
+    await handlers.setAnalysisFailure(record!.id, 'The file could not be decoded', record!.audio!.importedAt)
+    expect(noted).toEqual(['analysis-failed'])
+    await handlers.setAnalysisFailure(record!.id, null)
+    expect(noted).toEqual(['analysis-failed'])
+    // A failure that was refused (the record is gone) was not written down, and is not counted.
+    await expect(handlers.setAnalysisFailure('00000000-0000-4000-8000-000000000000', 'x')).rejects.toThrow(/Record not found/)
+    expect(noted).toEqual(['analysis-failed'])
   })
 })
