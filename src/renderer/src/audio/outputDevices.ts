@@ -17,6 +17,7 @@
 import { create } from 'zustand'
 import type { AudioOutputChoice, Settings } from '@shared/types'
 import { toast } from '../state/toasts'
+import { reportUsage } from '../usage/report'
 
 export interface OutputDevice {
   /** What `setSinkId` takes: '' for the system default, else the device id. */
@@ -257,6 +258,8 @@ async function refreshNow(): Promise<void> {
       const message = `Audio output "${choice.label}" was disconnected. Playing through the system default until it is back.`
       toast.error(message)
       noteToSinks(message)
+      // The output chosen in Settings is gone: one failure, for usage reporting (its name goes nowhere).
+      reportUsage('audio-output-lost')
     } else if (!resolved.missing && previous.missing) {
       const message = `Audio output "${choice.label}" is connected again and back in use.`
       toast.info(message)

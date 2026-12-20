@@ -51,8 +51,8 @@ export async function runImport(request: ImportRequest): Promise<ImportResult | 
       useNav.getState().go('library', { playlistId: result.playlistIds.length === 1 ? result.playlistIds[0] : undefined })
     }
   } else {
-    const summary = summariseImport(result)
-    const message = [summary.headline, summary.skippedLine, 'Details are in the Library.'].filter(Boolean).join(' ')
+    const summary = summariseImport(result, useLibrary.getState().appInfo?.trackLimit ?? undefined)
+    const message = [summary.headline, summary.skippedLine, summary.limitLine, 'Details are in the Library.'].filter(Boolean).join(' ')
     if (summary.tone === 'ok') toast.success(message)
     else toast.info(message)
   }

@@ -33,7 +33,9 @@ import type {
   SyncProvider,
   WaveformData,
 } from './types'
+import type { UsageEvent, UsagePrivacy } from './usage'
 import type { DecoderJob, DecoderRunResult } from './decoder'
+import type { Edition, Store } from './edition'
 
 export const EVENT_CHANNEL = 'selector:event'
 
@@ -117,6 +119,8 @@ export type AppEvent =
   | { type: 'menu-command'; command: MenuCommand }
   /** Tutorial progress changed (a milestone, hide/show from the menu, restart). */
   | { type: 'onboarding-changed'; onboarding: OnboardingState }
+  /** Usage reporting changed state: an answer was given, the switch was moved, a summary was sent, local stats were reset. */
+  | { type: 'usage-changed'; privacy: UsagePrivacy }
   /**
    * The app window was shown, hidden, minimised or restored (`app.isWindowShown`). With background throttling off
    * (a DJ's clock must keep running behind other windows) the page is told nothing else: it stays "visible".
@@ -153,6 +157,14 @@ export interface AppInfo {
    * SELECTOR_USER_DATA, never for someone's own library.
    */
   memoryTier: 'low' | 'standard' | null
+  /** Which edition of the app this is (./edition): the full one, or the demo with its limited library. Fixed at build time. */
+  edition: Edition
+  /** The store this build was made for; null for a direct build. */
+  store: Store | null
+  /** How many tracks the library holds in this edition (see `isLibraryTrack` in ./types); null when there is no limit. */
+  trackLimit: number | null
+  /** Where "Get the full version" leads: the full edition in this build's store, or xjmusic.com/selector. Always https. */
+  fullVersionUrl: string
 }
 
 export interface SelectorApi {
@@ -340,6 +352,26 @@ export interface SelectorApi {
     update(patch: OnboardingPatch): Promise<OnboardingState>
   }
 
+  /**
+   * Opt-in usage reporting (src/shared/usage.ts; PRIVACY.md says what it is in plain words). The reporting itself is
+   * in the main process; these five calls are all the window has of it.
+   */
+  usage: {
+    /** Where reporting stands, the lines to show, what would be sent next and what was sent last. */
+    getPrivacy(): Promise<UsagePrivacy>
+    /** The person's answer to the question, or the switch in Settings › Privacy. Followed by `usage-changed`. */
+    setConsent(share: boolean): Promise<UsagePrivacy>
+    /** Clears what reporting keeps on this computer; the answer stays. Followed by `usage-changed`. */
+    resetLocal(): Promise<UsagePrivacy>
+    /** Settings › Privacy was opened. */
+    privacyOpened(): Promise<void>
+    /**
+     * One thing happened, once, now. A name from the closed list and nothing else: no number, no text, so nothing
+     * of a person's music can travel with it. The main process refuses any other value.
+     */
+    record(event: UsageEvent): Promise<void>
+  }
+
   /** What the app knows about itself while it runs, for Help → Diagnostics and the measurement scripts. Read-only. */
   diagnostics: {
     /** Memory of every process of the app right now, read in the main process (`app.getAppMetrics()`). */
@@ -409,6 +441,7 @@ export const API_SHAPE = {
   acquire: ['findOnBeatport', 'cancel'],
   settings: ['get', 'set'],
   onboarding: ['get', 'update'],
+  usage: ['getPrivacy', 'setConsent', 'resetLocal', 'privacyOpened', 'record'],
   diagnostics: ['getMemory'],
   decoder: ['run', 'cancel'],
 } as const satisfies { [K in Exclude<keyof SelectorApi, 'onEvent'>]: readonly (keyof SelectorApi[K])[] }

@@ -7,6 +7,8 @@
  *   where music lives, and "Copy into library instead".
  * - 'library-import-folder': a folder imported by path (the way a drop arrives)
  *   ends up as tagged, analysed records, and everything left out is accounted for.
+ * - 'edition-limit': twelve tracks imported at once. The full edition takes them all and says nothing of a limit;
+ *   the demo edition takes ten, says so once, and offers the full version.
  */
 import { ensureAnalyzed, useAnalysis, useAnalysisQueue } from '@renderer/audio/analysisService'
 import { useDemoJob } from '@renderer/audio/demoJob'
@@ -160,6 +162,78 @@ registerSmokeCheck(
       smokeAssert(again && again.imported.length === 0 && again.alreadyInLibrary.length === 3, `re-importing gave ${JSON.stringify(again)}`)
       await smokeWaitFor('the second summary', () => summaryText().includes('Nothing was imported.') && summaryText().includes('3 already in your library'))
       smokeAssert(store().library.records.length === 2, `the library holds ${store().library.records.length} records after importing the folder twice`)
+    } finally {
+      dismissImportResult()
+      const { records, playlists } = await api.get()
+      for (const record of records) await api.deleteRecord(record.id).catch(() => undefined)
+      for (const playlist of playlists) await api.deletePlaylist(playlist.id).catch(() => undefined)
+      await smokeWaitFor('the library to be empty again', () => store().library.records.length === 0 && store().library.playlists.length === 0)
+      useNav.getState().go(previous)
+    }
+  },
+  60000,
+)
+
+// The demo edition's limit (src/shared/edition.ts), where a person meets it. One check for both editions, so that the
+// full self-test proves the full edition has no trace of a limit and a demo build's run (scripts/smoke.mjs) proves
+// the demo's: ten of the twelve get in, one line says why, one button leads to the full version.
+registerSmokeCheck(
+  'edition-limit',
+  async () => {
+    const api = window.selector.library
+    const store = (): ReturnType<typeof useLibrary.getState> => useLibrary.getState()
+    await store().init()
+    smokeAssert(store().library.records.length === 0 && store().library.playlists.length === 0, 'the library is not empty: an earlier check left something behind')
+    const info = await window.selector.app.getInfo()
+    const limit = info.trackLimit
+
+    // scripts/smoke.mjs wrote twelve tracks next to the library before the app started.
+    const crate = `${store().library.libraryDir.replace(/[\\/][^\\/]+[\\/]?$/, '')}/smoke-import/Edition Crate`
+    const previous = useNav.getState().screen
+    const find = (id: string): HTMLElement | null => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+    const summaryText = (): string => find('library-import-summary')?.textContent ?? ''
+    try {
+      // Copied, so that the question about where music lives (the in-place check's business) is not asked here.
+      const result = await runImport({ paths: [crate], mode: 'copy' })
+      smokeAssert(result, `importing ${crate} returned nothing: is the fixture of scripts/smoke.mjs there?`)
+      const leftOut = result.skipped.filter((skip) => skip.reason === 'demo-limit')
+
+      if (limit === null) {
+        // The full edition: all twelve, and not a word or a control about a limit anywhere.
+        smokeAssert(result.imported.length === 12 && result.skipped.length === 0, `the full edition imported ${result.imported.length} of 12 (skipped: ${JSON.stringify(result.skipped)})`)
+        await smokeWaitFor('the import summary', () => summaryText().includes('Imported 12.'))
+        for (const id of ['library-import-limit', 'library-track-room', 'full-version-link']) smokeAssert(!find(id), `the full edition shows ${id}`)
+        smokeAssert(!/demo holds/i.test(document.body.textContent ?? ''), 'the full edition speaks of what the demo holds')
+        return
+      }
+
+      smokeAssert(limit === 10, `the demo edition reported a limit of ${limit}`)
+      smokeAssert(result.imported.length === limit && leftOut.length === 12 - limit && result.skipped.length === leftOut.length, `the demo imported ${result.imported.length} of 12 (skipped: ${JSON.stringify(result.skipped)})`)
+      // The first ten of the folder, in its order: which ones get in is not left to chance.
+      const titles = result.imported.map((id) => store().library.records.find((record) => record.id === id)?.title)
+      smokeAssert(titles.join() === Array.from({ length: limit }, (_, i) => `Edition Tune ${i + 1}`).join(), `the demo kept ${titles.join(', ')}`)
+
+      // Said plainly, once: how many were added, what the demo holds, and one way to the full version.
+      await smokeWaitFor('the import summary', () => summaryText().includes(`Imported ${limit}.`))
+      const line = await smokeWaitFor('the line about the limit', () => find('library-import-limit'))
+      smokeAssert(line.textContent === `The demo holds ${limit} tracks, so 2 were left out.`, `the line about the limit reads "${line.textContent}"`)
+      const links = document.querySelectorAll<HTMLButtonElement>('[data-testid="library-import-summary"] [data-testid="full-version-link"]')
+      smokeAssert(links.length === 1 && links[0].textContent === 'Get the full version', `the summary has ${links.length} links to the full version`)
+      smokeAssert(/^https:\/\//.test(info.fullVersionUrl), `the full version's address is ${info.fullVersionUrl}`)
+      const room = await smokeWaitFor('the count beside Add music', () => find('library-track-room'))
+      smokeAssert(room.textContent?.includes(`${limit} of ${limit} tracks`), `the count beside Add music reads "${room.textContent}"`)
+
+      // The main process is what holds the line: asked directly, it refuses in the same words, and nothing is added.
+      const playlistId = result.playlistIds[0]
+      const refused = await api
+        .importBuffer(playlistId, { fileName: 'one more.wav', data: new Uint8Array(64).buffer, title: 'One More', artists: ['Smoke Artist'] })
+        .then(() => null, (error: unknown) => (error instanceof Error ? error.message : String(error)))
+      smokeAssert(refused?.includes(`The demo holds ${limit} tracks, and this library is full.`), `an eleventh track was answered with ${JSON.stringify(refused)}`)
+      smokeAssert((await api.get()).records.length === limit, 'the refused track left a record behind')
+
+      // Room comes back with a track removed, and the count says so.
+      await api.deleteRecord(result.imported[0])
+      await smokeWaitFor('the count to go down', () => find('library-track-room')?.textContent?.includes(`${limit - 1} of ${limit} tracks`))
     } finally {
       dismissImportResult()
       const { records, playlists } = await api.get()

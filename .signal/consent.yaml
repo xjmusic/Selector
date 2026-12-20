@@ -1,0 +1,11 @@
+# Opt-in: the app asks once, with "Yes, share" and "No thanks" side by side
+# and equal, and sends nothing unless the answer is yes. A no is remembered
+# and never asked again. Before an answer the session is counted in memory
+# only, and nothing is written to the disk.
+#
+# After a change to this folder, write the constants again with Signal's CLI:
+#
+#   signal gen --js .signal -o src/main/signal/catalog.mjs
+mode: opt_in
+consent_version: 1
+policy_url: https://xjmusic.com/privacy#selector

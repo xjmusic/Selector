@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ImportSkip } from '@shared/types'
-import { summariseImport } from './importSummary'
+import { REASON_LABEL, summariseImport } from './importSummary'
 
 const ids = (count: number): string[] => Array.from({ length: count }, (_, i) => `r${i}`)
 const skip = (reason: ImportSkip['reason'], times = 1): ImportSkip[] => Array.from({ length: times }, (_, i) => ({ name: `${reason}-${i}`, reason }))
@@ -41,5 +41,47 @@ describe('summariseImport', () => {
     expect(summary.headline).toBe('Import cancelled. 40 imported before that.')
     expect(summary.skippedLine).toBe('Skipped 461: 1 damaged or not really audio, 460 left out when you cancelled.')
     expect(summariseImport({ imported: [], skipped: [], cancelled: true }).headline).toBe('Import cancelled. Nothing was imported.')
+  })
+
+  describe("the demo edition's limit", () => {
+    it('says how many were added, that the demo holds 10 tracks, and how many were left out', () => {
+      const summary = summariseImport({ imported: ids(4), skipped: skip('demo-limit', 12), cancelled: false })
+      expect(summary.headline).toBe('Imported 4.')
+      expect(summary.limitLine).toBe('The demo holds 10 tracks, so 12 were left out.')
+      // Nothing is wrong with those files: they are not listed among the reasons a file was turned away,
+      // and the summary does not take the colour of a problem.
+      expect(summary.skippedLine).toBeUndefined()
+      expect(summary.tone).toBe('ok')
+      expect(summary).toMatchObject({ imported: 4, skipped: 12 })
+    })
+
+    it('says one file in the singular', () => {
+      expect(summariseImport({ imported: ids(10), skipped: skip('demo-limit'), cancelled: false }).limitLine).toBe('The demo holds 10 tracks, so 1 was left out.')
+    })
+
+    it('keeps the other reasons in their own line, with their own count', () => {
+      const summary = summariseImport({ imported: ids(3), skipped: [...skip('demo-limit', 5), ...skip('not-audio', 2), ...skip('damaged')], cancelled: false })
+      expect(summary.skippedLine).toBe('Skipped 3: 1 damaged or not really audio, 2 not audio.')
+      expect(summary.limitLine).toBe('The demo holds 10 tracks, so 5 were left out.')
+      expect(summary.tone).toBe('warn')
+      expect(summary.skipped).toBe(8)
+    })
+
+    it('says so when the library was already full and nothing was added', () => {
+      const summary = summariseImport({ imported: [], skipped: skip('demo-limit', 3), cancelled: false })
+      expect(summary.headline).toBe('Nothing was imported.')
+      expect(summary.limitLine).toBe('The demo holds 10 tracks, so 3 were left out.')
+    })
+
+    it('takes the number from the edition, and says nothing of it when no file was left out', () => {
+      expect(summariseImport({ imported: [], skipped: skip('demo-limit', 2), cancelled: false }, 25).limitLine).toBe('The demo holds 25 tracks, so 2 were left out.')
+      expect(summariseImport({ imported: ids(3), skipped: skip('duplicate'), cancelled: false }).limitLine).toBeUndefined()
+    })
+
+    it('labels a file left out for it in the details, in plain words', () => {
+      expect(REASON_LABEL['demo-limit']).toBe('More than the demo holds')
+      const summary = summariseImport({ imported: ids(4), skipped: skip('demo-limit', 12), cancelled: false })
+      expect(`${summary.headline} ${summary.limitLine} ${REASON_LABEL['demo-limit']}`).not.toMatch(/—|usually|!/)
+    })
   })
 })

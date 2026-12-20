@@ -27,7 +27,9 @@
     "bench:stretch": "vitest run src/dsp/stretch.bench.test.ts --mode bench --silent=false",
     "bench:worklet": "electron-vite build && node scripts/bench-worklet.mjs",
     "dist": "electron-vite build && electron-builder --publish never",
-    "dist:dir": "electron-vite build && electron-builder --dir --publish never"
+    "dist:dir": "electron-vite build && electron-builder --dir --publish never",
+    "dist:demo": "node scripts/dist-edition.mjs demo",
+    "dist:demo:dir": "node scripts/dist-edition.mjs demo --dir"
   },
   "dependencies": {},
   "devDependencies": {

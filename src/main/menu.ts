@@ -1,6 +1,11 @@
 import { Menu, app, shell, type MenuItemConstructorOptions } from 'electron'
+import { BUILD_EDITION, productNameOf, trackLimitOf } from '@shared/edition'
 
-export const PRODUCT_NAME = 'XJ Selector'
+/**
+ * The name people read, which differs by edition ("XJ Selector", "XJ Selector Demo"). Not the name the data
+ * folder carries: that is DATA_NAME (src/shared/edition.ts), the same in both, and what `app.setName` is given.
+ */
+export const PRODUCT_NAME = productNameOf(BUILD_EDITION)
 const HOMEPAGE = 'https://github.com/xjmusic/Selector'
 
 /**
@@ -32,35 +37,49 @@ export const TUTORIAL_TIPS_ITEM = 'tutorial-tips'
 export interface AppMenuState {
   /** Whether the tutorial tips are showing, for the tick of "Show Tutorial Tips". */
   tipsVisible: boolean
+  /** The name the menu and the About panel show; this build's edition's when absent. */
+  productName?: string
+  /** The demo edition's limit, said once in the About panel; absent or null when there is none. */
+  trackLimit?: number | null
+}
+
+/** The About panel's credits line: the product, and for the demo edition what it holds. */
+export function aboutCredits(productName: string, trackLimit: number | null): string {
+  const product = `${productName} — an XJ music product.`
+  return trackLimit === null ? product : `${product}\nDemo: a ${trackLimit}-track library.`
 }
 
 export function installAppMenu(actions: AppMenuActions, state: AppMenuState = { tipsVisible: true }): void {
   const isMac = process.platform === 'darwin'
+  const productName = state.productName ?? PRODUCT_NAME
+  const trackLimit = state.trackLimit === undefined ? trackLimitOf(BUILD_EDITION) : state.trackLimit
   // Where each platform keeps it: the application menu on macOS, the end of Edit elsewhere. Ctrl/Cmd+, is the
   // shortcut every DJ application and most others use for their preferences.
   const settingsItem: MenuItemConstructorOptions = { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => actions.openSettings() }
   // What the "about" role shows: the native panel on macOS, a plain dialog on Windows and Linux.
   app.setAboutPanelOptions({
-    applicationName: PRODUCT_NAME,
+    applicationName: productName,
     applicationVersion: app.getVersion(),
-    credits: `${PRODUCT_NAME} — an XJ music product.`,
+    credits: aboutCredits(productName, trackLimit),
     copyright: '© 2026 Outright Mental Inc.',
   })
   const template: MenuItemConstructorOptions[] = [
     ...(isMac
       ? [
           {
-            label: app.name,
+            // The roles would fill in `app.name`, which is the data folder's name and the same in both editions;
+            // the labels are spelled out so the demo says it is the demo.
+            label: productName,
             submenu: [
-              { role: 'about' },
+              { role: 'about', label: `About ${productName}` },
               { type: 'separator' },
               settingsItem,
               { type: 'separator' },
-              { role: 'hide' },
+              { role: 'hide', label: `Hide ${productName}` },
               { role: 'hideOthers' },
               { role: 'unhide' },
               { type: 'separator' },
-              { role: 'quit' },
+              { role: 'quit', label: `Quit ${productName}` },
             ],
           } satisfies MenuItemConstructorOptions,
         ]
@@ -122,9 +141,10 @@ export function installAppMenu(actions: AppMenuActions, state: AppMenuState = { 
         { type: 'separator' },
         // Read-only: what a support request needs (audio memory against its budget, the renderer's own figure).
         { label: 'Diagnostics…', click: () => actions.showDiagnostics() },
-        { label: `${PRODUCT_NAME} on GitHub`, click: () => void shell.openExternal(HOMEPAGE) },
+        // The project is one, whatever the edition.
+        { label: 'XJ Selector on GitHub', click: () => void shell.openExternal(HOMEPAGE) },
         // On macOS "About" lives in the application menu above.
-        ...(isMac ? [] : [{ type: 'separator' } satisfies MenuItemConstructorOptions, { role: 'about', label: `About ${PRODUCT_NAME}` } satisfies MenuItemConstructorOptions]),
+        ...(isMac ? [] : [{ type: 'separator' } satisfies MenuItemConstructorOptions, { role: 'about', label: `About ${productName}` } satisfies MenuItemConstructorOptions]),
       ],
     },
   ]

@@ -6,13 +6,13 @@
  * "Own" records are everything but the synthesized demo crate: the tutorial
  * is about the user's music, and the demo is a detour that never counts.
  */
-import { DEMO_ARTIST, type LibrarySnapshot, type PlaylistId, type RecordId, type SelectorRecord, type Transition } from '@shared/types'
+import { isDemoCrateRecord, type LibrarySnapshot, type PlaylistId, type RecordId, type SelectorRecord, type Transition } from '@shared/types'
 import type { PrepareStepId } from '../prepare/prepareSteps'
 import type { SessionControllerStatus, SessionView } from '../session/controller'
 import type { Screen } from '../state/nav'
 import { statusOf } from '../state/recordView'
 
-export const isOwnRecord = (record: Pick<SelectorRecord, 'artists'>): boolean => !record.artists.includes(DEMO_ARTIST)
+export const isOwnRecord = (record: Pick<SelectorRecord, 'artists'>): boolean => !isDemoCrateRecord(record)
 
 /** Where the live Perform coaching is: before the next record locks in, after, during the mix. */
 export type LivePhase = 'pre-lock' | 'locked' | 'mixing'

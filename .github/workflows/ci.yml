@@ -1,7 +1,8 @@
 # Checks every pull request and every push to main: types, unit tests, build, a packaging
-# dry run on the three operating systems (with the codec-support self-check on each), and the
-# headless self-checks of the built app.
-# Release binaries are built by distro.yml.
+# dry run on the three operating systems (with the codec-support self-check on each) and of
+# the demo edition on one of them, and the headless self-checks of the built app.
+# Nothing here is released: release.yml publishes a tag's notes, and the binaries people
+# install are built from the tag outside this repository (see "Releasing" in README.md).
 name: CI
 
 on:
@@ -60,19 +61,36 @@ jobs:
           - name: windows
             os: windows-latest
             args: --win --x64
+            edition: full
+            checks: codec-support
             config: electron-builder.yml
             asar: release/win-unpacked/resources/app.asar
           - name: macos
             os: macos-latest
             args: --mac --arm64
-            # No certificate in CI: the ad-hoc overlay, the same one unsigned releases use
-            # (see CSC_FOR_PULL_REQUEST on the packaging step).
+            edition: full
+            checks: codec-support
+            # No certificate in CI: the ad-hoc overlay, the one for a Mac build without a
+            # certificate (see CSC_FOR_PULL_REQUEST on the packaging step).
             config: build/mac-adhoc.yml
             asar: release/mac-arm64/XJ Selector.app/Contents/Resources/app.asar
           - name: linux
             os: ubuntu-latest
             args: --linux --x64
+            edition: full
+            checks: codec-support
             config: electron-builder.yml
+            asar: release/linux-unpacked/resources/app.asar
+          # The demo edition (src/shared/edition.ts), on the cheapest runner: built with
+          # SELECTOR_EDITION=demo, started once to prove its ten-track library, and packaged
+          # with its own configuration. The edition changes nothing that depends on the OS, so
+          # one is enough.
+          - name: linux, demo edition
+            os: ubuntu-latest
+            args: --linux --x64
+            edition: demo
+            checks: boot,edition,edition-limit
+            config: build/edition-demo.yml
             asar: release/linux-unpacked/resources/app.asar
     steps:
       - uses: actions/checkout@v7
@@ -109,14 +127,17 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build the app
+        env:
+          SELECTOR_EDITION: ${{ matrix.edition }}
         run: pnpm build
 
       # The codec-support self-check alone (issue #16): the codecs of this OS's Electron build, on every pull request
       # (MP3 and AAC were only ever confirmed on Windows). The full self-test runs on Linux in the smoke job below.
-      - name: Codecs of this OS's Electron build (self-check codec-support)
+      # The demo edition's leg runs the demo's own checks instead: that it is the demo, and that its library holds ten.
+      - name: Self-checks of this build (${{ matrix.checks }})
         shell: bash
         env:
-          SELECTOR_SMOKE_ONLY: codec-support
+          SELECTOR_SMOKE_ONLY: ${{ matrix.checks }}
           SELECTOR_SMOKE_NO_AUDIO: "1"
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
@@ -140,7 +161,6 @@ jobs:
           # $ARGS is two words on purpose.
           pnpm exec electron-builder $ARGS --dir --publish never --config "$CONFIG"
 
-      # The same verification distro.yml makes on both release architectures.
       - name: Check the signature of the macOS app
         if: runner.os == 'macOS'
         shell: bash
@@ -150,11 +170,13 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign --display --verbose=2 "$app" 2>&1 | grep -E '^(Identifier|Format|Signature|TeamIdentifier|CodeDirectory)' || true
 
+      # Also that the package is the edition this leg meant to build, by its code and by its configuration.
       - name: Check that only the built app is inside the package, with the font licence beside it
         shell: bash
         env:
           ASAR: ${{ matrix.asar }}
-        run: node scripts/check-asar.mjs "$ASAR"
+          EDITION: ${{ matrix.edition }}
+        run: node scripts/check-asar.mjs "$ASAR" --edition "$EDITION"
 
   smoke:
     name: Self-checks of the built app

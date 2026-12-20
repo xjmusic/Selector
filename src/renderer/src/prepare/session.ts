@@ -16,6 +16,7 @@ import type { GridSuggestion, MarkerId, Preparation, RecordId, SelectorRecord } 
 import { refreshForGrid } from '../audio/analysisService'
 import { statusOf, useLibrary } from '../state/library'
 import { errorMessage } from '../state/toasts'
+import { reportUsage } from '../usage/report'
 import { roundBpm } from './gridMath'
 import { canRedo, canUndo, commit, createHistory, redo, replacePresent, undo, type CommitOptions, type History } from './history'
 import { DEFAULT_METER, findMarker, samePrep, setGrid } from './prepEdit'
@@ -367,6 +368,8 @@ export async function confirmPrepared(): Promise<void> {
       return current !== undefined && statusOf(current) === 'prepared'
     }, 5000)
     if (!prepared) throw new Error('The preparation was saved, but the library does not list the record as prepared.')
+    // Signed off, and the library agrees: one record confirmed, for usage reporting.
+    reportUsage('record-confirmed')
   } finally {
     if (state().recordId === recordId) usePrepare.setState({ confirming: false, confirmStage: null })
   }

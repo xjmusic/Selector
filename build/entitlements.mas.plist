@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <!--
+      Entitlements of the app itself in a Mac App Store build (build/mas.yml, build/mas-demo.yml).
+      The App Store requires the sandbox; each key below is one thing the app does that the sandbox
+      would otherwise refuse.
+
+      - app-sandbox: required of every Mac App Store app.
+      - network.client: playlist sync with Spotify and YouTube, and the Beatport window.
+      - network.server: the sign-in for Spotify and YouTube ends on a listener the app opens on
+        127.0.0.1 (src/main/providers/oauth). It accepts that one redirect and nothing else.
+      - files.user-selected.read-write: the music a DJ picks or drops, and a library folder they
+        choose. Read-write because a chosen library folder is written to.
+      - files.bookmarks.app-scope: to keep access, across launches, to folders the DJ chose.
+
+      Deliberately absent: device.audio-input and camera (the app only plays audio; output needs
+      no entitlement), and the hardened-runtime keys of entitlements.mac.plist, which belong to
+      Developer ID builds.
+
+      electron-builder adds the team's application group itself when it signs with a provisioning
+      profile (mas.preAutoEntitlements), so no team id is written here.
+    -->
+    <key>com.apple.security.app-sandbox</key>
+    <true/>
+    <key>com.apple.security.network.client</key>
+    <true/>
+    <key>com.apple.security.network.server</key>
+    <true/>
+    <key>com.apple.security.files.user-selected.read-write</key>
+    <true/>
+    <key>com.apple.security.files.bookmarks.app-scope</key>
+    <true/>
+  </dict>
+</plist>
