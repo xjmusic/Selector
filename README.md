@@ -239,6 +239,19 @@ XJ Selector uses patented technology: U.S. Patent 10,446,126.
 
 ## Status
 
+### v0.2.0 at a glance
+
+v0.2.0 gets XJ Selector ready for the stores. Sound, decoding, analysis and playing are as in v0.1.4. Checked by 2,016 unit tests (2 skipped) and 33 self-checks in the built app.
+
+- **Two editions** (#43): the full edition and the free demo, whose library holds 10 tracks. Described under "How it's distributed".
+  - **Verified by automated checks:** unit tests that no way of adding music (a folder import, a single file, audio attached to a waiting record, a track found on Beatport) puts an eleventh track into a demo library, that the Demo Crate never counts, and that a library over the limit is opened whole and never reduced. Both editions are built and packaged on every change, and `scripts/check-asar.mjs --edition` fails a package whose code and packaging disagree. A self-check starts the built demo and fills its library.
+  - **Not verified:** no store build has been made, and the Mac App Store configuration has not been built or started; macOS and Linux were packaged on CI runners only.
+  - **Not done yet:** no store lists either edition. In the Mac App Store's sandbox a track left where it is cannot be read again after a restart (the app keeps no security-scoped bookmark yet), and the demo's library is not shared with the full edition there.
+- **Usage reporting, opt-in** (#43): described under "Usage reporting" and in [PRIVACY.md](PRIVACY.md). The stream key is empty, so this version counts nothing, asks nothing and sends nothing.
+  - **Verified by automated checks:** nothing is written or sent before a yes; a no keeps only the no; no client without a packaged build and a key. A packaged Windows build with a test key was started by hand as far as the question and a no.
+  - **Not verified:** a yes against the real service; suspend and resume on a real sleep.
+- **A release is its tag and notes** (#43): no binary is attached from this version on (see "Releasing").
+
 ### v0.1.4 at a glance
 
 v0.1.4 is about bringing the collection you already have. Sound, decoding and memory are as in v0.1.3. Checked by 1,813 unit tests (2 skipped) and 30 self-checks in the built app.
