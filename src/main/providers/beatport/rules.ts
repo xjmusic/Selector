@@ -57,6 +57,23 @@ export function isBeatportUrl(url: string): boolean {
   return host !== undefined && hostWithin(host, BEATPORT_DOMAIN)
 }
 
+/**
+ * The title of a window showing `url`. The window has no address bar of its own, and the title bar is
+ * drawn by the operating system, so a page cannot fake it: putting the real host there is how someone
+ * signing in can check they are on Beatport (or PayPal during a checkout) and not somewhere else.
+ */
+export function addressTitle(url: string): string {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return 'Beatport — XJ Selector'
+  }
+  if (parsed.protocol === 'https:') return `🔒 ${parsed.hostname.toLowerCase()} — XJ Selector`
+  if (parsed.protocol === 'http:') return `Not secure: ${parsed.hostname.toLowerCase()} — XJ Selector`
+  return 'Beatport — XJ Selector'
+}
+
 /** True for URLs that may be handed to the OS browser when the window refuses them. */
 export const isExternallyOpenable = (url: string): boolean => /^https?:\/\//i.test(url)
 

@@ -25,3 +25,17 @@
   max-width: 88ch;
   color: var(--text-2);
 }
+
+/* Plain-language notes on what happens to a sign-in (ProviderGuide.trust). */
+.connection-trust {
+  margin: 0;
+  padding: var(--space-3) var(--space-4) var(--space-3) calc(var(--space-4) + 1.1em);
+  border-left: 2px solid var(--ok);
+  background: var(--surface-2);
+  border-radius: var(--radius-s);
+  color: var(--text-2);
+}
+
+.connection-trust li + li {
+  margin-top: var(--space-2);
+}

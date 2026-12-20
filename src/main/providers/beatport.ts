@@ -11,6 +11,7 @@ import {
   BEATPORT_SIGN_IN_START,
   BEATPORT_PARTITION,
   accountNameFromSession,
+  addressTitle,
   beatportSearchUrl,
   hasBeatportSession,
   isAllowedNavigation,
@@ -170,6 +171,20 @@ export class Beatport {
     }
     contents.on('will-navigate', restrict)
     contents.on('will-redirect', restrict)
+    // No address bar: the OS-drawn title shows where the page really is, and the page may not change it.
+    const showAddress = (): void => {
+      const win = BrowserWindow.fromWebContents(contents)
+      if (win && !win.isDestroyed() && !contents.isDestroyed()) win.setTitle(addressTitle(contents.getURL()))
+    }
+    // guard() runs once the window exists (openWindow, did-create-window), so its owner is known here.
+    BrowserWindow.fromWebContents(contents)?.on('page-title-updated', (event) => {
+      event.preventDefault()
+      showAddress()
+    })
+    contents.on('did-navigate', showAddress)
+    contents.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
+      if (isMainFrame) showAddress()
+    })
     contents.setWindowOpenHandler(({ url }) => {
       if (isAllowedNavigation(url)) {
         // Payment popups (PayPal) must stay in this session to hand their result back to the checkout.
@@ -213,7 +228,7 @@ export class Beatport {
         height: 860,
         minWidth: 800,
         minHeight: 600,
-        title: 'Beatport — XJ Selector',
+        title: addressTitle(''),
         // A window of its own on the taskbar: the XJ icon, not Electron's (see src/main/appIcon.ts).
         icon: appWindowIcon(),
         autoHideMenuBar: true,

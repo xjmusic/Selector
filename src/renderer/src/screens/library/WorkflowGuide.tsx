@@ -76,7 +76,7 @@ export function WorkflowGuide({ onImportFiles, onImportFolder }: Props) {
         </ol>
 
         <p className="guide-services">
-          Buying as you go? You can also sync a Spotify or YouTube playlist and find each track on Beatport.{' '}
+          Buying as you go? Connect Beatport to find and buy each track without leaving your library.{' '}
           <button type="button" className="guide-link" onClick={() => go('connections')}>
             Connect services
           </button>

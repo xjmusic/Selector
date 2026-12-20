@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { PROVIDER_GUIDES, errorHint, renderStep } from './instructions'
+import type { ConnectionProvider, ConnectionState, ConnectionsState } from '@shared/types'
+import { PROVIDER_GUIDES, errorHint, renderStep, visibleProviders } from './instructions'
 
 describe('provider setup guides', () => {
   it('tells YouTube users to publish the app, because a project in Testing loses its grant every 7 days', () => {
@@ -49,5 +50,38 @@ describe('errorHint', () => {
     expect(errorHint('youtube', 'The network is unreachable.')).toBeUndefined()
     expect(errorHint('spotify', 'Spotify sign-in has expired or was revoked. Connect Spotify again.')).toBeUndefined()
     expect(errorHint('beatport', 'expired')).toBeUndefined()
+  })
+})
+
+describe('visibleProviders', () => {
+  const state = (provider: ConnectionProvider, extra: Partial<ConnectionState> = {}): ConnectionState => ({
+    provider,
+    configured: provider === 'beatport',
+    connected: false,
+    ...extra,
+  })
+  const all = (over: Partial<ConnectionsState> = {}): ConnectionsState => ({
+    spotify: state('spotify'),
+    youtube: state('youtube'),
+    beatport: state('beatport'),
+    ...over,
+  })
+
+  it('shows a new user only Beatport: no one is asked to create a developer app', () => {
+    expect(visibleProviders(all())).toEqual(['beatport'])
+  })
+
+  it('keeps Spotify or YouTube for someone who already set it up, so their sync keeps working', () => {
+    expect(visibleProviders(all({ youtube: state('youtube', { configured: true }) }))).toEqual(['youtube', 'beatport'])
+    expect(visibleProviders(all({ spotify: state('spotify', { configured: true, connected: true }) }))).toEqual(['spotify', 'beatport'])
+  })
+})
+
+describe('Beatport trust notes', () => {
+  it('says the password is never seen, where sign-in happens, and what Disconnect does', () => {
+    const notes = (PROVIDER_GUIDES.beatport.trust ?? []).join('\n')
+    expect(notes).toMatch(/never sees or stores your password/)
+    expect(notes).toMatch(/title bar shows the address/)
+    expect(notes).toMatch(/Disconnect erases/)
   })
 })

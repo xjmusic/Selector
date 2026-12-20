@@ -94,6 +94,14 @@ export function ConnectionCard({ state }: { state: ConnectionState }) {
       <div className="panel-body col gap-4">
         <p className="muted">{guide.purpose}</p>
 
+        {guide.trust && (
+          <ul className="connection-trust" aria-label={`How your ${name} sign-in is handled`}>
+            {guide.trust.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        )}
+
         {state.connected && (
           <p>
             Signed in{state.accountName ? ' as ' : ''}

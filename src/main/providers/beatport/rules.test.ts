@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { accountNameFromSession, beatportSearchUrl, downloadNameMatches, hasBeatportSession, isAllowedNavigation, isBeatportUrl, isExternallyOpenable } from './rules'
+import { accountNameFromSession, addressTitle, beatportSearchUrl, downloadNameMatches, hasBeatportSession, isAllowedNavigation, isBeatportUrl, isExternallyOpenable } from './rules'
 
 describe('navigation rules', () => {
   it('allows Beatport, its identity host and payment providers over https only', () => {
@@ -117,5 +117,26 @@ describe('downloadNameMatches', () => {
     expect(downloadNameMatches('a.mp3', record)).toBe(true)
     expect(downloadNameMatches('anything.mp3', { title: '', artists: [] })).toBe(true)
     expect(downloadNameMatches('anything.mp3', { title: 'X', artists: ['Y'] })).toBe(true)
+  })
+})
+
+describe('addressTitle', () => {
+  it('shows the real host with a lock for a secure page', () => {
+    expect(addressTitle('https://www.beatport.com/track/x/123?y=1#z')).toBe('🔒 www.beatport.com — XJ Selector')
+    expect(addressTitle('https://www.PayPal.com/checkoutnow')).toBe('🔒 www.paypal.com — XJ Selector')
+  })
+
+  it('shows a look-alike host as it is, so it can be told apart', () => {
+    expect(addressTitle('https://beatport.com.example.net/login')).toBe('🔒 beatport.com.example.net — XJ Selector')
+    expect(addressTitle('https://user:pass@evil.test/')).toBe('🔒 evil.test — XJ Selector')
+  })
+
+  it('says when a page is not secure', () => {
+    expect(addressTitle('http://www.beatport.com/')).toBe('Not secure: www.beatport.com — XJ Selector')
+  })
+
+  it('falls back to a plain title for blank or unparseable addresses', () => {
+    expect(addressTitle('about:blank')).toBe('Beatport — XJ Selector')
+    expect(addressTitle('')).toBe('Beatport — XJ Selector')
   })
 })

@@ -1,4 +1,4 @@
-import type { ConnectionProvider } from '@shared/types'
+import type { ConnectionProvider, ConnectionsState, SyncProvider } from '@shared/types'
 
 export interface ProviderGuide {
   /** One line under the card title: what connecting this account is for. */
@@ -8,11 +8,27 @@ export interface ProviderGuide {
   consoleLabel?: string
   /** `{redirect}` is replaced with the redirect URI reported by the main process. */
   steps: string[]
+  /** What happens to the person's sign-in, in plain words, shown on the card before they connect. */
+  trust?: string[]
+}
+
+const SYNC_PROVIDERS: readonly SyncProvider[] = ['spotify', 'youtube']
+
+/**
+ * Spotify and YouTube need an OAuth client, and XJ Selector has no official one yet: Spotify only grants
+ * a public app to large organisations, and Google must verify XJ Music's app before it can serve the public.
+ * Asking each DJ to create a developer app of their own is not a consumer experience, so those cards are
+ * hidden, except for someone who already set one up: their sync keeps working and they can still disconnect.
+ */
+export function visibleProviders(connections: ConnectionsState): ConnectionProvider[] {
+  const kept = SYNC_PROVIDERS.filter((provider) => connections[provider].configured || connections[provider].connected)
+  return [...kept, 'beatport']
 }
 
 /**
- * XJ Selector ships without OAuth clients of its own, so each user registers a
- * personal developer app; these are the exact steps on each service.
+ * XJ Selector ships without OAuth clients of its own, so Spotify and YouTube need a
+ * personal developer app; these are the exact steps on each service. Only people who
+ * already set one up still see those cards (see `visibleProviders`).
  */
 export const PROVIDER_GUIDES: Record<ConnectionProvider, ProviderGuide> = {
   spotify: {
@@ -51,6 +67,12 @@ export const PROVIDER_GUIDES: Record<ConnectionProvider, ProviderGuide> = {
   },
   beatport: {
     purpose: 'Buy and download the records you want. You confirm every purchase yourself.',
+    trust: [
+      'You sign in on Beatport\'s own website, in a window of its own. Its title bar shows the address you are on.',
+      'XJ Selector never sees or stores your password. It only checks that you are signed in and reads your account name.',
+      'Your purchases happen on Beatport. XJ Selector does not click, type or buy anything for you.',
+      'Disconnect erases the sign-in and everything that window stored.',
+    ],
     steps: [
       // The window opens on the store's front page on purpose (main: BEATPORT_SIGN_IN_START): Beatport has no
       // stable address for its sign-in form, so the human has to be told where the button is.
