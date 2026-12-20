@@ -194,7 +194,9 @@ XJ Selector is an XJ music product. XJ music is the property of Outright Mental 
 
 ## Status
 
-### Since v0.1.3 (not released yet)
+### v0.1.4 at a glance
+
+v0.1.4 is about bringing the collection you already have. Sound, decoding and memory are as in v0.1.3. Checked by 1,813 unit tests (2 skipped) and 30 self-checks in the built app.
 
 - **Serato import** (#39): beat grid, cues and loops are read from the files at import.
 - **Keep files where they are** (#13, first part): the choice between leaving files in place and copying them, asked once and remembered; drives coming and going; missing files found by content; tag edits told from new audio; *Copy into library*. Described under "Using XJ Selector", step 1.
