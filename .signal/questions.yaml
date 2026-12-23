@@ -1,0 +1,41 @@
+# What a maintainer of XJ Selector would act on. Every metric in catalog.yaml
+# cites one of these, and each says the decision its answer changes: a number
+# nobody would act on is not collected.
+questions:
+  - id: Q1
+    text: Which of the screens (Library, Prepare, Perform, Connect, Settings) are used, and in what order?
+    owner: nick
+    decision: Put design and documentation work where people spend their time; simplify what nobody reaches.
+
+  - id: Q2
+    text: How far does a new DJ get from the first launch to hearing the first automatic transition, and where do the ones who never get there stop?
+    owner: nick
+    decision: Rework the welcome, the tutorial or the step people stop at if most first sessions never reach a transition.
+
+  - id: Q3
+    text: How long are sessions and sets, how many transitions does a set play, and do people come back?
+    owner: nick
+    decision: Decide between work on long sets and work on preparation; judge whether a release keeps people.
+    core: [sessions, playtime_s, session_length, return_gap, session_outcome]
+
+  - id: Q4
+    text: Which ways of adding and preparing music, and which controls of a set, are used?
+    owner: nick
+    decision: Prioritise, document or retire features by how often they are reached.
+
+  - id: Q5
+    text: How often does the app end uncleanly, or fail to import, analyse or play?
+    owner: nick
+    decision: Put stability work ahead of features when failures rise after a release.
+    core: [unclean_prev_exit]
+
+  - id: Q6
+    text: How many people say yes to sharing these numbers?
+    owner: nick
+    decision: Know how far the numbers can be trusted, and whether the question is worded well.
+    core: [consent_events]
+
+  - id: Q7
+    text: In the free demo, how many people fill the ten-track library, and how many of them go on to look at the full version?
+    owner: nick
+    decision: Keep or move the demo's limit, and decide what the demo says when the library is full.

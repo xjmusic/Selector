@@ -25,6 +25,8 @@ import { useLibrary } from '../state/library'
 import { SessionController, idleSessionView, type DeckTarget, type SessionView } from './controller'
 import type { LockInfo } from './plan'
 import { emitSessionSignal } from './signals'
+import type { UsageEvent } from '@shared/usage'
+import { reportUsage } from '../usage/report'
 
 export type { DeckTarget, DeckView, HoldView, SessionAlert, SessionControllerStatus, SessionView } from './controller'
 export type { LockInfo } from './plan'
@@ -111,6 +113,11 @@ const edited = (result: CommandResult): CommandResult => {
   if (result.ok) emitSessionSignal('plan-edit')
   return result
 }
+/** Passes a plan command's verdict through, telling usage reporting that the feature was used when the planner accepted it. */
+const used = (event: UsageEvent, result: CommandResult): CommandResult => {
+  if (result.ok) reportUsage(event)
+  return result
+}
 
 /**
  * Everything a screen can ask of the session. Plan commands return the
@@ -121,7 +128,11 @@ const edited = (result: CommandResult): CommandResult => {
 export const sessionActions = {
   /** Starts a session on the playlist; a running one is stopped first. The tempo is the `targetBpm` setting at this moment. */
   start: (playlistId: PlaylistId): Promise<CommandResult> => getSessionController().start(playlistId),
-  stop: (): void => getSessionController().stop(),
+  stop: (): void => {
+    // Stop pressed while a set plays, for usage reporting; told before the set ends, which the watcher then tells too.
+    if (useSession.getState().status === 'playing') reportUsage('set-stopped')
+    getSessionController().stop()
+  },
   /** Opens the audio output ahead of Start (see `SessionController.warm`). */
   warm: (): void => {
     getSessionController().warm()
@@ -137,8 +148,8 @@ export const sessionActions = {
     if (useSession.getState().status !== 'playing' && useSession.getState().status !== 'preparing') engine?.idle()
   },
   // Plan edits and live controls announce themselves (session/signals.ts) once accepted; reading back is not a touch.
-  reroll: (): CommandResult => edited(getSessionController().reroll()),
-  overrideNext: async (recordId: RecordId): Promise<CommandResult> => edited(await getSessionController().overrideNext(recordId)),
+  reroll: (): CommandResult => used('reroll', edited(getSessionController().reroll())),
+  overrideNext: async (recordId: RecordId): Promise<CommandResult> => used('manual-pick', edited(await getSessionController().overrideNext(recordId))),
   switchPlaylist: async (playlistId: PlaylistId): Promise<CommandResult> => edited(await getSessionController().switchPlaylist(playlistId)),
   editMove: (transitionId: TransitionId, band: Band, patch: Partial<BandMove>): CommandResult => edited(getSessionController().editMove(transitionId, band, patch)),
   resetMoves: (transitionId: TransitionId): CommandResult => edited(getSessionController().resetMoves(transitionId)),

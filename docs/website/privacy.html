@@ -14,15 +14,16 @@
     <a href="./">XJ Selector</a>
   </header>
 
-  <main>
-    <h1>Privacy policy</h1>
-    <p class="meta">Effective December 22, 2026. Applies to the XJ Selector desktop app, published by Outright Mental Inc ("we").</p>
+  <main id="selector">
+    <h1>Privacy policy: XJ Selector</h1>
+    <p class="meta">Effective December 22, 2026. Applies to the XJ Selector desktop app and its free edition, XJ Selector Demo, published by Outright Mental Inc ("we").</p>
 
     <h2>The short version</h2>
     <ul>
-      <li>XJ Selector runs on your computer. <strong>We have no servers that receive your data</strong>, and the app has no analytics, tracking, advertising or crash reporting.</li>
-      <li>When you connect a service, the app talks directly to that service from your computer. What it reads is kept on your computer only.</li>
-      <li>We never sell, share or transfer your data, because we never receive it.</li>
+      <li>XJ Selector runs on your computer. Your music, your library and everything it reads from the services you connect stay there. <strong>None of it is ever sent to us.</strong></li>
+      <li>When you connect a service, the app talks directly to that service from your computer.</li>
+      <li>The app can send a few <strong>anonymous usage numbers</strong>, and only if you say yes when it asks. They never include your name, an identifier, your music or anything from your accounts. No advertising, no tracking, no crash reports.</li>
+      <li>We never sell or share your data.</li>
       <li>Disconnecting a service deletes its sign-in from your computer. Uninstalling the app and deleting its data folder removes everything.</li>
     </ul>
 
@@ -96,13 +97,39 @@
       exactly as described for YouTube above. Disconnect deletes the sign-in tokens from the computer.
     </p>
 
+    <h2>Anonymous usage numbers (optional)</h2>
+    <p>
+      Once, the app asks <em>Help improve XJ Selector?</em>, with <strong>Yes, share</strong> and <strong>No thanks</strong>
+      side by side. <strong>Nothing is sent unless you say yes</strong>, and a no is never asked again.
+    </p>
+    <p>
+      With a yes, when a set ends and when you quit, the app sends a summary of about a hundred bytes, made only of
+      numbers: how long the app was open, which of its screens you used, which features you touched, how long a set
+      played, and whether anything failed. Times are sent as ranges, not exact values. The summary never contains
+      your name, an account or any identifier, your music, file, track or playlist names, anything you type, or
+      anything about your YouTube, Beatport or Spotify accounts.
+    </p>
+    <p>
+      The summaries go to Signal, our own analytics service (no third-party analytics company receives them). It
+      runs on Amazon Web Services in the United States, adds each summary into daily totals and keeps only the
+      totals. It sees your IP address to answer the request, records only the country it came from, and does not
+      store the address.
+    </p>
+    <p>
+      <strong>Settings › Privacy</strong> shows the next summary, the exact bytes and the last five sent, and has the
+      switch to stop sharing at any time. The full list of numbers, and every way to turn reporting off, is in
+      <a href="https://github.com/xjmusic/Selector/blob/main/PRIVACY.md">PRIVACY.md</a>, with the code that sends them.
+    </p>
+
     <h2>Children</h2>
     <p>XJ Selector is not directed at children under 13, and we do not knowingly collect information from anyone.</p>
 
     <h2>Your rights</h2>
     <p>
-      Because your data stays on your computer, you already have full control of it: you can see, export or
-      delete it at any time. We hold no copy of it, so there is nothing for us to hand over or erase. If you have
+      Your library and everything from your accounts stay on your computer, so you already have full control of
+      them: you can see, export or delete them at any time. We hold no copy. The usage numbers, if you share them,
+      are kept only as daily totals that cannot be tied to you, so there is nothing in them for us to find, hand
+      over or erase. If you have
       a question or a request, contact us and we will answer.
     </p>
 
@@ -120,7 +147,7 @@
   </main>
 
   <footer>
-    <a href="./">XJ Selector</a>
+    <a href="/selector/">XJ Selector</a>
     <a href="https://github.com/xjmusic/Selector">Source on GitHub</a>
     <div>© 2026 Outright Mental Inc. XJ music is a brand of Outright Mental Inc.</div>
   </footer>

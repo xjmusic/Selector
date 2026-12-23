@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactElement } from 'react'
 import { Icon } from '../components/Icon'
 import { Modal } from '../components/Modal'
 import { FlowDiagram } from './FlowDiagram'
+import { useLibrary } from '../state/library'
 import { finishWelcome, useOnboarding } from './store'
 
 function ImportArt() {
@@ -63,6 +64,7 @@ const PANELS: { title: string; text: string; art: () => ReactElement }[] = [
  */
 export function WelcomeFlow() {
   const open = useOnboarding((s) => s.welcomeOpen && s.enabled)
+  const trackLimit = useLibrary((s) => s.appInfo?.trackLimit)
   const [page, setPage] = useState<0 | 1>(0)
 
   // Each opening starts on page 1. Files dropped on the welcome are imported and close it (ImportDrop.tsx).
@@ -147,7 +149,11 @@ export function WelcomeFlow() {
                   <h3>
                     <span className="welcome-n num">{index + 1}</span> {panel.title}
                   </h3>
-                  <p>{panel.text}</p>
+                  <p>
+                    {panel.text}
+                    {/* The demo edition: said where importing is first promised, so the welcome promises no more than it gives. */}
+                    {index === 0 && trackLimit != null && <span data-testid="welcome-edition"> The demo holds {trackLimit} tracks.</span>}
+                  </p>
                   {index < PANELS.length - 1 && (
                     <span className="welcome-arrow" aria-hidden="true">
                       →

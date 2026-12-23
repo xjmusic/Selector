@@ -1,6 +1,6 @@
 # Overlay for macOS builds made without a Developer ID certificate:
 #   electron-builder --mac --config build/mac-adhoc.yml
-# (the release workflow picks it when the CSC_LINK secret is not set).
+# (CI's packaging dry run uses it, and so does anyone building on a Mac without a certificate).
 #
 # Apple-silicon Macs refuse to run code with no signature at all, and electron-builder
 # invalidates the signature Electron ships with when it renames and fills the bundle, so

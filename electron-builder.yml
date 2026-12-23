@@ -1,6 +1,12 @@
-# Packaging for all three platforms. Used by `pnpm dist` / `pnpm dist:dir` locally and by
-# .github/workflows/distro.yml on a release tag (which also sets the version from the tag
-# with -c.extraMetadata.version). See "Releasing" in README.md.
+# Packaging for all three platforms: the full edition, "XJ Selector". Used by `pnpm dist` /
+# `pnpm dist:dir` and by whoever builds from a release tag. See "Releasing" in README.md.
+#
+# The other configurations extend this one and name only what differs:
+#   build/edition-demo.yml   the demo edition, "XJ Selector Demo" (src/shared/edition.ts)
+#   build/mas.yml            the full edition for the Mac App Store; build/mas-demo.yml the demo
+#   build/mac-adhoc.yml      a Mac build without a Developer ID certificate
+# appId and productName here must equal appIdOf('full') and productNameOf('full') in
+# src/shared/edition.ts (src/main/appIcon.test.ts holds them together).
 appId: com.xjmusic.selector
 productName: XJ Selector
 copyright: Copyright © 2026 Outright Mental Inc

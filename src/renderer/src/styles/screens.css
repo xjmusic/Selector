@@ -518,6 +518,13 @@
   }
 }
 
+/* The demo edition's "7 of 10 tracks", beside Add music. One quiet line that never wraps or pushes the title. */
+.edition-room {
+  flex: none;
+  white-space: nowrap;
+  font-size: var(--text-s);
+}
+
 /* Settings → About: the XJ music symbol next to the product name and the ownership line. */
 .about {
   display: flex;
@@ -535,4 +542,49 @@
 .about-name {
   font-size: var(--text-l);
   font-weight: 500;
+}
+
+/* ---- Usage reporting: the question, and Settings › Privacy -------------- */
+
+/* The two answers: one row, two equal halves, the same button twice. Neither is the primary one. */
+.usage-answers {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.usage-answers > .btn {
+  justify-content: center;
+}
+
+/* What would be sent next, as rows a person can read. */
+.privacy-rows {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-s);
+}
+
+.privacy-rows th {
+  width: 34%;
+  padding: 2px var(--space-3) 2px 0;
+  text-align: left;
+  vertical-align: top;
+  font-weight: 400;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.privacy-rows td {
+  padding: 2px 0;
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+}
+
+/* The same summary as the bytes that leave: all of them, wrapped, never cut. */
+.privacy-hex {
+  display: block;
+  padding: var(--space-3);
+  font-size: var(--text-s);
+  overflow-wrap: anywhere;
 }

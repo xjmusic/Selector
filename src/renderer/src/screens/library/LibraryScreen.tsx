@@ -18,6 +18,7 @@ import {
 import { useNav } from '@renderer/state/nav'
 import { attempt, toast } from '@renderer/state/toasts'
 import { Icon } from '@renderer/components/Icon'
+import { FullVersionLink } from '@renderer/components/FullVersionLink'
 import { ConfirmDialog, PromptDialog } from '@renderer/components/Modal'
 import { STATUS_LABEL } from '@renderer/components/badges'
 import { PlaylistSidebar } from './PlaylistSidebar'
@@ -31,6 +32,7 @@ import { ImportBanner } from './ImportBanner'
 import { AudioStatusBanner } from './AudioStatusBanner'
 import { AnalysisStrip } from './AnalysisStrip'
 import { runImport } from './importFlow'
+import { trackRoomOf } from './editionLimit'
 import { chooseImportMode } from '@renderer/state/importChoice'
 import { IMPORT_MODE_LABEL } from '@core/audioAvailability'
 import './smokeChecks'
@@ -57,7 +59,10 @@ export function LibraryScreen() {
   const sync = useLibrary((s) => s.sync)
   const setLibrary = useLibrary((s) => s.setLibrary)
   const importMode = useLibrary((s) => s.settings.importMode)
+  const trackLimit = useLibrary((s) => s.appInfo?.trackLimit)
   const go = useNav((s) => s.go)
+  // The demo edition only: how much of its library is used. Null in the full edition, which shows nothing.
+  const trackRoom = useMemo(() => trackRoomOf(library.records, trackLimit), [library.records, trackLimit])
   const navPlaylistId = useNav((s) => s.playlistId)
 
   // A playlist id that no longer exists (deleted, or library moved) falls back to "All records".
@@ -445,6 +450,13 @@ export function LibraryScreen() {
               {isSyncActive(sync[playlist.id]) ? <span className="spinner" /> : <Icon name="sync" />} Sync now
             </button>
           )}
+          {trackRoom && (
+            // One line, beside the button it is about; the link only once there is no room left.
+            <span className="edition-room muted num" title={trackRoom.hint} data-testid="library-track-room">
+              {trackRoom.label}
+            </span>
+          )}
+          {trackRoom?.full && <FullVersionLink className="guide-link" />}
           <Menu
             label="Add music"
             triggerClassName="btn btn-primary"

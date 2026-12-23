@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { promises as fs } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { BUILD_EDITION, trackLimitMessage, trackLimitOf, type Edition } from '@shared/edition'
 import { MAX_IMPORT_FILES, MEDIA_SCHEME } from '@shared/ipc'
+import { isLibraryTrack } from '@shared/types'
 import type {
   AudioUnavailable,
   LibrarySnapshot,
@@ -130,6 +132,8 @@ export interface ImportCommit {
   committed: RecordId[]
   /** Staged records that could not be entered because their playlist is gone; their folders were removed. */
   dropped: RecordId[]
+  /** Staged records the demo edition's library had no room for (see `LibraryStore.trackLimit`); their folders were removed. */
+  overLimit: RecordId[]
   /** Existing records that were (or already were) in the target playlist. */
   linked: RecordId[]
   /** Playlists that received something, in order of first use. */
@@ -162,6 +166,20 @@ const isReferenced = (record: SelectorRecord | undefined): record is SelectorRec
 const schemaVersionOf = (lib: LibraryFile): number => (lib.records.some((record) => record.audio?.storage === 'referenced') ? LIBRARY_SCHEMA_VERSION : 1)
 
 const emptyLibrary = (): LibraryFile => ({ schemaVersion: 1, records: [], playlists: [] })
+
+/**
+ * The demo edition's library is full and something tried to add a track to it. A ValidationError, so its message
+ * (one plain sentence, `trackLimitMessage`) is what the window shows, as for any other refusal.
+ */
+export class EditionLimitError extends ValidationError {
+  constructor(limit: number) {
+    super(trackLimitMessage(limit))
+    this.name = 'EditionLimitError'
+  }
+}
+
+/** Tracks in a library, as the demo edition's limit counts them (`isLibraryTrack`). */
+const trackCountOf = (lib: LibraryFile): number => lib.records.reduce((count, record) => count + (isLibraryTrack(record) ? 1 : 0), 0)
 
 /** Where a file left in place was found, or why it cannot be read. */
 type Located = { status: 'ok'; path: string; sizeBytes: number; mtimeMs: number } | { status: AudioUnavailable; path: null }
@@ -341,6 +359,23 @@ async function listFiles(root: string): Promise<Map<string, number>> {
  * The in-memory state is replaced wholesale by each mutation and only after
  * the new library.json has been written, so a failed mutation changes nothing.
  * Emits `changed` with a fresh LibrarySnapshot after every committed mutation.
+ *
+ * THE DEMO EDITION'S LIMIT (src/shared/edition.ts). In the demo edition the
+ * library holds at most `trackLimit` tracks, a track being a record with audio
+ * that is not one of the Demo Crate's (`isLibraryTrack`). The limit is kept
+ * here and nowhere else, inside the write transaction of every path that gives
+ * a record audio it did not have: `commitImports`, `importFiles`,
+ * `importBuffer`, `attachAudio` / `attachDownloadedAudio` (through
+ * `installAudio`) and `attachReference`. Checked there, against the draft the
+ * transaction is about to write, two paths racing cannot both take the last
+ * place. The checks before a file is copied (`requireRoomFor`, and the
+ * importer's own count) only save the copy; they decide nothing.
+ *
+ * A library that already holds more than the limit (made by the full edition,
+ * or adopted with `moveTo`) is left exactly as it is: nothing is removed,
+ * hidden or kept from playing, and replacing the audio of a record that has
+ * audio is still allowed. Only adding is refused, until the library is back
+ * under the limit. The limit never deletes anything.
  */
 export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
   private readonly queue = new SerialQueue()
@@ -362,21 +397,25 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
     readonly swept: LibrarySweep,
     /** Folders outside the library that audio may be read from. */
     readonly trust: TrustedFolders,
+    /** Which edition of the app this library is opened by: decides `trackLimit`, and nothing else. */
+    readonly edition: Edition,
   ) {
     super()
   }
 
   /**
    * Opens (creating if needed) the library in `libraryDir`. `trust` is the list of folders outside the library
-   * that audio may be read from; without one the list starts empty and lives in memory.
+   * that audio may be read from; without one the list starts empty and lives in memory. `edition` is the edition
+   * of the app the library is opened by: the build's own unless given, which is how the unit tests cover both
+   * editions in one run.
    */
-  static async open(libraryDir: string, options: { trust?: TrustedFolders } = {}): Promise<LibraryStore> {
+  static async open(libraryDir: string, options: { trust?: TrustedFolders; edition?: Edition } = {}): Promise<LibraryStore> {
     const dir = resolve(libraryDir)
     const { state, recovery, intact } = await LibraryStore.load(dir, { resetIfUnrecoverable: true })
     // Only when library.json itself was read: after a recovery, or in a folder whose index is new, the index is no
     // authority on which record folders are abandoned, and their audio may be all that is left to rescue.
     const swept = intact ? await sweepLeftovers(dir, state) : { orphanFolders: 0, tempFiles: 0 }
-    return new LibraryStore(dir, state, recovery, swept, options.trust ?? new TrustedFolders())
+    return new LibraryStore(dir, state, recovery, swept, options.trust ?? new TrustedFolders(), options.edition ?? BUILD_EDITION)
   }
 
   private static async load(
@@ -531,6 +570,47 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
   /** Resolves once every mutation queued so far has been written. */
   flush(): Promise<void> {
     return this.queue.idle()
+  }
+
+  // ---------------------------------------------------- the edition's limit
+
+  /** How many tracks this library may hold; null when the edition has no limit (the full edition). */
+  get trackLimit(): number | null {
+    return trackLimitOf(this.edition)
+  }
+
+  /** Tracks in the library now, counted as the limit counts them. */
+  trackCount(): number {
+    return trackCountOf(this.state)
+  }
+
+  /**
+   * How many more tracks fit right now: null when there is no limit, 0 when the library is full or already over
+   * (a library made by the full edition). A reading, for callers that want to avoid work that would be refused;
+   * the transaction of each adding path is what decides.
+   */
+  trackRoom(): number | null {
+    return roomIn(this.state, this.trackLimit)
+  }
+
+  /**
+   * Refuses, with the sentence every such refusal uses, when giving this record audio would need a place the demo
+   * edition's library does not have. For a caller about to start something on the record's behalf that should not
+   * begin in vain: the Beatport window, where a purchase would follow.
+   */
+  requireRoomForAudio(recordId: RecordId): void {
+    this.requireRoomFor({ recordId })
+  }
+
+  /**
+   * Before a file is copied for a record: refuses when the copy would only be removed again. `recordId` is the
+   * record about to receive audio; `newTracks` is a number of records about to be made.
+   */
+  private requireRoomFor(target: { recordId: RecordId } | { newTracks: number }): void {
+    const room = this.trackRoom()
+    if (room === null) return
+    const needed = 'newTracks' in target ? target.newTracks : wouldAddTrack(this.state.records.find((r) => r.id === target.recordId)) ? 1 : 0
+    if (needed > room) throw new EditionLimitError(this.trackLimit ?? 0)
   }
 
   // -------------------------------------------------------------- mutations
@@ -799,6 +879,8 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
     if (!Array.isArray(filePaths)) throw new ValidationError('filePaths must be an array')
 
     const sources = await Promise.all(filePaths.map((filePath) => this.inspectSourceFile(filePath)))
+    // All of these files or none, as for any other refusal of this call: asked before the first copy.
+    this.requireRoomFor({ newTracks: sources.length })
     const staged: { record: SelectorRecord; dir: string }[] = []
     try {
       for (const source of sources) {
@@ -827,6 +909,8 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
         // Re-checked inside the queue: the playlist may have been deleted while the files were copying.
         const playlist = requirePlaylist(lib, playlistId)
         if (playlist.provider !== 'local') throw new ValidationError('Files can only be imported into a local playlist')
+        // The demo edition's limit, decided here: the library may have filled up while the files were copying.
+        requireRoom(lib, this.trackLimit, staged.filter(({ record }) => isLibraryTrack(record)).length)
         for (const { record } of staged) {
           lib.records.push(record)
           playlist.recordIds.push(record.id)
@@ -849,12 +933,20 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
    *
    * A staged record whose playlist has been deleted in the meantime is not
    * entered; its folder is removed and its id returned in `dropped`.
+   *
+   * In the demo edition, staged records are entered in the order given until
+   * the library is full; the rest are not entered, their folders are removed
+   * like those of dropped records, and their ids come back in `overLimit`.
+   * (A folder holds the library's copy of the file, or for a file left in
+   * place only its cover: the DJ's own file is never touched.) Links are not
+   * tracks: a record already in the library still joins the playlist.
    */
   async commitImports(staged: readonly StagedImport[], links: readonly ImportLink[] = []): Promise<ImportCommit> {
-    if (staged.length === 0 && links.length === 0) return { committed: [], dropped: [], linked: [], playlistIds: [] }
+    if (staged.length === 0 && links.length === 0) return { committed: [], dropped: [], overLimit: [], linked: [], playlistIds: [] }
     const droppedDirs: string[] = []
     const result = await this.mutate((tx) => {
-      const commit: ImportCommit = { committed: [], dropped: [], linked: [], playlistIds: [] }
+      const commit: ImportCommit = { committed: [], dropped: [], overLimit: [], linked: [], playlistIds: [] }
+      let room = roomIn(tx.lib, this.trackLimit)
       const byName = new Map<string, Playlist>()
       const resolveTarget = (target: StagedImport['target']): Playlist | undefined => {
         if ('playlistId' in target) {
@@ -875,12 +967,21 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
         if (!commit.playlistIds.includes(playlist.id)) commit.playlistIds.push(playlist.id)
       }
       for (const { record, target } of staged) {
+        // Asked before the playlist is resolved: a record that will not be entered must not leave a new, empty
+        // playlist behind.
+        const takesRoom = room !== null && isLibraryTrack(record)
+        if (takesRoom && room !== null && room <= 0) {
+          commit.overLimit.push(record.id)
+          droppedDirs.push(this.recordDirOf(record.id))
+          continue
+        }
         const playlist = resolveTarget(target)
         if (!playlist) {
           commit.dropped.push(record.id)
           droppedDirs.push(this.recordDirOf(record.id))
           continue
         }
+        if (takesRoom && room !== null) room--
         for (const source of record.sources) if (source.provider === 'local') source.playlistIds = [playlist.id]
         tx.lib.records.push(record)
         playlist.recordIds.push(record.id)
@@ -921,6 +1022,10 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
     if (!target) throw new ValidationError(`Playlist not found: ${playlistId}`)
     if (target.provider !== 'local') throw new ValidationError('Files can only be imported into a local playlist')
     const { fileName, format, bytes, title, artists } = sanitiseBufferImport(file)
+    // The Demo Crate's records come this way, and are not tracks (`isLibraryTrack`): the demo edition makes them
+    // whatever its library holds. Any other audio made in the app counts like a file would.
+    const isTrack = isLibraryTrack({ artists, audio: PLACEHOLDER_AUDIO })
+    if (isTrack) this.requireRoomFor({ newTracks: 1 })
 
     const id = randomUUID()
     const dir = this.recordDirOf(id)
@@ -944,6 +1049,7 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
         // Re-checked inside the queue: the playlist may have been deleted while the file was being written.
         const playlist = requirePlaylist(lib, playlistId)
         if (playlist.provider !== 'local') throw new ValidationError('Files can only be imported into a local playlist')
+        if (isTrack) requireRoom(lib, this.trackLimit, 1)
         lib.records.push(record)
         playlist.recordIds.push(record.id)
         return record
@@ -1008,6 +1114,8 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
   ): Promise<SelectorRecord> {
     if (!this.hasRecord(recordId)) throw new ValidationError(`Record not found: ${recordId}`)
     const format = audioFormatOf(fileName)
+    // Before the file is copied or moved: a download that cannot be attached stays where the caller has it.
+    this.requireRoomFor({ recordId })
     const dir = this.recordDirOf(recordId)
     await fs.mkdir(dir, { recursive: true })
     // Staged under a name no record refers to, so a failure leaves the current audio untouched.
@@ -1019,6 +1127,9 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
       const sizeBytes = (await fs.stat(stagedPath)).size
       return await this.mutate(async (tx) => {
         const record = requireRecord(tx.lib, recordId)
+        // The demo edition's limit: only a record that had no audio becomes a track by this. Replacing the audio
+        // of a record that has some adds nothing, and stays possible in a library that is full or over.
+        if (wouldAddTrack(record)) requireRoom(tx.lib, this.trackLimit, 1)
         // Only a file the library holds itself is removed afterwards; one left in place is merely forgotten.
         const previous = record.audio?.storage === 'referenced' ? undefined : record.audio?.fileName
         // Never reuse the name of a file already there: the renderer may still be
@@ -1438,10 +1549,14 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
     if (isInside(join(this.dir, RECORDS_DIR), source.path)) {
       throw new ValidationError('That file is already inside the library; choose the original file instead')
     }
+    // Before the file is read through for its keys.
+    this.requireRoomFor({ recordId })
     const keys = await fileKeysOf(source.path)
     const dir = this.recordDirOf(recordId)
     const record = await this.mutate((tx) => {
       const record = requireRecord(tx.lib, recordId)
+      // The demo edition's limit, as in `installAudio`: only a record without audio becomes a track by this.
+      if (wouldAddTrack(record)) requireRoom(tx.lib, this.trackLimit, 1)
       const previous = record.audio?.storage === 'referenced' ? undefined : record.audio?.fileName
       const now = new Date().toISOString()
       record.audio = {
@@ -1652,6 +1767,8 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
 
       const targetFile = join(target, LIBRARY_FILE)
       if ((await pathExists(targetFile)) || (await pathExists(backupPathOf(targetFile)))) {
+        // The demo edition adopts a library of any size, as it is (see the class comment): the limit only ever
+        // refuses adding, so a library of the full edition opens whole and plays whole.
         const { state } = await LibraryStore.load(target, { resetIfUnrecoverable: false })
         await commit?.(target)
         this.dir = target
@@ -1757,6 +1874,27 @@ async function copyDownloads(sourceDir: string, targetDir: string, created: stri
     }
   }
 }
+
+/** How many more tracks fit in `lib` under `limit`: null without a limit, never negative. */
+function roomIn(lib: LibraryFile, limit: number | null): number | null {
+  return limit === null ? null : Math.max(0, limit - trackCountOf(lib))
+}
+
+/** Inside a transaction: refuses `needed` more tracks when the draft has no room for them. */
+function requireRoom(lib: LibraryFile, limit: number | null, needed: number): void {
+  const room = roomIn(lib, limit)
+  if (room !== null && limit !== null && needed > room) throw new EditionLimitError(limit)
+}
+
+/** Stands for "some audio" where only its presence is asked (`isLibraryTrack`). */
+const PLACEHOLDER_AUDIO: RecordAudio = { fileName: '', format: 'wav', sizeBytes: 0, importedAt: '', origin: 'manual' }
+
+/**
+ * Whether giving this record audio adds a track to the library: it has none yet, and it is not a Demo Crate
+ * record. A record that already has audio is a track already (or never one), so replacing its audio adds nothing.
+ */
+const wouldAddTrack = (record: SelectorRecord | undefined): boolean =>
+  record !== undefined && record.audio === undefined && isLibraryTrack({ artists: record.artists, audio: PLACEHOLDER_AUDIO })
 
 /** The only names cover art is ever stored under (see the importer); anything else in library.json is not served. */
 export const isCoverFileName = (fileName: string): boolean => /^cover\.(jpg|png|webp|gif)$/.test(fileName)

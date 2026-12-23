@@ -20,6 +20,7 @@ import { useImportJob } from '../state/importJob'
 import { useLibrary } from '../state/library'
 import { useNav } from '../state/nav'
 import { toast } from '../state/toasts'
+import { reportTutorialMilestones } from '../usage/report'
 import { COPY } from './copy'
 import { buildFacts, type TutorialFacts } from './facts'
 import { guideView, milestonesReached, type GuideView } from './model'
@@ -89,6 +90,8 @@ function recompute(): void {
   if (!onboarding || !useLibrary.getState().loaded) return publish(null)
   const facts = factsNow()
   const reached = milestonesReached(facts, signals)
+  // Opt-in usage reporting counts the five steps by these same facts (each once a run; a no-op unless the person said yes).
+  reportTutorialMilestones(reached)
   if (enabled) writeMilestones(reached.filter((id) => onboarding.completed[id] === undefined))
   const effective: OnboardingState = { ...onboarding, completed: { ...onboarding.completed } }
   for (const id of reached) effective.completed[id] ??= 'now'

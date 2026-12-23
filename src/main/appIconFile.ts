@@ -1,10 +1,14 @@
+import { BUILD_EDITION, appIdOf } from '@shared/edition'
+
 /**
- * The app's ID on Windows (AppUserModelID), the same as electron-builder.yml `appId`: the installer
+ * The app's ID on Windows (AppUserModelID), the same as the `appId` of the edition's electron-builder
+ * config (electron-builder.yml for the full edition, build/edition-demo.yml for the demo): the installer
  * stamps it on the Start menu and desktop shortcuts, and Windows groups taskbar buttons, finds the
  * pinned shortcut's icon and attributes notifications by it. Without it a running window does not
- * match its own pinned shortcut, and from source the taskbar shows electron.exe's icon.
+ * match its own pinned shortcut, and from source the taskbar shows electron.exe's icon. The two
+ * editions install side by side, so each has its own.
  */
-export const APP_USER_MODEL_ID = 'com.xjmusic.selector'
+export const APP_USER_MODEL_ID = appIdOf(BUILD_EDITION)
 
 /** Where the generated icon files ended up in the build (see src/main/appIcon.ts). */
 export interface AppIconFiles {

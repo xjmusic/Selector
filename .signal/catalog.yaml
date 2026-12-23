@@ -1,0 +1,91 @@
+# What XJ Selector counts, each line citing a question in questions.yaml.
+# Every value is a number: a count, a time in a range, a step reached. There
+# is no string, id, date or free-text type in Signal, so no track, artist,
+# playlist, file or folder name, no path, and nothing typed can be sent.
+# PRIVACY.md lists all of it in plain words.
+#
+# This catalog is append-only once projected: ids, labels, milestones and
+# nodes are for ever. A metric that is no longer wanted is marked
+# `retired: true`, never removed or reused.
+#
+# The universal core (ids 1 to 16: sessions, time used, session length, the
+# first-run ladder, the last screen, days between sessions, the unclean-exit
+# crash proxy, the input kind, consent answers) is Signal's own, and is
+# listed in PRIVACY.md too.
+
+# The app's screens, as path nodes: `welcome` is the two first-run pages, and
+# the others are the rail's five (src/renderer/src/state/nav.ts), one for one.
+nodes:
+  - welcome
+  - library
+  - prepare
+  - perform
+  - connections
+  - settings
+
+traits:
+  - { name: started_with_demo_crate, question: Q2, about: "On the install's first day, the built-in Demo Crate was added" }
+
+metrics:
+  - id: 32
+    name: screens
+    type: path
+    question: Q1
+    category: interaction
+    expires: 2027-12-31
+    about: Moves from one screen to the next
+
+  - id: 33
+    name: getting_started
+    type: milestone
+    milestones: [music_imported, record_prepared, three_prepared, set_started, first_transition, demo_crate_added]
+    question: Q2
+    category: interaction
+    expires: 2027-12-31
+    about: "The tutorial's five steps and the Demo Crate: each one's first time on this install"
+
+  - id: 34
+    name: features
+    type: labeled_counter
+    labels: [import, demo_crate, record_confirmed, suggestions_accepted, set_started, set_stopped, reroll, manual_pick]
+    question: Q4
+    category: interaction
+    expires: 2027-12-31
+    about: Times each major feature was used
+
+  - id: 35
+    name: set_length
+    type: histogram
+    scale: 60
+    unit: s
+    question: Q3
+    category: interaction
+    expires: 2027-12-31
+    about: Seconds each set played for
+
+  - id: 36
+    name: transitions
+    type: counter
+    max: 1000
+    question: Q3
+    category: interaction
+    expires: 2027-12-31
+    about: Automatic transitions that played
+
+  - id: 37
+    name: demo_limit
+    type: labeled_counter
+    labels: [library_full, full_version_opened]
+    question: Q7
+    category: interaction
+    expires: 2027-12-31
+    about: "In the demo edition: times music was added to a full library, and times Get the full version was opened"
+
+  - id: 38
+    name: failures
+    type: labeled_counter
+    labels: [import, analysis, audio_output]
+    question: Q5
+    category: technical
+    expires: 2027-12-31
+    about: "Times an import ended with a file it could not take, an analysis could not read a file, or the audio output was lost"

@@ -9,6 +9,7 @@ import { playabilityOf } from '@core/structure'
 import { analyzeRecord } from '@dsp/analyze'
 import { decodeWav, encodeWav } from '@dsp/decode'
 import { synthesizeDemoTrack } from '@dsp/synth'
+import { BUILD_EDITION, BUILD_STORE, EDITIONS, fullVersionUrl, trackLimitOf } from '@shared/edition'
 import { analysisKeyFor } from '@shared/grid'
 import { audioUrl } from '@shared/ipc'
 import type { SelectorRecord } from '@shared/types'
@@ -168,6 +169,18 @@ registerSmokeCheck('boot', async () => {
   await useLibrary.getState().init()
   const { loadError } = useLibrary.getState()
   smokeAssert(!loadError, `initial load failed: ${loadError}`)
+})
+
+// The edition (src/shared/edition.ts) is baked into the main process and into this page separately, by the same
+// build. This holds the two together, and holds what the main process reports to what an edition means. It imports
+// nothing, so it is one of the checks that can be named for a demo build (SELECTOR_SMOKE_ONLY=boot,edition).
+registerSmokeCheck('edition', async () => {
+  const info = await window.selector.app.getInfo()
+  smokeAssert((EDITIONS as readonly string[]).includes(info.edition), `app.getInfo() reported the edition ${JSON.stringify(info.edition)}`)
+  smokeAssert(info.edition === BUILD_EDITION, `the main process is the ${info.edition} edition and the page was built as the ${BUILD_EDITION} edition`)
+  smokeAssert(info.store === BUILD_STORE, `the main process was built for ${JSON.stringify(info.store)} and the page for ${JSON.stringify(BUILD_STORE)}`)
+  smokeAssert(info.trackLimit === trackLimitOf(info.edition), `the ${info.edition} edition reported a track limit of ${JSON.stringify(info.trackLimit)}`)
+  smokeAssert(info.fullVersionUrl === fullVersionUrl(info.store) && info.fullVersionUrl.startsWith('https://'), `the full version's address is ${JSON.stringify(info.fullVersionUrl)}`)
 })
 
 registerSmokeCheck('library', async () => {

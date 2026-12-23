@@ -320,6 +320,10 @@ export class Beatport {
   async findOnBeatport(recordId: RecordId): Promise<void> {
     const record = this.deps.library.getRecord(recordId)
     if (!record) throw new ValidationError(`Record not found: ${recordId}`)
+    // The demo edition with a full library: said here, before the shop opens, not after a purchase that could
+    // then not be attached. (Should the library fill up while the window is open, the download is kept in the
+    // library's downloads folder like any other that cannot be attached; a purchase is never lost.)
+    this.deps.library.requireRoomForAudio(recordId)
     // The start-up clean-up of the same folder must be over, or it could remove the folder (and a download) under us.
     await this.tempCleared
     try {

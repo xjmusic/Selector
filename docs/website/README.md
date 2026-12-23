@@ -1,9 +1,15 @@
 # XJ Selector website
 
-The homepage and privacy policy Google requires before it verifies XJ Music's YouTube app. Plain static files: upload the whole folder to the domain Outright Mental Inc owns and has verified in Google Search Console.
+The homepage and privacy policy Google requires before it verifies XJ Music's YouTube app, written to be served at the addresses the app and `PRIVACY.md` already use:
+
+| File | Serve at |
+|---|---|
+| `index.html` (with `site.css` and `xj-symbol.png` beside it) | https://xjmusic.com/selector/ |
+| `privacy.html` | https://xjmusic.com/privacy (its content is the `#selector` section; merge it into that page if xjmusic.com/privacy covers more than Selector) |
 
 Before publishing:
 
 - Replace every `[contact email]` (in `index.html` and `privacy.html`) with a real address someone reads.
-- Serve both pages over HTTPS. The OAuth consent screen's "Application home page" is the folder's `index.html` URL and its "Application privacy policy link" is `privacy.html`; both must be on the same domain.
-- When the app changes what it reads from a service or where it keeps it, update `privacy.html` and its effective date first.
+- `privacy.html` links its stylesheet and logo relatively: put copies beside it, or point them at `/selector/`.
+- In the Google Auth Platform's Branding page, the application home page is `https://xjmusic.com/selector/` and the privacy policy link is `https://xjmusic.com/privacy#selector`. Verify xjmusic.com in Google Search Console.
+- When the app changes what it reads from a service, what it sends, or where it keeps it, update `privacy.html` (and `PRIVACY.md`) and the effective date first.

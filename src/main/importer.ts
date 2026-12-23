@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { MAX_IMPORT_FILES, artworkUrl } from '@shared/ipc'
-import type { ImportMode, ImportProgress, ImportResult, ImportSkip, PlaylistId, RecordAudio, RecordId, SelectorRecord } from '@shared/types'
+import { isDemoCrateRecord, type ImportMode, type ImportProgress, type ImportResult, type ImportSkip, type PlaylistId, type RecordAudio, type RecordId, type SelectorRecord } from '@shared/types'
 import { audioFormatOf, guessTagsFromFileName, sanitiseFileName } from './store/audioFiles'
 import { audioKeyOf, contentKeyOf } from './store/audioKey'
 import { isNetworkPath } from './store/audioLocation'
@@ -56,6 +56,14 @@ type Outcome =
  * cannot be imported is listed in the result with the reason, and the rest of
  * the batch carries on. Imports run one after another: two at once would only
  * fight over the disk, and the window shows one progress line.
+ *
+ * The demo edition's library holds a limited number of tracks (the library's
+ * `trackLimit`). The library is what enforces that, in `commitImports`. The
+ * importer keeps a count of its own only so that a file there will be no room
+ * for is not copied first: it is listed as skipped with the reason
+ * `demo-limit`, in file order, so the files that do get in are the first ones.
+ * A file that is already in the library is not a new track and still joins the
+ * playlist it was dropped on.
  */
 export class Importer {
   private readonly controllers = new Map<string, AbortController>()
@@ -163,6 +171,12 @@ export class Importer {
     const targetOf = (file: ScannedFile): StagedImport['target'] =>
       request.playlistId ? { playlistId: request.playlistId } : { playlistName: file.topFolder ?? DEFAULT_IMPORT_PLAYLIST }
 
+    // --- the demo edition's limit --------------------------------------------------
+    /** Places for new tracks still free in this import; null in an edition without a limit. */
+    let roomLeft = this.library.trackRoom()
+    // No detail: the reason says it, and the import's summary says it once for all of them.
+    const limitSkip = (name: string): ImportSkip => ({ name, reason: 'demo-limit' })
+
     // --- one file --------------------------------------------------------------
     const importOne = async (file: ScannedFile, fileIndex: number): Promise<Outcome> => {
       const name = basename(file.path)
@@ -170,6 +184,8 @@ export class Importer {
       let dir: string | undefined
       let claimed: string | undefined
       let claimedAudio: string | undefined
+      /** This file holds one of the demo edition's places (see `roomLeft`). */
+      let tookRoom = false
       const settleTurn = passClaimTurn[fileIndex]
       const earlierTurns = fileIndex > 0 ? claimTurns[fileIndex - 1] : Promise.resolve()
       // A file passes its turn only once every file before it has passed theirs. A file that gives up early (damaged,
@@ -207,6 +223,13 @@ export class Importer {
         // Claimed synchronously after the last await above, so two workers cannot both take the same content as new.
         const earlier = firstInBatch.get(contentKey) ?? (audioKey ? firstInBatch.get(audioKey) : undefined)
         if (earlier !== undefined) return { kind: 'repeat', ofIndex: earlier, target, name }
+        // A new track. In the demo edition it needs a place, taken here, in file order and before anything is
+        // copied: without one the file is left out now rather than copied and removed again.
+        if (roomLeft !== null) {
+          if (roomLeft <= 0) return { kind: 'skip', skip: limitSkip(name) }
+          roomLeft--
+          tookRoom = true
+        }
         firstInBatch.set(contentKey, fileIndex)
         if (audioKey) firstInBatch.set(audioKey, fileIndex)
         claimed = contentKey
@@ -216,6 +239,12 @@ export class Importer {
         // Tags are a convenience: a reader that fails leaves the file name to go by.
         const tags: AudioTags = await readAudioTags(file.path).catch(() => ({ sources: [] }))
         const guess = guessTagsFromFileName(file.path)
+        // A file tagged as one of the Demo Crate's records is not a track to the library's count
+        // (`isLibraryTrack`), so it gives its place back; the importer stays in step with what the library will decide.
+        if (tookRoom && roomLeft !== null && isDemoCrateRecord({ artists: tags.artists && tags.artists.length > 0 ? tags.artists : guess.artists })) {
+          roomLeft++
+          tookRoom = false
+        }
 
         const id = randomUUID()
         dir = this.library.recordDirOf(id)
@@ -265,6 +294,8 @@ export class Importer {
         // Let a later copy of the same content have its own try.
         if (claimed !== undefined && firstInBatch.get(claimed) === fileIndex) firstInBatch.delete(claimed)
         if (claimedAudio !== undefined && firstInBatch.get(claimedAudio) === fileIndex) firstInBatch.delete(claimedAudio)
+        // And its place in the demo edition's library goes to a file still to come.
+        if (tookRoom && roomLeft !== null) roomLeft++
         return skip('unreadable', messageOf(error))
       } finally {
         // A file that never reached its claim (damaged, unsupported, already in the library, failed) must not hold up
@@ -321,6 +352,7 @@ export class Importer {
         try {
           const commit = await this.library.commitImports(staged, links)
           const entered = new Set(commit.committed)
+          const overLimit = new Set(commit.overLimit)
           for (let i = from; i < end; i++) {
             const outcome = outcomes[i] as Outcome
             if (outcome.kind !== 'staged') continue
@@ -329,6 +361,12 @@ export class Importer {
               recordOfIndex.set(i, record.id)
               result.imported.push(record.id)
               if (outcome.copiedAnyway) result.copiedAnyway = (result.copiedAnyway ?? 0) + 1
+            } else if (overLimit.has(record.id)) {
+              // The library filled up by another route while this file was being copied (audio attached to a
+              // record, say). The library decides; its copy of the file is already removed.
+              result.skipped.push(limitSkip(record.audio?.fileName ?? record.title))
+              // What is still to come finds no room either.
+              if (roomLeft !== null) roomLeft = 0
             } else {
               result.skipped.push({ name: record.audio?.fileName ?? record.title, reason: 'unreadable', detail: 'The playlist it was going into was deleted during the import.' })
             }

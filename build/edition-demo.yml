@@ -1,0 +1,43 @@
+# The demo edition, "XJ Selector Demo": the same app with a 10-track library (src/shared/edition.ts).
+#
+#   SELECTOR_EDITION=demo electron-vite build && electron-builder --config build/edition-demo.yml
+#   (`pnpm dist:demo` and `pnpm dist:demo:dir` do both.)
+#
+# Everything not named here comes from electron-builder.yml, the full edition's configuration. What is
+# named here is exactly what lets the two editions be installed side by side: the id, the name people
+# see, and every file name and launcher name derived from them.
+#
+# This file only packages. What makes a build the demo is SELECTOR_EDITION=demo when the code is
+# built: scripts/check-asar.mjs fails a package whose code and configuration disagree about the edition.
+#
+# The presence of this file at a tag is also how a release pipeline knows the tag supports editions.
+#
+# `extends` is read from the project folder, not from this file's folder, and may be nested
+# (build/mas-demo.yml extends this file, which extends electron-builder.yml).
+extends: ./electron-builder.yml
+
+# Must equal appIdOf('demo') in src/shared/edition.ts: on Windows it is the running app's
+# AppUserModelID (src/main/appIconFile.ts). src/main/appIcon.test.ts holds the two together.
+appId: com.xjmusic.selector.demo
+productName: XJ Selector Demo
+
+artifactName: xj-selector-demo-${version}-${os}-${arch}.${ext}
+
+extraMetadata:
+  # linux.executableName + ".desktop", as in electron-builder.yml: the demo's own launcher file.
+  # The packaged package.json keeps productName "XJ Selector" on purpose: that name decides the data
+  # folder, which the two editions share (src/main/index.ts, app.setName).
+  desktopName: xj-selector-demo.desktop
+
+nsis:
+  artifactName: xj-selector-demo-${version}-${os}-${arch}-setup.${ext}
+
+linux:
+  executableName: xj-selector-demo
+  desktop:
+    entry:
+      Name: XJ Selector Demo
+
+deb:
+  # Its own package, so installing the demo never replaces or is replaced by the full edition.
+  packageName: xj-selector-demo

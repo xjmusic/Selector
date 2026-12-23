@@ -3,6 +3,8 @@ import type { MenuItemConstructorOptions } from 'electron'
 
 const state: { packaged: boolean; template: MenuItemConstructorOptions[] } = { packaged: false, template: [] }
 
+const about: { options: Record<string, unknown> } = { options: {} }
+
 vi.mock('electron', () => ({
   app: {
     name: 'XJ Selector',
@@ -10,7 +12,9 @@ vi.mock('electron', () => ({
       return state.packaged
     },
     getVersion: () => '0.0.0',
-    setAboutPanelOptions: () => undefined,
+    setAboutPanelOptions: (options: Record<string, unknown>) => {
+      about.options = options
+    },
   },
   shell: { openExternal: async () => undefined },
   Menu: {
@@ -22,7 +26,7 @@ vi.mock('electron', () => ({
   },
 }))
 
-import { installAppMenu } from './menu'
+import { aboutCredits, installAppMenu } from './menu'
 
 /** Every role anywhere in the installed menu. */
 function roles(items: MenuItemConstructorOptions[] = state.template): string[] {
@@ -136,5 +140,47 @@ describe('installAppMenu', () => {
     const help = state.template.find((item) => item.role === 'help')
     const items = Array.isArray(help?.submenu) ? help.submenu : []
     expect(items.find((item) => item.id === 'tutorial-tips')?.checked).toBe(true)
+  })
+})
+
+describe('the edition in the menu and the About panel', () => {
+  /** Every label anywhere in the installed menu. */
+  const labels = (items: MenuItemConstructorOptions[] = state.template): string[] =>
+    items.flatMap((item) => [...(typeof item.label === 'string' ? [item.label] : []), ...(Array.isArray(item.submenu) ? labels(item.submenu) : [])])
+
+  /** Installs the menu as the given platform builds it. */
+  function installOn(platform: NodeJS.Platform, menuState: Parameters<typeof installAppMenu>[1]): void {
+    const original = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: platform })
+    try {
+      installAppMenu(actions(), menuState)
+    } finally {
+      if (original) Object.defineProperty(process, 'platform', original)
+    }
+  }
+
+  it('says the full edition by its name, with no word of a limit (the unit tests run as the full edition)', () => {
+    installOn('win32', { tipsVisible: true })
+    expect(about.options).toMatchObject({ applicationName: 'XJ Selector', credits: 'XJ Selector — an XJ music product.' })
+    expect(labels()).toContain('About XJ Selector')
+  })
+
+  it('says the demo by its name and what it holds, once', () => {
+    installOn('win32', { tipsVisible: true, productName: 'XJ Selector Demo', trackLimit: 10 })
+    expect(about.options).toMatchObject({ applicationName: 'XJ Selector Demo', credits: 'XJ Selector Demo — an XJ music product.\nDemo: a 10-track library.' })
+    expect(labels()).toContain('About XJ Selector Demo')
+    // The project on GitHub is one, whatever the edition.
+    expect(labels()).toContain('XJ Selector on GitHub')
+  })
+
+  it("names the demo in the macOS application menu, whose roles would otherwise say the data folder's name", () => {
+    installOn('darwin', { tipsVisible: true, productName: 'XJ Selector Demo', trackLimit: 10 })
+    expect(state.template[0].label).toBe('XJ Selector Demo')
+    expect(labels()).toEqual(expect.arrayContaining(['About XJ Selector Demo', 'Hide XJ Selector Demo', 'Quit XJ Selector Demo']))
+  })
+
+  it('writes the credits line of each edition', () => {
+    expect(aboutCredits('XJ Selector', null)).toBe('XJ Selector — an XJ music product.')
+    expect(aboutCredits('XJ Selector Demo', 10)).toBe('XJ Selector Demo — an XJ music product.\nDemo: a 10-track library.')
   })
 })

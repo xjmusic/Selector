@@ -18,6 +18,7 @@ import { SettingsScreen } from './screens/settings/SettingsScreen'
 import { useLibrary } from './state/library'
 import { pruneRestoredNav, useNav, type Screen } from './state/nav'
 import { getWindowShown, restoreFocusAfterShown, subscribeWindowShown } from './state/windowShown'
+import { UsageQuestion } from './usage/UsageQuestion'
 import xjSymbol from './assets/xj-symbol.png'
 
 /**
@@ -180,6 +181,8 @@ export function App() {
         <ImportChoiceDialog />
         <CoachLayer />
         <WelcomeFlow />
+        {/* The one question of opt-in usage reporting: only in a build that reports, only until it is answered. */}
+        <UsageQuestion />
         <Toasts />
         {diagnosticsOpen && <DiagnosticsDialog onClose={() => setDiagnosticsOpen(false)} />}
       </ErrorBoundary>

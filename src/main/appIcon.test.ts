@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { EDITIONS, appIdOf, productNameOf } from '@shared/edition'
 import { APP_USER_MODEL_ID, appIconFile } from './appIconFile'
 
 const ROOT = join(__dirname, '..', '..')
@@ -38,6 +39,18 @@ describe('application icon', () => {
   it('uses the packaged appId as the Windows AppUserModelID, so windows match their installed shortcut', () => {
     const builder = readFileSync(join(ROOT, 'electron-builder.yml'), 'utf8')
     expect(builder).toMatch(new RegExp(`^appId: ${APP_USER_MODEL_ID.replace(/\./g, '\\.')}$`, 'm'))
+  })
+
+  it("gives each edition the appId and the product name of its own packaging config", () => {
+    // src/shared/edition.ts and the electron-builder configs say the same thing twice; this holds them together.
+    const configs = { full: 'electron-builder.yml', demo: join('build', 'edition-demo.yml') }
+    for (const edition of EDITIONS) {
+      const config = readFileSync(join(ROOT, configs[edition]), 'utf8')
+      expect(config, configs[edition]).toMatch(new RegExp(`^appId: ${appIdOf(edition).replace(/\./g, '\\.')}$`, 'm'))
+      expect(config, configs[edition]).toMatch(new RegExp(`^productName: ${productNameOf(edition)}$`, 'm'))
+    }
+    // The unit tests run as the full edition.
+    expect(APP_USER_MODEL_ID).toBe(appIdOf('full'))
   })
 
   // Every window the main process creates, directly or by allowing a page's window.open, names the XJ icon.

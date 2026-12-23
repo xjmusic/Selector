@@ -1,0 +1,27 @@
+# XJ Selector, as Signal knows it: Outright Mental's own, first-party,
+# aggregate-only analytics. What the app sends, and how to say no: PRIVACY.md
+# at the root of this repository.
+#
+# The id is for ever, and every list below only grows.
+streamId: xj-selector
+contractVersion: 1
+name: XJ Selector
+repository: xjmusic/Selector
+
+# Where a build reached the person using it. The build says which
+# (src/main/usage.ts, from SELECTOR_STORE and SELECTOR_EDITION):
+#
+#   direct       a build made for no store: built from this repository, or handed over as a file
+#   steam        the Steam build
+#   msstore      the Microsoft Store build
+#   macappstore  the Mac App Store build
+#
+# and each with _demo after it for the free demo edition, which is the same
+# app with a library of ten tracks. The demo is counted as channels of the
+# one app, never as an app of its own.
+#
+# A run from a checkout (pnpm dev) reports nothing at all, so it has no channel.
+channels: [direct, direct_demo, steam, steam_demo, msstore, msstore_demo, macappstore, macappstore_demo]
+
+# The app's words are in English; any other language the computer is set to is counted as "other".
+languages: [en]

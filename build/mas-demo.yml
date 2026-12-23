@@ -1,0 +1,24 @@
+# The demo edition for the Mac App Store:
+#   SELECTOR_EDITION=demo electron-vite build && electron-builder --mac --config build/mas-demo.yml
+#
+# build/edition-demo.yml (the demo's id and names) with the Mac App Store packaging of build/mas.yml.
+# electron-builder reads the parents in the order given, the later one winning, so the two could be
+# listed side by side; the store block is repeated here instead because its artifact name differs,
+# and a file that says everything it sets is easier to check against App Store Connect.
+#
+# `extends` is read from the project folder, and is nested: edition-demo.yml extends electron-builder.yml.
+extends: ./build/edition-demo.yml
+
+mac:
+  # A mapping, not a list item: see build/mas.yml.
+  target:
+    target: mas
+    arch: [universal]
+
+mas:
+  category: public.app-category.music
+  entitlements: build/entitlements.mas.plist
+  entitlementsInherit: build/entitlements.mas.inherit.plist
+  hardenedRuntime: false
+  notarize: false
+  artifactName: xj-selector-demo-${version}-mas-${arch}.${ext}
