@@ -1,0 +1,45 @@
+/* XJ music: neutral greys, white type in Roboto, one accent colour. Matches src/renderer/src/styles/tokens.css. */
+:root {
+  --surface-0: #202020;
+  --surface-1: #292929;
+  --surface-2: #303030;
+  --border: #404040;
+  --text-1: #ffffff;
+  --text-2: #d0d0d0;
+  --accent: #2aa7d0;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--surface-0);
+  color: var(--text-1);
+  font: 17px/1.6 Roboto, system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+a { color: var(--accent); }
+header, main, footer { max-width: 760px; margin: 0 auto; padding: 0 24px; }
+header { display: flex; align-items: center; gap: 12px; padding-top: 32px; padding-bottom: 8px; }
+header img { width: 36px; height: 36px; }
+header a { color: var(--text-1); text-decoration: none; font-weight: 600; font-size: 19px; }
+h1 { font-size: 40px; line-height: 1.15; margin: 48px 0 12px; letter-spacing: -0.01em; }
+h2 { font-size: 22px; margin: 40px 0 8px; }
+h3 { font-size: 18px; margin: 24px 0 4px; }
+p, li { color: var(--text-2); }
+strong { color: var(--text-1); }
+.lede { font-size: 20px; color: var(--text-2); max-width: 36em; }
+.button {
+  display: inline-block; margin: 16px 12px 0 0; padding: 10px 18px; border-radius: 6px;
+  background: var(--accent); color: #0b1d24; font-weight: 600; text-decoration: none;
+}
+.button.secondary { background: var(--surface-2); color: var(--text-1); border: 1px solid var(--border); }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-top: 16px; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 16px 18px; }
+.card h3 { margin-top: 0; }
+.card p { margin: 0; font-size: 15px; }
+.meta { color: var(--text-2); font-size: 15px; }
+table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 15px; }
+th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+th { color: var(--text-1); font-weight: 600; }
+td { color: var(--text-2); }
+footer { margin-top: 64px; padding-top: 24px; padding-bottom: 48px; border-top: 1px solid var(--border); font-size: 14px; color: var(--text-2); }
+footer a { margin-right: 16px; }
