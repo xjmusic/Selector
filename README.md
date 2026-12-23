@@ -117,7 +117,9 @@ Buying as you go is optional: under **Connect** you can link Beatport (see below
 
 ### Spotify and YouTube developer apps
 
-These cards are shown only to someone who already set one up. Asking each DJ to register a developer app is not a consumer experience, and an official app needs approval first: Spotify grants public access only to large organisations, and Google must verify XJ Music's app for the `youtube.readonly` scope before more than 100 people can use it.
+**YouTube with XJ Music's own app.** A build made with `MAIN_VITE_YOUTUBE_CLIENT_SECRET` set (in `.env.local` on a developer's machine, or the `YOUTUBE_CLIENT_SECRET` repository secret in the release workflow) signs in with XJ Music's Google client (`src/main/providers/oauth/builtIn.ts`): the YouTube card has only a Connect button. Add the repository secret only once Google has verified the app; until then only the test users listed in the Google project can sign in. Someone who set up a client of their own keeps using it.
+
+Otherwise these cards are shown only to someone who already set one up. Asking each DJ to register a developer app is not a consumer experience, and an official app needs approval first: Spotify grants public access only to large organisations, and Google must verify XJ Music's app for the `youtube.readonly` scope before more than 100 people can use it.
 
 XJ Selector does not ship with API credentials: you register your own developer app once and paste its client id into the Connect screen. The redirect URIs are fixed and must be registered exactly as written (the Connect screen shows them with a copy button):
 

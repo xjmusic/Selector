@@ -7,6 +7,7 @@ import { Beatport } from './beatport'
 import { Connections } from './connections'
 import type { FetchLike } from './http'
 import { OAuthAccount, type Authorize, type OAuthSpec } from './oauth/account'
+import { builtInClient } from './oauth/builtIn'
 import { runLoopbackAuthorization } from './oauth/loopback'
 import { SPOTIFY_SPEC, SpotifyClient } from './spotify'
 import { PlaylistSync } from './sync'
@@ -41,13 +42,16 @@ export function registerProviders(ctx: MainContext): ProviderWindows {
 
   // `connections` is created after the accounts it reports on; the hook only fires long after start-up.
   let connections: Connections | undefined
-  const accountFor = (spec: OAuthSpec): OAuthAccount =>
-    new OAuthAccount(spec, {
+  const accountFor = (spec: OAuthSpec): OAuthAccount => {
+    const builtIn = builtInClient(spec.provider, import.meta.env.MAIN_VITE_YOUTUBE_CLIENT_SECRET)
+    return new OAuthAccount(spec, {
       secrets: ctx.secrets,
       fetch,
       authorize,
       onGrantLost: () => connections?.grantLost(spec.provider),
+      ...(builtIn ? { builtInClient: builtIn } : {}),
     })
+  }
 
   const spotifyAccount = accountFor(SPOTIFY_SPEC)
   const youtubeAccount = accountFor(YOUTUBE_SPEC)

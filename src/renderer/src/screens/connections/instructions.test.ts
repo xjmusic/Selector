@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ConnectionProvider, ConnectionState, ConnectionsState } from '@shared/types'
-import { PROVIDER_GUIDES, errorHint, renderStep, visibleProviders } from './instructions'
+import { PROVIDER_GUIDES, errorHint, guideFor, renderStep, visibleProviders } from './instructions'
 
 describe('provider setup guides', () => {
   it('tells YouTube users to publish the app, because a project in Testing loses its grant every 7 days', () => {
@@ -83,5 +83,23 @@ describe('Beatport trust notes', () => {
     expect(notes).toMatch(/never sees or stores your password/)
     expect(notes).toMatch(/title bar shows the address/)
     expect(notes).toMatch(/Disconnect erases/)
+  })
+})
+
+describe('guideFor', () => {
+  it('gives XJ Music\'s YouTube client a short guide with no developer console and plain trust notes', () => {
+    const guide = guideFor({ provider: 'youtube', configured: true, connected: false, builtIn: true })
+    expect(guide.consoleUrl).toBeUndefined()
+    expect(guide.steps.join('\n')).not.toMatch(/Client ID|Google Cloud|redirect/i)
+    expect((guide.trust ?? []).join('\n')).toMatch(/never sees your password/)
+    expect((guide.trust ?? []).join('\n')).toMatch(/Read-only/)
+  })
+
+  it('keeps the developer-app steps for someone using a client of their own', () => {
+    expect(guideFor({ provider: 'youtube', configured: true, connected: false })).toBe(PROVIDER_GUIDES.youtube)
+  })
+
+  it('drops the hints about the user\'s own Google project for the built-in client', () => {
+    expect(errorHint('youtube', 'YouTube sign-in has expired or was revoked.', true)).toBeUndefined()
   })
 })

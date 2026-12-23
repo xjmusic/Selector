@@ -1,4 +1,4 @@
-import type { ConnectionProvider, ConnectionsState, SyncProvider } from '@shared/types'
+import type { ConnectionProvider, ConnectionState, ConnectionsState, SyncProvider } from '@shared/types'
 
 export interface ProviderGuide {
   /** One line under the card title: what connecting this account is for. */
@@ -84,6 +84,31 @@ export const PROVIDER_GUIDES: Record<ConnectionProvider, ProviderGuide> = {
   },
 }
 
+/** Cards for a service that signs in with XJ Music's own client (ConnectionState.builtIn): nothing to set up. */
+const BUILT_IN_GUIDES: Partial<Record<SyncProvider, ProviderGuide>> = {
+  youtube: {
+    purpose: 'Sync your YouTube playlists: their videos become records to find, buy or attach audio for.',
+    trust: [
+      'You sign in on Google\'s own page, in your web browser. XJ Selector never sees your password.',
+      'Read-only: XJ Selector reads your playlists and never changes anything on your YouTube account.',
+      'What it reads stays on this computer. XJ Selector has no servers of its own.',
+      'Disconnect removes XJ Selector\'s access to your account.',
+    ],
+    steps: [
+      'Press Connect: your web browser opens Google\'s sign-in page.',
+      'Choose your Google account and allow XJ Selector to "View your YouTube account".',
+      'Come back to XJ Selector and tick the playlists to sync below.',
+    ],
+  },
+}
+
+/** The guide for a card: the setup steps for a client of the user's own, or the short version for XJ Music's. */
+export function guideFor(state: ConnectionState): ProviderGuide {
+  const { provider } = state
+  if (state.builtIn && provider !== 'beatport') return BUILT_IN_GUIDES[provider] ?? PROVIDER_GUIDES[provider]
+  return PROVIDER_GUIDES[provider]
+}
+
 export function renderStep(step: string, redirectUri: string | undefined): string {
   return step.replace('{redirect}', redirectUri ?? '(shown above once available)')
 }
@@ -92,8 +117,9 @@ export function renderStep(step: string, redirectUri: string | undefined): strin
  * Extra advice under a connection error, for failures whose usual cause is a setting on the
  * provider's side that the error text from the main process cannot know about.
  */
-export function errorHint(provider: ConnectionProvider, error: string | undefined): string | undefined {
-  if (!error) return undefined
+export function errorHint(provider: ConnectionProvider, error: string | undefined, builtIn = false): string | undefined {
+  // The hints below are about settings in the user's own developer app; XJ Music's client has none for them to change.
+  if (!error || builtIn) return undefined
   // A Google project left in "Testing" loses its grant every 7 days; the main process can only
   // report that the sign-in expired, which reads like a one-off unless the cause is named.
   if (provider === 'youtube' && /expired|revoked/i.test(error)) {

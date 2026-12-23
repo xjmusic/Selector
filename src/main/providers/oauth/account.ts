@@ -45,6 +45,8 @@ export interface OAuthAccountDeps {
   now?: () => number
   /** The provider rejected the stored grant and it has been dropped; the UI should stop showing "connected". */
   onGrantLost?(): void
+  /** XJ Music's own client (see builtIn.ts), used when the user has not configured one of their own. */
+  builtInClient?: ProviderConfig
 }
 
 /** Refresh this long before the stated expiry, so a token never dies mid-request. */
@@ -90,7 +92,17 @@ export class OAuthAccount {
     return `${this.spec.provider}.${name}`
   }
 
+  /** The user's own client if they set one up (it keeps working), else XJ Music's built-in one, if this build has it. */
   async config(): Promise<ProviderConfig | undefined> {
+    return (await this.ownConfig()) ?? this.deps.builtInClient
+  }
+
+  /** True when sign-in uses XJ Music's client, so there is nothing for the user to set up. */
+  async usesBuiltInClient(): Promise<boolean> {
+    return this.deps.builtInClient !== undefined && (await this.ownConfig()) === undefined
+  }
+
+  private async ownConfig(): Promise<ProviderConfig | undefined> {
     const clientId = await this.deps.secrets.get(this.key('clientId'))
     if (!clientId) return undefined
     const clientSecret = await this.deps.secrets.get(this.key('clientSecret'))

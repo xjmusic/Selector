@@ -335,7 +335,9 @@ export interface ConnectionState {
   configured: boolean
   connected: boolean
   accountName?: string
-  /** Client id currently configured (never the secret). */
+  /** Spotify/YouTube: signs in with XJ Music's own OAuth client, so there is nothing to set up. */
+  builtIn?: boolean
+  /** Client id currently configured by the user (never the secret; absent for the built-in client). */
   clientId?: string
   /** Redirect URI the user must register in their developer app. */
   redirectUri?: string

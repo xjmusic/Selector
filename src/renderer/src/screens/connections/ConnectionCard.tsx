@@ -4,7 +4,7 @@ import { PROVIDER_LABEL, useLibrary } from '@renderer/state/library'
 import { attempt, toast } from '@renderer/state/toasts'
 import { Icon } from '@renderer/components/Icon'
 import { ProviderIcon } from '@renderer/components/badges'
-import { PROVIDER_GUIDES, errorHint, renderStep } from './instructions'
+import { errorHint, guideFor, renderStep } from './instructions'
 
 const isSyncProvider = (provider: ConnectionProvider): provider is SyncProvider => provider !== 'beatport'
 
@@ -17,10 +17,11 @@ function StatePill({ state }: { state: ConnectionState }) {
 
 export function ConnectionCard({ state }: { state: ConnectionState }) {
   const provider = state.provider
-  const guide = PROVIDER_GUIDES[provider]
+  const guide = guideFor(state)
   const name = PROVIDER_LABEL[provider]
-  const needsClient = isSyncProvider(provider)
-  const needsSecret = provider === 'youtube'
+  // XJ Music's own client (state.builtIn) leaves nothing to set up: no client id, secret or redirect URI.
+  const needsClient = isSyncProvider(provider) && !state.builtIn
+  const needsSecret = needsClient && provider === 'youtube'
   const setConnections = useLibrary((s) => s.setConnections)
 
   const [clientId, setClientId] = useState(state.clientId ?? '')
@@ -40,7 +41,7 @@ export function ConnectionCard({ state }: { state: ConnectionState }) {
   const connect = async (): Promise<void> => {
     setBusy('connect')
     try {
-      if (isSyncProvider(provider) && (dirty || !state.configured)) {
+      if (isSyncProvider(provider) && needsClient && (dirty || !state.configured)) {
         const configured = await attempt(`Could not save the ${name} client`, () =>
           window.selector.connections.configure(provider, {
             clientId: trimmedId,
@@ -81,7 +82,7 @@ export function ConnectionCard({ state }: { state: ConnectionState }) {
   }
 
   const consoleUrl = guide.consoleUrl
-  const hint = errorHint(provider, state.error)
+  const hint = errorHint(provider, state.error, state.builtIn === true)
 
   return (
     <section className="panel connection-card" aria-label={name}>
