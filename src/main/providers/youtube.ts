@@ -106,6 +106,27 @@ export function parseIsoDurationMs(text: unknown): number | undefined {
   return total > 0 ? Math.round(total * 1000) : undefined
 }
 
+/** The videos resource's category for music, the same in every region. */
+const MUSIC_CATEGORY = '10'
+/** How many videos of a playlist decide whether it is a music playlist. */
+const SAMPLE_SIZE = 10
+/** A playlist counts as music when at least one in this many sampled videos is. */
+const MUSIC_SHARE_DIVISOR = 3
+const SAMPLE_CONCURRENCY = 6
+
+export const LIKED_SONGS_NAME = 'Liked songs'
+
+/** The likes playlist is "LL" (older accounts: "LL" + the channel id's tail); playlists the user made start with "PL". */
+const isLikesId = (remoteId: string): boolean => remoteId.startsWith('LL')
+
+const isDeadGrant = (error: unknown): boolean =>
+  error instanceof ProviderError && (error.kind === 'auth-expired' || error.kind === 'not-connected')
+
+interface VideoDetails {
+  durationMs?: number
+  categoryId?: string
+}
+
 export interface YoutubeDeps {
   fetch: FetchLike
   accessToken(forceRefresh: boolean): Promise<string>
@@ -118,6 +139,8 @@ export class YoutubeClient implements AccountSource {
   readonly provider = 'youtube' as const
   readonly label = 'YouTube'
   private readonly api: ApiClient
+  /** Whether each playlist is music, remembered until its item count changes, so relisting costs no quota. */
+  private readonly judged = new Map<string, { trackCount: number | undefined; music: boolean }>()
 
   constructor(private readonly deps: YoutubeDeps) {
     this.api = new ApiClient({
@@ -172,40 +195,123 @@ export class YoutubeClient implements AccountSource {
 
   async listPlaylists(): Promise<RemotePlaylistInfo[]> {
     const raw = await this.pages('playlists', { part: 'snippet,contentDetails', mine: 'true' })
-    return raw.map(mapYoutubePlaylist).filter((playlist): playlist is RemotePlaylistInfo => playlist !== undefined)
+    const playlists = raw.map(mapYoutubePlaylist).filter((playlist): playlist is RemotePlaylistInfo => playlist !== undefined)
+    const liked = await this.likedSongs()
+    const music = await this.onlyMusic(playlists)
+    return liked ? [liked, ...music] : music
+  }
+
+  /**
+   * The account's likes, offered as one more playlist. The API has no "liked
+   * songs" list (YouTube Music's own is not exposed); it has every liked
+   * video, which listTracks narrows to the Music category.
+   */
+  private async likedSongs(): Promise<RemotePlaylistInfo | undefined> {
+    try {
+      const body = await this.api.getJson(this.url('channels', { part: 'snippet,contentDetails', mine: 'true' }))
+      const channel: unknown = isObject(body) ? listOf(body.items)[0] : undefined
+      if (!isObject(channel) || !isObject(channel.contentDetails)) return undefined
+      const related = channel.contentDetails.relatedPlaylists
+      const remoteId = isObject(related) ? textOf(related.likes) : undefined
+      if (!remoteId || !isLikesId(remoteId)) return undefined
+      const owner = isObject(channel.snippet) ? textOf(channel.snippet.title) : undefined
+      return { remoteId, name: LIKED_SONGS_NAME, ...(owner ? { owner } : {}), url: 'https://music.youtube.com/playlist?list=LM' }
+    } catch (error) {
+      if (isDeadGrant(error)) throw error
+      return undefined
+    }
+  }
+
+  /**
+   * Drops the playlists that are not music (tutorials, talks, gaming), judged
+   * by the Music category of the first few videos of each. Costs one
+   * playlistItems call per playlist not judged before, plus one videos call per
+   * five of them. A playlist that cannot be judged (empty, or the lookup
+   * failed) stays: hiding a music playlist is worse than showing a video one.
+   */
+  private async onlyMusic(playlists: RemotePlaylistInfo[]): Promise<RemotePlaylistInfo[]> {
+    const samples = new Map<string, string[]>()
+    const unjudged = playlists.filter((playlist) => {
+      const known = this.judged.get(playlist.remoteId)
+      return !(known && known.trackCount === playlist.trackCount)
+    })
+    try {
+      for (let start = 0; start < unjudged.length; start += SAMPLE_CONCURRENCY) {
+        await Promise.all(
+          unjudged.slice(start, start + SAMPLE_CONCURRENCY).map(async (playlist) => {
+            if (playlist.trackCount === 0) return
+            try {
+              const body = await this.api.getJson(
+                this.url('playlistItems', { part: 'snippet,contentDetails,status', playlistId: playlist.remoteId, maxResults: String(PAGE) }),
+              )
+              const tracks = (isObject(body) ? listOf(body.items) : []).map(mapYoutubeItem).filter((track) => track !== undefined)
+              samples.set(playlist.remoteId, [...new Set(tracks.map((track) => track.trackId))].slice(0, SAMPLE_SIZE))
+            } catch (error) {
+              if (isDeadGrant(error)) throw error
+            }
+          }),
+        )
+      }
+      const details = await this.videoDetails([...new Set([...samples.values()].flat())], 'snippet')
+      for (const playlist of unjudged) {
+        const categories = (samples.get(playlist.remoteId) ?? []).map((id) => details.get(id)?.categoryId).filter((category) => category !== undefined)
+        if (categories.length === 0) continue
+        const musicCount = categories.filter((category) => category === MUSIC_CATEGORY).length
+        this.judged.set(playlist.remoteId, { trackCount: playlist.trackCount, music: musicCount * MUSIC_SHARE_DIVISOR >= categories.length })
+      }
+    } catch (error) {
+      if (isDeadGrant(error)) throw error
+    }
+    return playlists.filter((playlist) => this.judged.get(playlist.remoteId)?.music !== false)
   }
 
   async listTracks(remoteId: string): Promise<RemoteTrack[]> {
     const raw = await this.pages('playlistItems', { part: 'snippet,contentDetails,status', playlistId: remoteId })
     const tracks = raw.map(mapYoutubeItem).filter((track): track is RemoteTrack => track !== undefined)
+    if (isLikesId(remoteId)) {
+      // Likes hold every liked video; without the categories there is no telling the songs apart, so a failure here fails the sync.
+      const details = await this.videoDetails([...new Set(tracks.map((track) => track.trackId))], 'snippet,contentDetails')
+      const songs = tracks.filter((track) => details.get(track.trackId)?.categoryId === MUSIC_CATEGORY)
+      for (const track of songs) {
+        const durationMs = details.get(track.trackId)?.durationMs
+        if (durationMs !== undefined) track.durationMs = durationMs
+      }
+      return songs
+    }
     await this.addDurations(tracks)
     return tracks
   }
 
+  /** videos.list, 50 ids per call for one quota unit: the duration (part contentDetails) and category (part snippet) of each video. */
+  private async videoDetails(ids: string[], part: string): Promise<Map<string, VideoDetails>> {
+    const details = new Map<string, VideoDetails>()
+    for (let start = 0; start < ids.length; start += PAGE) {
+      const body = await this.api.getJson(this.url('videos', { part, id: ids.slice(start, start + PAGE).join(','), maxResults: String(PAGE) }))
+      for (const video of isObject(body) ? listOf(body.items) : []) {
+        if (!isObject(video) || typeof video.id !== 'string') continue
+        const durationMs = isObject(video.contentDetails) ? parseIsoDurationMs(video.contentDetails.duration) : undefined
+        const categoryId = isObject(video.snippet) ? textOf(video.snippet.categoryId) : undefined
+        details.set(video.id, { ...(durationMs !== undefined ? { durationMs } : {}), ...(categoryId ? { categoryId } : {}) })
+      }
+    }
+    return details
+  }
+
   /**
-   * playlistItems carries no duration; videos.list does, 50 ids per call for
-   * one quota unit. The duration only helps the human recognise the right
-   * Beatport result, so a failure here must not fail the sync.
+   * playlistItems carries no duration; videos.list does. The duration only
+   * helps the human recognise the right Beatport result, so a failure here
+   * must not fail the sync.
    */
   private async addDurations(tracks: RemoteTrack[]): Promise<void> {
-    const byId = new Map<string, RemoteTrack[]>()
-    for (const track of tracks) byId.set(track.trackId, [...(byId.get(track.trackId) ?? []), track])
-    const ids = [...byId.keys()]
     try {
-      for (let start = 0; start < ids.length; start += PAGE) {
-        const body = await this.api.getJson(
-          this.url('videos', { part: 'contentDetails', id: ids.slice(start, start + PAGE).join(','), maxResults: String(PAGE) }),
-        )
-        for (const video of isObject(body) ? listOf(body.items) : []) {
-          if (!isObject(video) || typeof video.id !== 'string' || !isObject(video.contentDetails)) continue
-          const durationMs = parseIsoDurationMs(video.contentDetails.duration)
-          if (durationMs === undefined) continue
-          for (const track of byId.get(video.id) ?? []) track.durationMs = durationMs
-        }
+      const details = await this.videoDetails([...new Set(tracks.map((track) => track.trackId))], 'contentDetails')
+      for (const track of tracks) {
+        const durationMs = details.get(track.trackId)?.durationMs
+        if (durationMs !== undefined) track.durationMs = durationMs
       }
     } catch (error) {
       // A dead grant must still surface; anything else just leaves durations blank.
-      if (error instanceof ProviderError && (error.kind === 'auth-expired' || error.kind === 'not-connected')) throw error
+      if (isDeadGrant(error)) throw error
     }
   }
 }

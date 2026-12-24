@@ -49,7 +49,7 @@ export const PROVIDER_GUIDES: Record<ConnectionProvider, ProviderGuide> = {
     ],
   },
   youtube: {
-    purpose: 'Read your YouTube playlists so their videos become records to find audio for.',
+    purpose: 'Read your YouTube Music playlists and liked songs so their tracks become records to find audio for.',
     consoleUrl: 'https://console.cloud.google.com/apis/credentials',
     consoleLabel: 'Open the Google Cloud console',
     steps: [
@@ -87,10 +87,10 @@ export const PROVIDER_GUIDES: Record<ConnectionProvider, ProviderGuide> = {
 /** Cards for a service that signs in with XJ Music's own client (ConnectionState.builtIn): nothing to set up. */
 const BUILT_IN_GUIDES: Partial<Record<SyncProvider, ProviderGuide>> = {
   youtube: {
-    purpose: 'Sync your YouTube playlists: their videos become records to find, buy or attach audio for.',
+    purpose: 'Sync your YouTube Music playlists and liked songs: their tracks become records to find, buy or attach audio for.',
     trust: [
       'You sign in on Google\'s own page, in your web browser. XJ Selector never sees your password.',
-      'Read-only: XJ Selector reads your playlists and never changes anything on your YouTube account.',
+      'Read-only: XJ Selector reads your music playlists and liked songs, and never changes anything on your YouTube account.',
       'What it reads stays on this computer. XJ Selector has no servers of its own.',
       'Disconnect removes XJ Selector\'s access to your account.',
     ],
