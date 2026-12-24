@@ -12,23 +12,25 @@ export interface ProviderGuide {
   trust?: string[]
 }
 
-const SYNC_PROVIDERS: readonly SyncProvider[] = ['spotify', 'youtube']
-
 /**
- * Spotify and YouTube need an OAuth client, and XJ Selector has no official one yet: Spotify only grants
- * a public app to large organisations, and Google must verify XJ Music's app before it can serve the public.
- * Asking each DJ to create a developer app of their own is not a consumer experience, so those cards are
- * hidden, except for someone who already set one up: their sync keeps working and they can still disconnect.
+ * YouTube and Beatport are for everyone. Spotify only grants a public app to large organisations, and asking
+ * each DJ to create a developer app of their own is not a consumer experience, so its card is hidden, except
+ * for someone who already set one up: their sync keeps working and they can still disconnect.
  */
 export function visibleProviders(connections: ConnectionsState): ConnectionProvider[] {
-  const kept = SYNC_PROVIDERS.filter((provider) => connections[provider].configured || connections[provider].connected)
-  return [...kept, 'beatport']
+  const { spotify } = connections
+  return [...(spotify.configured || spotify.connected ? (['spotify'] as const) : []), 'youtube', 'beatport']
 }
 
 /**
- * XJ Selector ships without OAuth clients of its own, so Spotify and YouTube need a
- * personal developer app; these are the exact steps on each service. Only people who
- * already set one up still see those cards (see `visibleProviders`).
+ * YouTube in a build made without XJ Music's client (a build from source, usually) and with none of the user's
+ * own: there is nothing to sign in with, so the card says so instead of asking for a developer app.
+ */
+export const isUnavailable = (state: ConnectionState): boolean => state.provider === 'youtube' && !state.configured && !state.builtIn
+
+/**
+ * The setup steps for a developer app of the user's own, on each service. Only people who already set one up
+ * see them (see `visibleProviders` and `isUnavailable`).
  */
 export const PROVIDER_GUIDES: Record<ConnectionProvider, ProviderGuide> = {
   spotify: {
@@ -105,7 +107,7 @@ const BUILT_IN_GUIDES: Partial<Record<SyncProvider, ProviderGuide>> = {
 /** The guide for a card: the setup steps for a client of the user's own, or the short version for XJ Music's. */
 export function guideFor(state: ConnectionState): ProviderGuide {
   const { provider } = state
-  if (state.builtIn && provider !== 'beatport') return BUILT_IN_GUIDES[provider] ?? PROVIDER_GUIDES[provider]
+  if ((state.builtIn || isUnavailable(state)) && provider !== 'beatport') return BUILT_IN_GUIDES[provider] ?? PROVIDER_GUIDES[provider]
   return PROVIDER_GUIDES[provider]
 }
 

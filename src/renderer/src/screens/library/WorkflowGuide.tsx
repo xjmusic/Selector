@@ -80,7 +80,7 @@ export function WorkflowGuide({ onImportFiles, onImportFolder }: Props) {
         </ol>
 
         <p className="guide-services">
-          Buying as you go? Connect Beatport to find and buy each track without leaving your library.{' '}
+          Playlists on YouTube Music? Connect YouTube to bring them in, and Beatport to find and buy each track.{' '}
           <button type="button" className="guide-link" onClick={() => go('connections')}>
             Connect services
           </button>

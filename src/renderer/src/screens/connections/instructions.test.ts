@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ConnectionProvider, ConnectionState, ConnectionsState } from '@shared/types'
-import { PROVIDER_GUIDES, errorHint, guideFor, renderStep, visibleProviders } from './instructions'
+import { PROVIDER_GUIDES, errorHint, guideFor, isUnavailable, renderStep, visibleProviders } from './instructions'
 
 describe('provider setup guides', () => {
   it('tells YouTube users to publish the app, because a project in Testing loses its grant every 7 days', () => {
@@ -67,13 +67,20 @@ describe('visibleProviders', () => {
     ...over,
   })
 
-  it('shows a new user only Beatport: no one is asked to create a developer app', () => {
-    expect(visibleProviders(all())).toEqual(['beatport'])
+  it('shows everyone YouTube and Beatport, and hides Spotify, which has no official app', () => {
+    expect(visibleProviders(all())).toEqual(['youtube', 'beatport'])
   })
 
-  it('keeps Spotify or YouTube for someone who already set it up, so their sync keeps working', () => {
-    expect(visibleProviders(all({ youtube: state('youtube', { configured: true }) }))).toEqual(['youtube', 'beatport'])
-    expect(visibleProviders(all({ spotify: state('spotify', { configured: true, connected: true }) }))).toEqual(['spotify', 'beatport'])
+  it('keeps Spotify for someone who already set it up, so their sync keeps working', () => {
+    expect(visibleProviders(all({ spotify: state('spotify', { configured: true, connected: true }) }))).toEqual(['spotify', 'youtube', 'beatport'])
+  })
+
+  it('calls YouTube unavailable only when there is no client at all, and never asks for a developer app then', () => {
+    expect(isUnavailable(state('youtube'))).toBe(true)
+    expect(isUnavailable(state('youtube', { configured: true, builtIn: true }))).toBe(false)
+    expect(isUnavailable(state('youtube', { configured: true }))).toBe(false)
+    expect(isUnavailable(state('spotify'))).toBe(false)
+    expect(guideFor(state('youtube')).consoleUrl).toBeUndefined()
   })
 })
 

@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { defineConfig } from 'electron-vite'
+import { defineConfig, loadEnv } from 'electron-vite'
 import type { Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { parseEdition, parseStore } from './src/shared/edition'
@@ -23,6 +23,11 @@ const edition = parseEdition(process.env.SELECTOR_EDITION)
 const store = parseStore(process.env.SELECTOR_STORE)
 const signalKey = (process.env.SELECTOR_SIGNAL_KEY ?? '').trim()
 if (signalKey.length > 200 || /\s/.test(signalKey)) throw new Error('SELECTOR_SIGNAL_KEY must be one word of at most 200 characters (or unset).')
+
+// YouTube is offered to everyone, so a store build without XJ Music's client would ship a card that cannot connect.
+if (store && !loadEnv('production', __dirname).MAIN_VITE_YOUTUBE_CLIENT_SECRET?.trim()) {
+  console.warn(`\nWARNING: this ${store} build has no MAIN_VITE_YOUTUBE_CLIENT_SECRET, so YouTube cannot connect in it.\n`)
+}
 
 // The same three constants in the main process, the preload and the renderer.
 const define = {

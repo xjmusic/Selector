@@ -1,10 +1,9 @@
 import type { SyncProvider } from '@shared/types'
 import { PROVIDER_LABEL, useLibrary } from '@renderer/state/library'
 import { ConnectionCard } from './ConnectionCard'
-import { visibleProviders } from './instructions'
+import { isUnavailable, visibleProviders } from './instructions'
 import { RemotePlaylists } from './RemotePlaylists'
 import './connections.css'
-
 
 export function ConnectionsScreen() {
   const connections = useLibrary((s) => s.connections)
@@ -29,7 +28,7 @@ export function ConnectionsScreen() {
   }
 
   const providers = visibleProviders(connections)
-  const syncProviders = providers.filter((p): p is SyncProvider => p !== 'beatport')
+  const syncProviders = providers.filter((p): p is SyncProvider => p !== 'beatport' && !isUnavailable(connections[p]))
   const connectedSync = syncProviders.filter((p) => connections[p].connected)
   const syncNames = syncProviders.map((p) => PROVIDER_LABEL[p]).join(' or ')
 
