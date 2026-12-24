@@ -31,9 +31,6 @@
     "dist:demo": "node scripts/dist-edition.mjs demo",
     "dist:demo:dir": "node scripts/dist-edition.mjs demo --dir"
   },
-  "dependencies": {
-    "yauzl": "3.4.0"
-  },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "@types/react": "^19.0.0",
@@ -48,6 +45,7 @@
     "typescript": "^7.0.2",
     "vite": "^8.4.2",
     "vitest": "^5.1.2",
+    "yauzl": "3.4.0",
     "zustand": "^5.1.0"
   }
 }

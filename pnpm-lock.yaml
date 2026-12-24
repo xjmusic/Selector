@@ -7,10 +7,6 @@ settings:
 importers:
 
   .:
-    dependencies:
-      yauzl:
-        specifier: 3.4.0
-        version: 3.4.0
     devDependencies:
       '@types/node':
         specifier: ^22.10.0
@@ -51,6 +47,9 @@ importers:
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@22.20.8)(vite@8.4.2(@types/node@22.20.8)(jiti@2.7.0))
+      yauzl:
+        specifier: 3.4.0
+        version: 3.4.0
       zustand:
         specifier: ^5.1.0
         version: 5.1.0(@types/react@19.3.3)(react@19.3.1)
