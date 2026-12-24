@@ -335,7 +335,9 @@ export interface ConnectionState {
   configured: boolean
   connected: boolean
   accountName?: string
-  /** Client id currently configured (never the secret). */
+  /** Spotify/YouTube: signs in with XJ Music's own OAuth client, so there is nothing to set up. */
+  builtIn?: boolean
+  /** Client id currently configured by the user (never the secret; absent for the built-in client). */
   clientId?: string
   /** Redirect URI the user must register in their developer app. */
   redirectUri?: string
@@ -790,7 +792,7 @@ export interface LogEntry {
 
 export type AcquireStage =
   | 'searching' // Beatport window opened on the search for this record
-  | 'awaiting-purchase' // waiting for the human to confirm the purchase
+  | 'awaiting-purchase' // waiting for the human to buy the track and start its download
   | 'downloading'
   | 'imported'
   | 'cancelled'

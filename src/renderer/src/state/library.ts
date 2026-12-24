@@ -138,12 +138,21 @@ export function applyEvent<T extends LibraryData>(state: T, event: AppEvent): T 
   }
 }
 
+let explainedDownload = false
+
 function announce(event: AppEvent, state: LibraryData): void {
   if (event.type === 'acquire-status') {
     const { stage, message, recordId } = event.status
     const title = state.library.records.find((r) => r.id === recordId)?.title ?? 'record'
     if (stage === 'imported') toast.success(`Downloaded "${title}"`)
+    else if (stage === 'awaiting-purchase' && message && !explainedDownload) {
+      // Once per run is enough: after that the row itself says what to do.
+      explainedDownload = true
+      toast.info(message)
+    }
     else if (stage === 'error') toast.error(`Beatport: ${message ?? `could not acquire "${title}"`}`)
+  } else if (event.type === 'acquire-notice') {
+    toast.info(`Beatport: ${event.message}`)
   } else if (event.type === 'sync-progress') {
     const { stage, message, newRecords, provider } = event.progress
     if (stage === 'error') toast.error(`Sync (${provider}): ${message ?? 'failed'}`)

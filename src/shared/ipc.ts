@@ -114,6 +114,8 @@ export type AppEvent =
   | { type: 'settings-changed'; settings: Settings }
   | { type: 'sync-progress'; progress: SyncProgress }
   | { type: 'acquire-status'; status: AcquireStatus }
+  /** About a Beatport download that belongs to no single record (a zip whose tracks matched nothing). */
+  | { type: 'acquire-notice'; message: string }
   | { type: 'import-progress'; progress: ImportProgress }
   /** An item of the application menu that the renderer carries out. */
   | { type: 'menu-command'; command: MenuCommand }

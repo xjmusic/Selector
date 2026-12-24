@@ -219,6 +219,16 @@
   color: var(--accent-text);
 }
 
+/* The one label that is an instruction: shown whole, on two lines (the row is 47px tall, see ROW_HEIGHT). */
+.acquire-label-steps {
+  line-height: 1.2;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
 .acquire .btn {
   height: 18px;
   padding: 0 var(--space-2);

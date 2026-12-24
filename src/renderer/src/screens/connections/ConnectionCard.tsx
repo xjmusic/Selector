@@ -4,23 +4,26 @@ import { PROVIDER_LABEL, useLibrary } from '@renderer/state/library'
 import { attempt, toast } from '@renderer/state/toasts'
 import { Icon } from '@renderer/components/Icon'
 import { ProviderIcon } from '@renderer/components/badges'
-import { PROVIDER_GUIDES, errorHint, renderStep } from './instructions'
+import { errorHint, guideFor, isUnavailable, renderStep } from './instructions'
 
 const isSyncProvider = (provider: ConnectionProvider): provider is SyncProvider => provider !== 'beatport'
 
 function StatePill({ state }: { state: ConnectionState }) {
   if (state.connected) return <span className="pill pill-dot pill-ok">Connected</span>
   if (state.error) return <span className="pill pill-dot pill-danger">Error</span>
+  if (isUnavailable(state)) return <span className="pill pill-dot">Not available</span>
   if (!state.configured) return <span className="pill pill-dot">Needs setup</span>
   return <span className="pill pill-dot pill-warn">Not connected</span>
 }
 
 export function ConnectionCard({ state }: { state: ConnectionState }) {
   const provider = state.provider
-  const guide = PROVIDER_GUIDES[provider]
+  const guide = guideFor(state)
   const name = PROVIDER_LABEL[provider]
-  const needsClient = isSyncProvider(provider)
-  const needsSecret = provider === 'youtube'
+  // XJ Music's own client (state.builtIn) leaves nothing to set up: no client id, secret or redirect URI.
+  const unavailable = isUnavailable(state)
+  const needsClient = isSyncProvider(provider) && !state.builtIn && !unavailable
+  const needsSecret = needsClient && provider === 'youtube'
   const setConnections = useLibrary((s) => s.setConnections)
 
   const [clientId, setClientId] = useState(state.clientId ?? '')
@@ -40,7 +43,7 @@ export function ConnectionCard({ state }: { state: ConnectionState }) {
   const connect = async (): Promise<void> => {
     setBusy('connect')
     try {
-      if (isSyncProvider(provider) && (dirty || !state.configured)) {
+      if (isSyncProvider(provider) && needsClient && (dirty || !state.configured)) {
         const configured = await attempt(`Could not save the ${name} client`, () =>
           window.selector.connections.configure(provider, {
             clientId: trimmedId,
@@ -81,7 +84,7 @@ export function ConnectionCard({ state }: { state: ConnectionState }) {
   }
 
   const consoleUrl = guide.consoleUrl
-  const hint = errorHint(provider, state.error)
+  const hint = errorHint(provider, state.error, state.builtIn === true)
 
   return (
     <section className="panel connection-card" aria-label={name}>
@@ -93,6 +96,16 @@ export function ConnectionCard({ state }: { state: ConnectionState }) {
       </div>
       <div className="panel-body col gap-4">
         <p className="muted">{guide.purpose}</p>
+
+        {unavailable && <p>This copy of XJ Selector was built without {name} sign-in, so it cannot connect.</p>}
+
+        {guide.trust && !unavailable && (
+          <ul className="connection-trust" aria-label={`How your ${name} sign-in is handled`}>
+            {guide.trust.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        )}
 
         {state.connected && (
           <p>
@@ -162,7 +175,7 @@ export function ConnectionCard({ state }: { state: ConnectionState }) {
               {busy === 'disconnect' && <span className="spinner" />} Disconnect
             </button>
           ) : (
-            <button type="button" className="btn btn-primary" onClick={() => void connect()} disabled={busy !== null || !credentialsReady}>
+            <button type="button" className="btn btn-primary" onClick={() => void connect()} disabled={busy !== null || unavailable || !credentialsReady}>
               {busy === 'connect' && <span className="spinner" />} {busy === 'connect' ? 'Waiting for sign-in…' : 'Connect'}
             </button>
           )}
@@ -177,16 +190,18 @@ export function ConnectionCard({ state }: { state: ConnectionState }) {
           )}
         </div>
 
-        <details className="instructions" open={!state.connected && !state.configured}>
-          <summary>{needsClient ? `How to create the ${name} developer app` : 'How it works'}</summary>
-          <ol>
-            {guide.steps.map((step) => (
-              <li key={step} className="selectable">
-                {renderStep(step, state.redirectUri)}
-              </li>
-            ))}
-          </ol>
-        </details>
+        {!unavailable && (
+          <details className="instructions" open={!state.connected && !state.configured}>
+            <summary>{needsClient ? `How to create the ${name} developer app` : 'How it works'}</summary>
+            <ol>
+              {guide.steps.map((step) => (
+                <li key={step} className="selectable">
+                  {renderStep(step, state.redirectUri)}
+                </li>
+              ))}
+            </ol>
+          </details>
+        )}
       </div>
     </section>
   )

@@ -57,6 +57,23 @@ export function isBeatportUrl(url: string): boolean {
   return host !== undefined && hostWithin(host, BEATPORT_DOMAIN)
 }
 
+/**
+ * The title of a window showing `url`. The window has no address bar of its own, and the title bar is
+ * drawn by the operating system, so a page cannot fake it: putting the real host there is how someone
+ * signing in can check they are on Beatport (or PayPal during a checkout) and not somewhere else.
+ */
+export function addressTitle(url: string): string {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return 'Beatport — XJ Selector'
+  }
+  if (parsed.protocol === 'https:') return `🔒 ${parsed.hostname.toLowerCase()} — XJ Selector`
+  if (parsed.protocol === 'http:') return `Not secure: ${parsed.hostname.toLowerCase()} — XJ Selector`
+  return 'Beatport — XJ Selector'
+}
+
 /** True for URLs that may be handed to the OS browser when the window refuses them. */
 export const isExternallyOpenable = (url: string): boolean => /^https?:\/\//i.test(url)
 
@@ -94,6 +111,33 @@ export function downloadNameMatches(fileName: string, record: { title: string; a
   const wanted = [record.title, ...record.artists].flatMap(significantWords)
   if (inName.size === 0 || wanted.length === 0) return true
   return wanted.some((word) => inName.has(word))
+}
+
+/**
+ * The one record a downloaded file plainly is, or undefined. Stronger than
+ * `downloadNameMatches`, because here nobody pointed at a record first: the
+ * file name must hold every significant word of the title, and either the
+ * title has two such words or the name also holds one of the artists. Among
+ * several such records the one sharing the most words wins; a tie is nobody's.
+ */
+export function matchDownload<T extends { title: string; artists: readonly string[] }>(fileName: string, records: readonly T[]): T | undefined {
+  const inName = new Set(significantWords(fileName.replace(/\.[^.]*$/, '')))
+  let best: T | undefined
+  let bestScore = 0
+  let tied = false
+  for (const record of records) {
+    const title = new Set(significantWords(record.title))
+    if (title.size === 0 || ![...title].every((word) => inName.has(word))) continue
+    const artistHits = new Set(record.artists.flatMap(significantWords).filter((word) => inName.has(word))).size
+    if (title.size < 2 && artistHits === 0) continue
+    const score = title.size + artistHits
+    if (score > bestScore) {
+      best = record
+      bestScore = score
+      tied = false
+    } else if (score === bestScore) tied = true
+  }
+  return tied ? undefined : best
 }
 
 export interface CookieLike {

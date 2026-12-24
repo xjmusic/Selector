@@ -69,8 +69,9 @@ export const ROW_HEIGHT = 47
 const WINDOW_FROM_ROWS = 120
 
 const ACQUIRE_LABEL: Partial<Record<AcquireStatus['stage'], string>> = {
-  searching: 'Searching Beatport',
-  'awaiting-purchase': 'Waiting for your purchase',
+  searching: 'Opening Beatport',
+  // The next step, not the state: buying a track on Beatport does not download it, and the download is what is waited for.
+  'awaiting-purchase': 'Buy and download it in Beatport',
   downloading: 'Downloading',
 }
 
@@ -81,12 +82,12 @@ function AcquireCell({ status, onCancel }: { status: AcquireStatus; onCancel(): 
   return (
     <div className="acquire" role="status">
       <div className="acquire-line">
-        <span className="acquire-label truncate" title={status.message ?? label}>
+        <span className={`acquire-label${status.stage === 'awaiting-purchase' ? ' acquire-label-steps' : ' truncate'}`} title={status.message ?? label}>
           {label}
           {downloading && <span className="num"> {percent}%</span>}
         </span>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={onCancel}>
-          Cancel
+        <button type="button" className="btn btn-ghost btn-sm" onClick={onCancel} title="Cancel" aria-label="Cancel">
+          ✕
         </button>
       </div>
       <div

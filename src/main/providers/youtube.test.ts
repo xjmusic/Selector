@@ -129,7 +129,7 @@ describe('YoutubeClient', () => {
 
   it('pages through my playlists with page tokens', async () => {
     const h = harness((url) => {
-      expect(url.pathname).toBe('/youtube/v3/playlists')
+      if (url.pathname !== '/youtube/v3/playlists') return jsonResponse(200, { items: [] })
       expect(url.searchParams.get('mine')).toBe('true')
       expect(url.searchParams.get('maxResults')).toBe('50')
       const token = url.searchParams.get('pageToken')
@@ -138,7 +138,81 @@ describe('YoutubeClient', () => {
       return jsonResponse(200, { items: [{ id: 'PL3', snippet: { title: 'Three' } }] })
     })
     expect((await h.client.listPlaylists()).map((p) => p.remoteId)).toEqual(['PL1', 'PL2', 'PL3'])
-    expect(h.calls).toHaveLength(3)
+    expect(h.calls.filter((call) => new URL(call.url).pathname.endsWith('/playlists'))).toHaveLength(3)
+  })
+
+  /** An account with a music playlist, a tutorials playlist, a mixed one, an empty one, and likes. */
+  const account = (overrides: { videos?: () => ReturnType<typeof jsonResponse> } = {}) =>
+    harness((url) => {
+      const resource = url.pathname.split('/').pop()
+      if (resource === 'channels') {
+        return jsonResponse(200, { items: [{ id: 'UC1', snippet: { title: 'Nick' }, contentDetails: { relatedPlaylists: { likes: 'LL' } } }] })
+      }
+      if (resource === 'playlists') {
+        return jsonResponse(200, {
+          items: [
+            { id: 'PLmusic', snippet: { title: 'Warm up' }, contentDetails: { itemCount: 2 } },
+            { id: 'PLtalks', snippet: { title: 'Tutorials' }, contentDetails: { itemCount: 3 } },
+            { id: 'PLmixed', snippet: { title: 'Mixed' }, contentDetails: { itemCount: 3 } },
+            { id: 'PLempty', snippet: { title: 'New' }, contentDetails: { itemCount: 0 } },
+          ],
+        })
+      }
+      if (resource === 'playlistItems') {
+        const ids = { PLmusic: ['m1', 'm2'], PLtalks: ['t1', 't2', 't3'], PLmixed: ['m1', 't1', 't2'], LL: ['t1', 'm1', 'm2'] }[url.searchParams.get('playlistId') ?? ''] ?? []
+        return jsonResponse(200, { items: ids.map((id) => item(id, `A - ${id}`, 'A')) })
+      }
+      if (overrides.videos) return overrides.videos()
+      return jsonResponse(200, {
+        items: (url.searchParams.get('id') ?? '').split(',').map((id) => ({
+          id,
+          snippet: { categoryId: id.startsWith('m') ? '10' : '27' },
+          contentDetails: { duration: 'PT3M' },
+        })),
+      })
+    })
+
+  it('lists liked songs first and leaves out playlists that are not music', async () => {
+    const h = account()
+    const playlists = await h.client.listPlaylists()
+    expect(playlists.map((p) => [p.remoteId, p.name])).toEqual([
+      ['LL', 'Liked songs'],
+      ['PLmusic', 'Warm up'],
+      ['PLmixed', 'Mixed'],
+      ['PLempty', 'New'],
+    ])
+    expect(playlists[0]).toMatchObject({ owner: 'Nick', url: 'https://music.youtube.com/playlist?list=LM' })
+    // The empty playlist is not sampled, and the three sampled ones share one videos call.
+    const paths = h.calls.map((call) => new URL(call.url).pathname.split('/').pop())
+    expect(paths.filter((path) => path === 'playlistItems')).toHaveLength(3)
+    expect(paths.filter((path) => path === 'videos')).toHaveLength(1)
+  })
+
+  it('does not judge a playlist again until its item count changes', async () => {
+    const h = account()
+    await h.client.listPlaylists()
+    const before = h.calls.length
+    await h.client.listPlaylists()
+    expect(h.calls.slice(before).map((call) => new URL(call.url).pathname.split('/').pop())).toEqual(['playlists', 'channels'])
+  })
+
+  it('shows every playlist when the categories cannot be read', async () => {
+    const h = account({ videos: () => jsonResponse(400, { error: { code: 400, message: 'Bad Request' } }) })
+    expect((await h.client.listPlaylists()).map((p) => p.remoteId)).toEqual(['LL', 'PLmusic', 'PLtalks', 'PLmixed', 'PLempty'])
+  })
+
+  it('keeps only the songs among the liked videos', async () => {
+    const h = account()
+    const tracks = await h.client.listTracks('LL')
+    expect(tracks.map((t) => [t.trackId, t.durationMs])).toEqual([
+      ['m1', 180_000],
+      ['m2', 180_000],
+    ])
+  })
+
+  it('fails the liked songs sync when the categories cannot be read, instead of syncing every liked video', async () => {
+    const h = account({ videos: () => jsonResponse(400, { error: { code: 400, message: 'Bad Request' } }) })
+    await expect(h.client.listTracks('LL')).rejects.toMatchObject({ kind: 'http' })
   })
 
   it('pages through playlist items, skips dead videos and fills in durations', async () => {

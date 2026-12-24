@@ -1,4 +1,4 @@
-import type { ConnectionProvider } from '@shared/types'
+import type { ConnectionProvider, ConnectionState, ConnectionsState, SyncProvider } from '@shared/types'
 
 export interface ProviderGuide {
   /** One line under the card title: what connecting this account is for. */
@@ -8,11 +8,29 @@ export interface ProviderGuide {
   consoleLabel?: string
   /** `{redirect}` is replaced with the redirect URI reported by the main process. */
   steps: string[]
+  /** What happens to the person's sign-in, in plain words, shown on the card before they connect. */
+  trust?: string[]
 }
 
 /**
- * XJ Selector ships without OAuth clients of its own, so each user registers a
- * personal developer app; these are the exact steps on each service.
+ * YouTube and Beatport are for everyone. Spotify only grants a public app to large organisations, and asking
+ * each DJ to create a developer app of their own is not a consumer experience, so its card is hidden, except
+ * for someone who already set one up: their sync keeps working and they can still disconnect.
+ */
+export function visibleProviders(connections: ConnectionsState): ConnectionProvider[] {
+  const { spotify } = connections
+  return [...(spotify.configured || spotify.connected ? (['spotify'] as const) : []), 'youtube', 'beatport']
+}
+
+/**
+ * YouTube in a build made without XJ Music's client (a build from source, usually) and with none of the user's
+ * own: there is nothing to sign in with, so the card says so instead of asking for a developer app.
+ */
+export const isUnavailable = (state: ConnectionState): boolean => state.provider === 'youtube' && !state.configured && !state.builtIn
+
+/**
+ * The setup steps for a developer app of the user's own, on each service. Only people who already set one up
+ * see them (see `visibleProviders` and `isUnavailable`).
  */
 export const PROVIDER_GUIDES: Record<ConnectionProvider, ProviderGuide> = {
   spotify: {
@@ -33,7 +51,7 @@ export const PROVIDER_GUIDES: Record<ConnectionProvider, ProviderGuide> = {
     ],
   },
   youtube: {
-    purpose: 'Read your YouTube playlists so their videos become records to find audio for.',
+    purpose: 'Read your YouTube Music playlists and liked songs so their tracks become records to find audio for.',
     consoleUrl: 'https://console.cloud.google.com/apis/credentials',
     consoleLabel: 'Open the Google Cloud console',
     steps: [
@@ -51,6 +69,12 @@ export const PROVIDER_GUIDES: Record<ConnectionProvider, ProviderGuide> = {
   },
   beatport: {
     purpose: 'Buy and download the records you want. You confirm every purchase yourself.',
+    trust: [
+      'You sign in on Beatport\'s own website, in a window of its own. Its title bar shows the address you are on.',
+      'XJ Selector never sees or stores your password. It only checks that you are signed in and reads your account name.',
+      'Your purchases happen on Beatport. XJ Selector does not click, type or buy anything for you.',
+      'Disconnect erases the sign-in and everything that window stored.',
+    ],
     steps: [
       // The window opens on the store's front page on purpose (main: BEATPORT_SIGN_IN_START): Beatport has no
       // stable address for its sign-in form, so the human has to be told where the button is.
@@ -62,6 +86,31 @@ export const PROVIDER_GUIDES: Record<ConnectionProvider, ProviderGuide> = {
   },
 }
 
+/** Cards for a service that signs in with XJ Music's own client (ConnectionState.builtIn): nothing to set up. */
+const BUILT_IN_GUIDES: Partial<Record<SyncProvider, ProviderGuide>> = {
+  youtube: {
+    purpose: 'Sync your YouTube Music playlists and liked songs: their tracks become records to find, buy or attach audio for.',
+    trust: [
+      'You sign in on Google\'s own page, in your web browser. XJ Selector never sees your password.',
+      'Read-only: XJ Selector reads your music playlists and liked songs, and never changes anything on your YouTube account.',
+      'What it reads stays on this computer. XJ Selector has no servers of its own.',
+      'Disconnect removes XJ Selector\'s access to your account.',
+    ],
+    steps: [
+      'Press Connect: your web browser opens Google\'s sign-in page.',
+      'Choose your Google account and allow XJ Selector to "View your YouTube account".',
+      'Come back to XJ Selector and tick the playlists to sync below.',
+    ],
+  },
+}
+
+/** The guide for a card: the setup steps for a client of the user's own, or the short version for XJ Music's. */
+export function guideFor(state: ConnectionState): ProviderGuide {
+  const { provider } = state
+  if ((state.builtIn || isUnavailable(state)) && provider !== 'beatport') return BUILT_IN_GUIDES[provider] ?? PROVIDER_GUIDES[provider]
+  return PROVIDER_GUIDES[provider]
+}
+
 export function renderStep(step: string, redirectUri: string | undefined): string {
   return step.replace('{redirect}', redirectUri ?? '(shown above once available)')
 }
@@ -70,8 +119,9 @@ export function renderStep(step: string, redirectUri: string | undefined): strin
  * Extra advice under a connection error, for failures whose usual cause is a setting on the
  * provider's side that the error text from the main process cannot know about.
  */
-export function errorHint(provider: ConnectionProvider, error: string | undefined): string | undefined {
-  if (!error) return undefined
+export function errorHint(provider: ConnectionProvider, error: string | undefined, builtIn = false): string | undefined {
+  // The hints below are about settings in the user's own developer app; XJ Music's client has none for them to change.
+  if (!error || builtIn) return undefined
   // A Google project left in "Testing" loses its grant every 7 days; the main process can only
   // report that the sign-in expired, which reads like a one-off unless the cause is named.
   if (provider === 'youtube' && /expired|revoked/i.test(error)) {

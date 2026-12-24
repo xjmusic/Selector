@@ -1,11 +1,9 @@
-import type { ConnectionProvider, SyncProvider } from '@shared/types'
-import { useLibrary } from '@renderer/state/library'
+import type { SyncProvider } from '@shared/types'
+import { PROVIDER_LABEL, useLibrary } from '@renderer/state/library'
 import { ConnectionCard } from './ConnectionCard'
+import { isUnavailable, visibleProviders } from './instructions'
 import { RemotePlaylists } from './RemotePlaylists'
 import './connections.css'
-
-const PROVIDERS: readonly ConnectionProvider[] = ['spotify', 'youtube', 'beatport']
-const SYNC_PROVIDERS: readonly SyncProvider[] = ['spotify', 'youtube']
 
 export function ConnectionsScreen() {
   const connections = useLibrary((s) => s.connections)
@@ -29,14 +27,19 @@ export function ConnectionsScreen() {
     )
   }
 
-  const connectedSync = SYNC_PROVIDERS.filter((p) => connections[p].connected)
+  const providers = visibleProviders(connections)
+  const syncProviders = providers.filter((p): p is SyncProvider => p !== 'beatport' && !isUnavailable(connections[p]))
+  const connectedSync = syncProviders.filter((p) => connections[p].connected)
+  const syncNames = syncProviders.map((p) => PROVIDER_LABEL[p]).join(' or ')
 
   return (
     <div className="screen">
       <header className="screen-header">
         <div className="grow">
           <h1>Connect services</h1>
-          <p className="muted">Optional: sync Spotify or YouTube playlists and find tracks on Beatport.</p>
+          <p className="muted">
+            {syncNames ? `Optional: sync ${syncNames} playlists and find tracks on Beatport.` : 'Optional: find and buy tracks on Beatport.'}
+          </p>
         </div>
       </header>
       <div className="screen-scroll col gap-6">
@@ -57,25 +60,27 @@ export function ConnectionsScreen() {
           </div>
         )}
         <div className="connection-grid">
-          {PROVIDERS.map((provider) => (
+          {providers.map((provider) => (
             <ConnectionCard key={provider} state={connections[provider]} />
           ))}
         </div>
 
-        <section className="col gap-4" aria-label="Playlists to sync">
-          <div>
-            <h2>Playlists to sync</h2>
-            <p className="muted">Every track of a synced playlist becomes a record in your library, without audio until you buy or attach it.</p>
-          </div>
-          {connectedSync.length === 0 ? (
-            <div className="panel">
-              <div className="panel-body muted">Connect Spotify or YouTube above to choose playlists.</div>
+        {syncProviders.length > 0 && (
+          <section className="col gap-4" aria-label="Playlists to sync">
+            <div>
+              <h2>Playlists to sync</h2>
+              <p className="muted">Every track of a synced playlist becomes a record in your library, without audio until you buy or attach it.</p>
             </div>
-          ) : (
-            // Keyed by account so signing in as someone else refetches the list.
-            connectedSync.map((provider) => <RemotePlaylists key={`${provider}:${connections[provider].accountName ?? ''}`} provider={provider} />)
-          )}
-        </section>
+            {connectedSync.length === 0 ? (
+              <div className="panel">
+                <div className="panel-body muted">Connect {syncNames} above to choose playlists.</div>
+              </div>
+            ) : (
+              // Keyed by account so signing in as someone else refetches the list.
+              connectedSync.map((provider) => <RemotePlaylists key={`${provider}:${connections[provider].accountName ?? ''}`} provider={provider} />)
+            )}
+          </section>
+        )}
       </div>
     </div>
   )

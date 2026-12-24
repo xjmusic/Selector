@@ -180,3 +180,31 @@ describe('Connections', () => {
     })
   })
 })
+
+describe('Connections with XJ Music\'s built-in YouTube client', () => {
+  it('reports YouTube as ready to connect, with no client id or redirect URI to show', async () => {
+    const { fetch } = fakeFetch(() => jsonResponse(200, { access_token: 'access-secret-1', refresh_token: 'refresh-secret-1', expires_in: 3600 }))
+    const store = new MemorySecrets()
+    const account = (spec: OAuthSpec, builtIn?: boolean): OAuthAccount =>
+      new OAuthAccount(spec, {
+        secrets: store,
+        fetch,
+        authorize: async () => ({ code: 'code', codeVerifier: 'verifier', redirectUri: 'http://127.0.0.1:43822/callback' }),
+        ...(builtIn ? { builtInClient: { clientId: 'xj.apps.googleusercontent.com', clientSecret: 'yt-client-secret' } } : {}),
+      })
+    const withBuiltIn = new Connections({
+      sync: {
+        spotify: { account: account(SPOTIFY_SPEC), fetchAccountName: async () => undefined },
+        youtube: { account: account(YOUTUBE_SPEC, true), fetchAccountName: async () => 'XJ' },
+      },
+      beatport: new FakeBeatport(),
+      broadcast: () => undefined,
+    })
+    const before = await withBuiltIn.get()
+    expect(before.youtube).toEqual({ provider: 'youtube', configured: true, connected: false, builtIn: true })
+    expect(before.spotify.builtIn).toBeUndefined()
+    const after = await withBuiltIn.connect('youtube')
+    expect(after.youtube).toMatchObject({ connected: true, builtIn: true, accountName: 'XJ' })
+    for (const secret of SECRET_VALUES) expect(JSON.stringify(after)).not.toContain(secret)
+  })
+})

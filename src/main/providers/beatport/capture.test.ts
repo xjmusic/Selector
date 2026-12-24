@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { crc32 } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AcquireStatus } from '@shared/types'
 import { LibraryStore } from '../../store/LibraryStore'
@@ -20,6 +21,7 @@ class FakeDownload implements DownloadLike {
   constructor(
     private readonly fileName: string,
     private readonly total = 1000,
+    private readonly content: Buffer = Buffer.alloc(64, 2),
   ) {}
 
   getFilename(): string {
@@ -52,7 +54,7 @@ class FakeDownload implements DownloadLike {
     for (const listener of this.updated) listener({}, 'progressing')
   }
   finish(state: DoneState): void {
-    if (state === 'completed' && this.savePath) writeFileSync(this.savePath, Buffer.alloc(64, 2))
+    if (state === 'completed' && this.savePath) writeFileSync(this.savePath, this.content)
     for (const listener of this.done.splice(0)) listener({}, state)
   }
 }
@@ -61,6 +63,7 @@ let root: string
 let tempDir: string
 let library: LibraryStore
 let statuses: AcquireStatus[]
+let notices: string[]
 let windowOpen: boolean
 let capture: DownloadCapture
 let recordA: string
@@ -81,6 +84,7 @@ beforeEach(async () => {
   ])
   ;[recordA, recordB] = library.snapshot().records.map((r) => r.id) as [string, string]
   statuses = []
+  notices = []
   windowOpen = true
   capture = new DownloadCapture({
     tempDir,
@@ -89,6 +93,8 @@ beforeEach(async () => {
     emit: (status) => void statuses.push(status),
     windowOpen: () => windowOpen,
     describe: (recordId) => library.getRecord(recordId),
+    wanted: () => library.snapshot().records.filter((record) => !record.audio),
+    notice: (message) => void notices.push(message),
     rescueDir: join(root, 'userData', 'beatport-kept'),
   })
 })
@@ -352,12 +358,12 @@ describe('DownloadCapture', () => {
     capture.arm(recordA)
     capture.pageReady()
     // The first row of the downloads page was another purchase from the same cart.
-    const item = new FakeDownload('Eric Prydz - Opus (Original Mix).mp3')
+    const item = new FakeDownload('Daft Punk - Around The World (Original Mix).mp3')
     expect(capture.handleDownload(item)).toBe(true)
     item.finish('completed')
     await capture.settled()
 
-    const kept = join(downloadsDir(), 'Eric Prydz - Opus (Original Mix).mp3')
+    const kept = join(downloadsDir(), 'Daft Punk - Around The World (Original Mix).mp3')
     expect(statuses.at(-1)).toMatchObject({ recordId: recordA, stage: 'error', filePath: kept })
     expect(statuses.at(-1)?.message).toContain('does not look like "Glue"')
     expect(existsSync(kept)).toBe(true)
@@ -397,6 +403,8 @@ describe('DownloadCapture', () => {
       emit: (status) => void statuses.push(status),
       windowOpen: () => windowOpen,
       describe: (recordId) => library.getRecord(recordId),
+    wanted: () => library.snapshot().records.filter((record) => !record.audio),
+    notice: (message) => void notices.push(message),
       rescueDir,
     })
     capture.arm(recordA)
@@ -426,6 +434,8 @@ describe('DownloadCapture', () => {
       emit: (status) => void statuses.push(status),
       windowOpen: () => windowOpen,
       describe: (recordId) => library.getRecord(recordId),
+    wanted: () => library.snapshot().records.filter((record) => !record.audio),
+    notice: (message) => void notices.push(message),
       rescueDir: join(blocked, 'beatport-kept'),
     })
     capture.arm(recordA)
@@ -459,5 +469,182 @@ describe('DownloadCapture', () => {
     capture.pageReady()
     capture.searchFailed('x')
     expect(capture.armedRecordId).toBe(recordB)
+  })
+  describe('downloads nobody pointed at', () => {
+    it('attaches a download to the record its name matches, with nothing armed', async () => {
+      const item = new FakeDownload('Eric Prydz - Opus (Original Mix).mp3')
+      expect(capture.handleDownload(item, 'https://www.beatport.com/library/downloads')).toBe(true)
+      item.progressTo(500)
+      item.finish('completed')
+      await capture.settled()
+      expect(stages()).toEqual(['B:downloading', 'B:downloading', 'B:imported'])
+      expect(library.getRecord(recordB)?.audio).toMatchObject({ fileName: 'Eric Prydz - Opus (Original Mix).mp3', origin: 'beatport' })
+      expect(readdirSync(tempDir)).toEqual([])
+    })
+
+    it('takes a whole cart at once, each file to its own record', async () => {
+      const glue = new FakeDownload('Bicep - Glue (Original Mix).mp3')
+      const opus = new FakeDownload('Eric Prydz - Opus (Original Mix).mp3')
+      expect(capture.handleDownload(glue)).toBe(true)
+      expect(capture.handleDownload(opus)).toBe(true)
+      // A second copy of a track already on its way is not captured twice.
+      expect(capture.handleDownload(new FakeDownload('Bicep - Glue (Original Mix).mp3'))).toBe(false)
+      opus.finish('completed')
+      glue.finish('completed')
+      await capture.settled()
+      expect(library.getRecord(recordA)?.audio?.fileName).toBe('Bicep - Glue (Original Mix).mp3')
+      expect(library.getRecord(recordB)?.audio?.fileName).toBe('Eric Prydz - Opus (Original Mix).mp3')
+    })
+
+    it('gives another purchase to its own record and keeps the armed record waiting for its own', async () => {
+      capture.arm(recordA)
+      capture.pageReady()
+      const opus = new FakeDownload('Eric Prydz - Opus (Original Mix).mp3')
+      expect(capture.handleDownload(opus)).toBe(true)
+      opus.finish('completed')
+      await capture.settled()
+      expect(library.getRecord(recordB)?.audio).toBeDefined()
+      expect(capture.armedRecordId).toBe(recordA)
+
+      const glue = new FakeDownload('Bicep - Glue (Original Mix).mp3')
+      expect(capture.handleDownload(glue)).toBe(true)
+      glue.finish('completed')
+      await capture.settled()
+      expect(stages()).toEqual(['A:searching', 'A:awaiting-purchase', 'B:downloading', 'B:imported', 'A:downloading', 'A:imported'])
+      expect(capture.armedRecordId).toBeNull()
+    })
+
+    it('does not guess: a name that only half fits is left to the save dialog', () => {
+      // One title word and no artist could be many tracks; so could an artist alone.
+      expect(capture.handleDownload(new FakeDownload('opus.wav'))).toBe(false)
+      expect(capture.handleDownload(new FakeDownload('Bicep - Apricots.mp3'))).toBe(false)
+      expect(statuses).toEqual([])
+    })
+
+    it('leaves a record that already has audio alone', async () => {
+      const source = join(root, 'Bicep - Glue.wav')
+      writeFileSync(source, Buffer.alloc(32, 7))
+      await library.attachAudio(recordA, source)
+      expect(capture.handleDownload(new FakeDownload('Bicep - Glue (Original Mix).mp3'))).toBe(false)
+    })
+
+    it('can be cancelled, and says so when the download breaks off', async () => {
+      const glue = new FakeDownload('Bicep - Glue (Original Mix).mp3')
+      capture.handleDownload(glue)
+      glue.progressTo(100)
+      capture.cancel(recordA)
+      expect(glue.cancelled).toBe(true)
+
+      const opus = new FakeDownload('Eric Prydz - Opus (Original Mix).mp3')
+      capture.handleDownload(opus)
+      opus.progressTo(100)
+      opus.finish('interrupted')
+      await capture.settled()
+      expect(stages()).toEqual(['A:downloading', 'A:downloading', 'A:cancelled', 'B:downloading', 'B:downloading', 'B:error'])
+      expect(statuses.at(-1)?.message).toContain('did not finish')
+      expect(readdirSync(tempDir)).toEqual([])
+      expect(library.getRecord(recordA)?.audio).toBeUndefined()
+    })
+  })
+
+  describe('zip archives', () => {
+    /** A zip of stored (uncompressed) entries, which is all a reader needs to be exercised. */
+    const zipOf = (files: Record<string, Buffer>): Buffer => {
+      const locals: Buffer[] = []
+      const central: Buffer[] = []
+      let offset = 0
+      for (const [name, data] of Object.entries(files)) {
+        const nameBytes = Buffer.from(name, 'utf8')
+        const local = Buffer.alloc(30)
+        local.writeUInt32LE(0x04034b50, 0)
+        local.writeUInt16LE(20, 4)
+        local.writeUInt16LE(0x0800, 6)
+        local.writeUInt32LE(crc32(data), 14)
+        local.writeUInt32LE(data.length, 18)
+        local.writeUInt32LE(data.length, 22)
+        local.writeUInt16LE(nameBytes.length, 26)
+        const header = Buffer.alloc(46)
+        header.writeUInt32LE(0x02014b50, 0)
+        header.writeUInt16LE(20, 4)
+        header.writeUInt16LE(20, 6)
+        header.writeUInt16LE(0x0800, 8)
+        header.writeUInt32LE(crc32(data), 16)
+        header.writeUInt32LE(data.length, 20)
+        header.writeUInt32LE(data.length, 24)
+        header.writeUInt16LE(nameBytes.length, 28)
+        header.writeUInt32LE(offset, 42)
+        locals.push(local, nameBytes, data)
+        central.push(header, nameBytes)
+        offset += local.length + nameBytes.length + data.length
+      }
+      const directory = Buffer.concat(central)
+      const end = Buffer.alloc(22)
+      end.writeUInt32LE(0x06054b50, 0)
+      end.writeUInt16LE(central.length / 2, 8)
+      end.writeUInt16LE(central.length / 2, 10)
+      end.writeUInt32LE(directory.length, 12)
+      end.writeUInt32LE(offset, 16)
+      return Buffer.concat([...locals, directory, end])
+    }
+
+    /** A download that delivers `bytes` when it completes. */
+    const zipDownload = (name: string, bytes: Buffer): FakeDownload => new FakeDownload(name, bytes.length, bytes)
+
+    const cart = (): Buffer =>
+      zipOf({
+        'order/Bicep - Glue (Original Mix).mp3': Buffer.alloc(40, 1),
+        'order/Eric Prydz - Opus (Original Mix).wav': Buffer.alloc(50, 2),
+        'order/Daft Punk - Around The World.mp3': Buffer.alloc(60, 3),
+        'order/cover.jpg': Buffer.alloc(10, 4),
+      })
+
+    it('unpacks a zip and gives each track to its record; a track that matches none is kept', async () => {
+      const item = zipDownload('beatport_order_123.zip', cart())
+      expect(capture.handleDownload(item)).toBe(true)
+      item.finish('completed')
+      await capture.settled()
+
+      expect(library.getRecord(recordA)?.audio).toMatchObject({ fileName: 'Bicep - Glue (Original Mix).mp3', sizeBytes: 40 })
+      expect(library.getRecord(recordB)?.audio).toMatchObject({ fileName: 'Eric Prydz - Opus (Original Mix).wav', sizeBytes: 50 })
+      expect(readdirSync(downloadsDir())).toEqual(['Daft Punk - Around The World.mp3'])
+      expect(notices).toHaveLength(1)
+      expect(notices[0]).toContain('1 track in "beatport_order_123.zip" matched no record')
+      expect(stages()).toEqual(['A:imported', 'B:imported'])
+      expect(readdirSync(tempDir)).toEqual([])
+    })
+
+    it('a zip downloaded for the armed record fills it and every other record in it', async () => {
+      capture.arm(recordA)
+      capture.pageReady()
+      const item = zipDownload('beatport_order_123.zip', cart())
+      expect(capture.handleDownload(item)).toBe(true)
+      item.finish('completed')
+      await capture.settled()
+      expect(library.getRecord(recordA)?.audio).toBeDefined()
+      expect(library.getRecord(recordB)?.audio).toBeDefined()
+      expect(capture.armedRecordId).toBeNull()
+    })
+
+    it('keeps the armed record waiting when the zip held only other purchases', async () => {
+      capture.arm(recordA)
+      capture.pageReady()
+      const item = zipDownload('order.zip', zipOf({ 'Eric Prydz - Opus (Original Mix).mp3': Buffer.alloc(20, 5) }))
+      capture.handleDownload(item)
+      item.finish('completed')
+      await capture.settled()
+      expect(library.getRecord(recordB)?.audio).toBeDefined()
+      expect(capture.armedRecordId).toBe(recordA)
+      expect(stages().at(-1)).toBe('A:awaiting-purchase')
+    })
+
+    it('keeps a zip it cannot read, with nothing armed, and says where', async () => {
+      const item = new FakeDownload('broken.zip')
+      expect(capture.handleDownload(item)).toBe(true)
+      item.finish('completed')
+      await capture.settled()
+      expect(readdirSync(downloadsDir())).toEqual(['broken.zip'])
+      expect(notices[0]).toContain('broken.zip')
+      expect(readdirSync(tempDir)).toEqual([])
+    })
   })
 })

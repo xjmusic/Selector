@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { PROVIDER_GUIDES, errorHint, renderStep } from './instructions'
+import type { ConnectionProvider, ConnectionState, ConnectionsState } from '@shared/types'
+import { PROVIDER_GUIDES, errorHint, guideFor, isUnavailable, renderStep, visibleProviders } from './instructions'
 
 describe('provider setup guides', () => {
   it('tells YouTube users to publish the app, because a project in Testing loses its grant every 7 days', () => {
@@ -49,5 +50,63 @@ describe('errorHint', () => {
     expect(errorHint('youtube', 'The network is unreachable.')).toBeUndefined()
     expect(errorHint('spotify', 'Spotify sign-in has expired or was revoked. Connect Spotify again.')).toBeUndefined()
     expect(errorHint('beatport', 'expired')).toBeUndefined()
+  })
+})
+
+describe('visibleProviders', () => {
+  const state = (provider: ConnectionProvider, extra: Partial<ConnectionState> = {}): ConnectionState => ({
+    provider,
+    configured: provider === 'beatport',
+    connected: false,
+    ...extra,
+  })
+  const all = (over: Partial<ConnectionsState> = {}): ConnectionsState => ({
+    spotify: state('spotify'),
+    youtube: state('youtube'),
+    beatport: state('beatport'),
+    ...over,
+  })
+
+  it('shows everyone YouTube and Beatport, and hides Spotify, which has no official app', () => {
+    expect(visibleProviders(all())).toEqual(['youtube', 'beatport'])
+  })
+
+  it('keeps Spotify for someone who already set it up, so their sync keeps working', () => {
+    expect(visibleProviders(all({ spotify: state('spotify', { configured: true, connected: true }) }))).toEqual(['spotify', 'youtube', 'beatport'])
+  })
+
+  it('calls YouTube unavailable only when there is no client at all, and never asks for a developer app then', () => {
+    expect(isUnavailable(state('youtube'))).toBe(true)
+    expect(isUnavailable(state('youtube', { configured: true, builtIn: true }))).toBe(false)
+    expect(isUnavailable(state('youtube', { configured: true }))).toBe(false)
+    expect(isUnavailable(state('spotify'))).toBe(false)
+    expect(guideFor(state('youtube')).consoleUrl).toBeUndefined()
+  })
+})
+
+describe('Beatport trust notes', () => {
+  it('says the password is never seen, where sign-in happens, and what Disconnect does', () => {
+    const notes = (PROVIDER_GUIDES.beatport.trust ?? []).join('\n')
+    expect(notes).toMatch(/never sees or stores your password/)
+    expect(notes).toMatch(/title bar shows the address/)
+    expect(notes).toMatch(/Disconnect erases/)
+  })
+})
+
+describe('guideFor', () => {
+  it('gives XJ Music\'s YouTube client a short guide with no developer console and plain trust notes', () => {
+    const guide = guideFor({ provider: 'youtube', configured: true, connected: false, builtIn: true })
+    expect(guide.consoleUrl).toBeUndefined()
+    expect(guide.steps.join('\n')).not.toMatch(/Client ID|Google Cloud|redirect/i)
+    expect((guide.trust ?? []).join('\n')).toMatch(/never sees your password/)
+    expect((guide.trust ?? []).join('\n')).toMatch(/Read-only/)
+  })
+
+  it('keeps the developer-app steps for someone using a client of their own', () => {
+    expect(guideFor({ provider: 'youtube', configured: true, connected: false })).toBe(PROVIDER_GUIDES.youtube)
+  })
+
+  it('drops the hints about the user\'s own Google project for the built-in client', () => {
+    expect(errorHint('youtube', 'YouTube sign-in has expired or was revoked.', true)).toBeUndefined()
   })
 })

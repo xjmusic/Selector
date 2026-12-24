@@ -42,6 +42,7 @@ export class Connections {
   private async syncState(provider: SyncProvider): Promise<ConnectionState> {
     const { account } = this.deps.sync[provider]
     const config = await account.config()
+    const builtIn = await account.usesBuiltInClient()
     const connected = config !== undefined && (await account.isConnected())
     const accountName = connected ? await account.accountName() : undefined
     const error = this.errors.get(provider)
@@ -50,8 +51,8 @@ export class Connections {
       configured: config !== undefined,
       connected,
       ...(accountName ? { accountName } : {}),
-      ...(config ? { clientId: config.clientId } : {}),
-      redirectUri: account.redirectUri,
+      // XJ Music's client is not the user's to see or change: no client id, no redirect URI to register.
+      ...(builtIn ? { builtIn: true } : { ...(config ? { clientId: config.clientId } : {}), redirectUri: account.redirectUri }),
       ...(error && !connected ? { error } : {}),
     }
   }
