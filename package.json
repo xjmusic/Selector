@@ -31,11 +31,14 @@
     "dist:demo": "node scripts/dist-edition.mjs demo",
     "dist:demo:dir": "node scripts/dist-edition.mjs demo --dir"
   },
-  "dependencies": {},
+  "dependencies": {
+    "yauzl": "3.4.0"
+  },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@types/yauzl": "^3.4.0",
     "@vitejs/plugin-react": "^6.3.1",
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0",

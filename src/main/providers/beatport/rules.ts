@@ -113,6 +113,33 @@ export function downloadNameMatches(fileName: string, record: { title: string; a
   return wanted.some((word) => inName.has(word))
 }
 
+/**
+ * The one record a downloaded file plainly is, or undefined. Stronger than
+ * `downloadNameMatches`, because here nobody pointed at a record first: the
+ * file name must hold every significant word of the title, and either the
+ * title has two such words or the name also holds one of the artists. Among
+ * several such records the one sharing the most words wins; a tie is nobody's.
+ */
+export function matchDownload<T extends { title: string; artists: readonly string[] }>(fileName: string, records: readonly T[]): T | undefined {
+  const inName = new Set(significantWords(fileName.replace(/\.[^.]*$/, '')))
+  let best: T | undefined
+  let bestScore = 0
+  let tied = false
+  for (const record of records) {
+    const title = new Set(significantWords(record.title))
+    if (title.size === 0 || ![...title].every((word) => inName.has(word))) continue
+    const artistHits = new Set(record.artists.flatMap(significantWords).filter((word) => inName.has(word))).size
+    if (title.size < 2 && artistHits === 0) continue
+    const score = title.size + artistHits
+    if (score > bestScore) {
+      best = record
+      bestScore = score
+      tied = false
+    } else if (score === bestScore) tied = true
+  }
+  return tied ? undefined : best
+}
+
 export interface CookieLike {
   name: string
   domain?: string

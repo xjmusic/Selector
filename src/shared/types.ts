@@ -792,7 +792,7 @@ export interface LogEntry {
 
 export type AcquireStage =
   | 'searching' // Beatport window opened on the search for this record
-  | 'awaiting-purchase' // waiting for the human to confirm the purchase
+  | 'awaiting-purchase' // waiting for the human to buy the track and start its download
   | 'downloading'
   | 'imported'
   | 'cancelled'

@@ -26,6 +26,8 @@ export interface BeatportDeps {
   secrets: SecretsLike
   userDataDir: string
   emitAcquire(status: AcquireStatus): void
+  /** Tells the user something about a download that belongs to no single record. */
+  notice(message: string): void
   /** Called whenever `state()` may have changed without an IPC call (sign-in or sign-out inside the window). */
   onStateChanged(): void
 }
@@ -76,6 +78,8 @@ export class Beatport {
       emit: deps.emitAcquire,
       windowOpen: () => this.window !== null,
       describe: (recordId) => deps.library.getRecord(recordId),
+      wanted: () => deps.library.snapshot().records.filter((record) => !record.audio),
+      notice: deps.notice,
       // A sibling of tempDir, not inside it: tempDir is emptied below on every start.
       rescueDir: join(deps.userDataDir, 'beatport-kept'),
     })

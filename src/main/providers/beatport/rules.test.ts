@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { accountNameFromSession, addressTitle, beatportSearchUrl, downloadNameMatches, hasBeatportSession, isAllowedNavigation, isBeatportUrl, isExternallyOpenable } from './rules'
+import { accountNameFromSession, addressTitle, beatportSearchUrl, downloadNameMatches, hasBeatportSession, isAllowedNavigation, isBeatportUrl, isExternallyOpenable, matchDownload } from './rules'
 
 describe('navigation rules', () => {
   it('allows Beatport, its identity host and payment providers over https only', () => {
@@ -138,5 +138,35 @@ describe('addressTitle', () => {
   it('falls back to a plain title for blank or unparseable addresses', () => {
     expect(addressTitle('about:blank')).toBe('Beatport — XJ Selector')
     expect(addressTitle('')).toBe('Beatport — XJ Selector')
+  })
+})
+
+describe('matchDownload', () => {
+  const glue = { title: 'Glue', artists: ['Bicep'] }
+  const school = { title: 'Back To The Old School', artists: ['OsMan'] }
+  const voices = { title: 'Voices', artists: ['Ricckbr'] }
+  const records = [glue, school, voices]
+
+  it('finds the record whose whole title is in the file name', () => {
+    expect(matchDownload('Osman - Back To The Old School (Original Mix).mp3', records)).toBe(school)
+    expect(matchDownload('12345_Back_To_The_Old_School_Original_Mix.wav', records)).toBe(school)
+    expect(matchDownload('Bicep - Glue (Extended Mix).aiff', records)).toBe(glue)
+  })
+
+  it('wants the artist too when the title is a single word', () => {
+    expect(matchDownload('Hear The Voices (Original Mix).mp3', records)).toBeUndefined()
+    expect(matchDownload('Ricckbr - Voices.mp3', records)).toBe(voices)
+  })
+
+  it('matches nothing on an artist alone, a partial title or a bare number', () => {
+    expect(matchDownload('Bicep - Apricots.mp3', records)).toBeUndefined()
+    expect(matchDownload('Old School Flavour.mp3', records)).toBeUndefined()
+    expect(matchDownload('12345678.mp3', records)).toBeUndefined()
+  })
+
+  it('prefers the record that shares more words, and gives a tie to nobody', () => {
+    const remix = { title: 'Glue', artists: ['Bicep', 'Hammer'] }
+    expect(matchDownload('Bicep, Hammer - Glue (Hammer Remix).mp3', [glue, remix])).toBe(remix)
+    expect(matchDownload('Bicep - Glue.mp3', [glue, { ...glue }])).toBeUndefined()
   })
 })

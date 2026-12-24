@@ -78,6 +78,7 @@ export function registerProviders(ctx: MainContext): ProviderWindows {
     secrets: ctx.secrets,
     userDataDir: ctx.userDataDir,
     emitAcquire: (status) => ctx.broadcast({ type: 'acquire-status', status }),
+    notice: (message) => ctx.broadcast({ type: 'acquire-notice', message }),
     onStateChanged: () => void connections?.publish().catch(() => undefined),
   })
 
