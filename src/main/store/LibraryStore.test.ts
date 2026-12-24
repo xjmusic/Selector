@@ -223,6 +223,67 @@ describe('LibraryStore: playlists', () => {
   })
 })
 
+describe('forgetProvider', () => {
+  const yt = (trackId: string, title: string): RemoteTrack =>
+    track(trackId, title, ['X'], {
+      provider: 'youtube',
+      durationMs: 200_000,
+      url: `https://www.youtube.com/watch?v=${trackId}`,
+      artworkUrl: `https://i.ytimg.com/vi/${trackId}/hq.jpg`,
+    })
+
+  it('removes the playlists and the records without music, and unlinks the rest', async () => {
+    const store = await LibraryStore.open(libraryDir)
+    const remote = await store.upsertRemotePlaylist({ provider: 'youtube', remoteId: 'Y', name: 'My YouTube mix' })
+    const spotify = await store.upsertRemotePlaylist({ provider: 'spotify', remoteId: 'S', name: 'S' })
+    const mine = await store.createLocalPlaylist('Mine')
+    await store.mergePlaylistTracks(remote.id, [yt('y1', 'Wanted'), yt('y2', 'Owned'), yt('y3', 'Purchased'), yt('y4', 'On Spotify Too')])
+    await store.mergePlaylistTracks(spotify.id, [track('s4', 'On Spotify Too', ['X'])])
+    const byTitle = (title: string) => store.snapshot().records.find((r) => r.title === title)
+    const [wanted, owned, purchased] = ['Wanted', 'Owned', 'Purchased'].map((title) => byTitle(title)!)
+    await store.attachAudio(owned.id, audioFile('owned.wav'))
+    await store.addToPlaylist(mine.id, [wanted.id, owned.id])
+    // A paid download waiting to be attached.
+    mkdirSync(join(libraryDir, 'downloads'), { recursive: true })
+    const download = join(libraryDir, 'downloads', 'purchased.wav')
+    writeFileSync(download, 'audio')
+    await rememberKeptDownload(download, purchased.id)
+
+    await store.forgetProvider('youtube')
+
+    expect(store.snapshot().playlists.map((p) => p.name)).toEqual(['S', 'Mine'])
+    expect(store.hasRecord(wanted.id)).toBe(false)
+    expect(store.getPlaylist(mine.id)?.recordIds).toEqual([owned.id])
+    const kept = store.getRecord(owned.id)!
+    expect(kept).toMatchObject({ title: 'Owned', artists: ['X'], sources: [] })
+    expect(kept.artworkUrl).toBeUndefined()
+    expect(kept.providerDurationMs).toBeUndefined()
+    expect(existsSync(store.audioPathOf(owned.id)!)).toBe(true)
+    expect(store.hasRecord(purchased.id)).toBe(true)
+    expect(existsSync(download)).toBe(true)
+    expect(byTitle('On Spotify Too')?.sources.map((s) => s.provider)).toEqual(['spotify'])
+
+    // Nothing of it is left on disk, the backup included, and the library opens again.
+    for (const file of readdirSync(libraryDir).filter((name) => name.startsWith('library.json'))) {
+      const text = readFileSync(join(libraryDir, file), 'utf8')
+      expect(text).not.toMatch(/youtube|ytimg|Wanted/i)
+    }
+    expect((await LibraryStore.open(libraryDir)).snapshot().records).toHaveLength(3)
+  })
+
+  it('keeps artwork that did not come from Google, and leaves other providers alone', async () => {
+    const store = await LibraryStore.open(libraryDir)
+    const remote = await store.upsertRemotePlaylist({ provider: 'youtube', remoteId: 'Y', name: 'Y' })
+    await store.mergePlaylistTracks(remote.id, [{ ...yt('y1', 'Owned'), artworkUrl: 'https://i.scdn.co/image/1' }])
+    const id = store.snapshot().records[0].id
+    await store.attachAudio(id, audioFile('a.wav'))
+    await store.forgetProvider('spotify')
+    expect(store.snapshot().playlists).toHaveLength(1)
+    await store.forgetProvider('youtube')
+    expect(store.getRecord(id)?.artworkUrl).toBe('https://i.scdn.co/image/1')
+  })
+})
+
 describe('LibraryStore: libraries written by pre-release builds', () => {
   /** A library as an older build left it: analysis keys without the "v", and no musical key on the records. */
   async function legacyLibrary() {

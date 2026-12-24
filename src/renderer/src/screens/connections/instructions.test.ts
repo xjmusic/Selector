@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ConnectionProvider, ConnectionState, ConnectionsState } from '@shared/types'
-import { PROVIDER_GUIDES, errorHint, guideFor, isUnavailable, renderStep, visibleProviders } from './instructions'
+import { PROVIDER_GUIDES, disconnectSummary, errorHint, guideFor, isUnavailable, renderStep, visibleProviders } from './instructions'
 
 describe('provider setup guides', () => {
   it('tells YouTube users to publish the app, because a project in Testing loses its grant every 7 days', () => {
@@ -108,5 +108,21 @@ describe('guideFor', () => {
 
   it('drops the hints about the user\'s own Google project for the built-in client', () => {
     expect(errorHint('youtube', 'YouTube sign-in has expired or was revoked.', true)).toBeUndefined()
+  })
+})
+
+describe('disconnectSummary', () => {
+  const some = <T,>(n: number): T[] => new Array<T>(n)
+
+  it('counts what goes and what stays', () => {
+    const { goes, stays } = disconnectSummary('YouTube', { playlists: some(2), removed: some(1), kept: some(3) })
+    expect(goes).toBe('This removes 2 YouTube playlists and 1 record without audio from your library.')
+    expect(stays).toMatch(/^3 records from YouTube will stay .* playlist of your own first\.$/)
+  })
+
+  it('says nothing about records that stay when there are none', () => {
+    expect(disconnectSummary('YouTube', { playlists: some(1), removed: [], kept: [] })).toEqual({
+      goes: 'This removes 1 YouTube playlist from your library.',
+    })
   })
 })
