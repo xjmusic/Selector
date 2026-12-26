@@ -152,7 +152,7 @@ Buying as you go is optional: under **Connect** you can link YouTube, to sync yo
 
 ### Spotify and YouTube developer apps
 
-**YouTube with XJ Music's own app.** A build made with `MAIN_VITE_YOUTUBE_CLIENT_SECRET` set (in `.env.local` on a developer's machine, or in the environment of the store builds, which are made outside this repository) signs in with XJ Music's Google client (`src/main/providers/oauth/builtIn.ts`): the YouTube card has only a Connect button. Every store build needs it: the card is shown to everyone, and in a build without it the card says it cannot connect (the build prints a warning when `SELECTOR_STORE` is set). Until Google has verified the app, only the test users listed in the Google project can sign in, so verification has to be finished before a release. Someone who set up a client of their own keeps using it.
+**YouTube with XJ Music's own app.** A build made with `MAIN_VITE_YOUTUBE_CLIENT_SECRET` set (in `.env.local` on a developer's machine, or in the environment of the store builds, which are made outside this repository) signs in with XJ Music's Google client (`src/main/providers/oauth/builtIn.ts`): the YouTube card has only a Connect button. Every store build needs it: the card is shown to everyone, and in a build without it the card says it cannot connect (the build prints a warning when `SELECTOR_STORE` is set). Until Google has verified the app, its sign-in shows an "unverified app" warning and is limited to 100 people in total, so verification has to be finished before a store build goes live. Someone who set up a client of their own keeps using it.
 
 Spotify has no official app: it grants public access only to large organisations, and asking each DJ to register a developer app is not a consumer experience. Its card is shown only to someone who already set one up.
 
@@ -246,6 +246,20 @@ XJ Selector uses patented technology: U.S. Patent 10,446,126.
 - **Type.** Roboto and Roboto Mono are bundled in `src/renderer/src/assets/fonts/` under the Apache License 2.0 (`LICENSE-Roboto.txt` in that folder). The licence text ships with every binary as `licenses/LICENSE-Roboto.txt` in the app's resources folder (`resources/` next to the executable on Windows and Linux, `XJ Selector.app/Contents/Resources/` on macOS).
 
 ## Status
+
+### v0.3.0 at a glance
+
+v0.3.0 is about getting from the playlists you already have to records you can mix. Sound, decoding, analysis and playing are as in v0.2.0. Checked by 2,060 unit tests (2 skipped) and 33 self-checks in the built app.
+
+- **YouTube with one Connect button** (#42): XJ Music's own Google sign-in, music playlists and liked songs only. Described under "Using XJ Selector" and "Spotify and YouTube developer apps".
+  - **Verified by hand, on Windows:** a real account was connected and its playlists synced, in a development build.
+  - **Not done yet:** Google has not verified the app, so sign-in shows a warning and is limited to 100 people; no store build has been run with the client secret.
+- **Disconnecting YouTube removes what was read from it** (#45).
+  - **Verified by automated checks**, and in the running app with a simulated connection. **Not verified:** disconnecting a real signed-in account.
+  - **Not done yet:** access removed on Google's side does not remove the synced data by itself.
+- **Beatport downloads attach themselves to the record their name matches** (#42), several at a time and from a zip.
+  - **Verified by hand, on Windows:** real purchases were attached to the right records.
+- **Spotify is hidden from new users** (#42); a developer app someone already set up keeps working.
 
 ### v0.2.0 at a glance
 
