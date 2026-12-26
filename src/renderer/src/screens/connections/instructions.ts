@@ -1,3 +1,4 @@
+import type { LeavingWithProvider } from '@shared/disconnect'
 import type { ConnectionProvider, ConnectionState, ConnectionsState, SyncProvider } from '@shared/types'
 
 export interface ProviderGuide {
@@ -94,7 +95,7 @@ const BUILT_IN_GUIDES: Partial<Record<SyncProvider, ProviderGuide>> = {
       'You sign in on Google\'s own page, in your web browser. XJ Selector never sees your password.',
       'Read-only: XJ Selector reads your music playlists and liked songs, and never changes anything on your YouTube account.',
       'What it reads stays on this computer. XJ Selector has no servers of its own.',
-      'Disconnect removes XJ Selector\'s access to your account.',
+      'Disconnect removes XJ Selector\'s access, the synced playlists, and the records you have not added audio to.',
     ],
     steps: [
       'Press Connect: your web browser opens Google\'s sign-in page.',
@@ -102,6 +103,26 @@ const BUILT_IN_GUIDES: Partial<Record<SyncProvider, ProviderGuide>> = {
       'Come back to XJ Selector and tick the playlists to sync below.',
     ],
   },
+}
+
+const count = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`
+
+/** What the question before Disconnect says will go, and what will stay (absent when nothing does). */
+export function disconnectSummary(name: string, { playlists, removed, kept }: LeavingWithProvider): { goes: string; stays?: string } {
+  const going = [
+    ...(playlists.length > 0 ? [count(playlists.length, `${name} playlist`)] : []),
+    ...(removed.length > 0 ? [`${count(removed.length, 'record')} without audio`] : []),
+  ]
+  return {
+    goes: going.length > 0 ? `This removes ${going.join(' and ')} from your library.` : `This removes the link to ${name} from your records.`,
+    ...(kept.length > 0
+      ? {
+          stays:
+            `${count(kept.length, 'record')} from ${name} will stay in your library, with your audio and preparation.` +
+            (playlists.length > 0 ? ' To keep them together, add them to a playlist of your own first.' : ''),
+        }
+      : {}),
+  }
 }
 
 /** The guide for a card: the setup steps for a client of the user's own, or the short version for XJ Music's. */

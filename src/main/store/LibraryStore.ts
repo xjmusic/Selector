@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { promises as fs } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { leavingWith } from '@shared/disconnect'
 import { BUILD_EDITION, trackLimitMessage, trackLimitOf, type Edition } from '@shared/edition'
 import { MAX_IMPORT_FILES, MEDIA_SCHEME } from '@shared/ipc'
 import { isLibraryTrack } from '@shared/types'
@@ -48,7 +49,7 @@ import {
   sanitiseWaveform,
   type LibraryFile,
 } from './sanitise'
-import { downloadsDirOf, isSidecarName, sidecarPathOf } from './keptDownloads'
+import { downloadsDirOf, isSidecarName, listKeptDownloads, sidecarPathOf } from './keptDownloads'
 import { RecordMatcher } from './trackMatching'
 import { decodeWaveform, encodeWaveform } from './waveformCodec'
 
@@ -749,6 +750,31 @@ export class LibraryStore extends EventEmitter<{ changed: [LibrarySnapshot] }> {
       playlist.recordIds = playlist.recordIds.filter((id) => !leaving.has(id))
       this.releaseFromPlaylist(tx, playlistId, removed)
       return playlist
+    })
+  }
+
+  /**
+   * Takes everything read from a provider's account out of the library: its
+   * playlists, and the records known only from it that have no music of the
+   * DJ's. The others stay and lose their link to the provider, its artwork and
+   * its duration; title and artists stay, as they name the DJ's own file.
+   */
+  async forgetProvider(provider: SyncProvider): Promise<void> {
+    return this.mutate(async (tx) => {
+      const purchased = new Set((await listKeptDownloads(this.dir)).map((kept) => kept.recordId))
+      const { playlists, removed, kept } = leavingWith(provider, tx.lib, purchased)
+      if (playlists.length === 0 && removed.length === 0 && kept.length === 0) return
+      const gone = new Set(playlists.map((p) => p.id))
+      tx.lib.playlists = tx.lib.playlists.filter((p) => !gone.has(p.id))
+      for (const record of removed) this.dropRecord(tx, record.id)
+      for (const record of kept) {
+        record.sources = record.sources.filter((source) => source.provider !== provider)
+        if (provider === 'youtube' && isGoogleImage(record.artworkUrl)) delete record.artworkUrl
+        if (!record.sources.some((source) => source.provider !== 'local')) delete record.providerDurationMs
+        touch(record)
+      }
+      // The backup beside library.json is the version before this one, which still holds all of it: write once more.
+      tx.afterCommit(() => this.persist(this.state))
     })
   }
 
@@ -1895,6 +1921,12 @@ const PLACEHOLDER_AUDIO: RecordAudio = { fileName: '', format: 'wav', sizeBytes:
  */
 const wouldAddTrack = (record: SelectorRecord | undefined): boolean =>
   record !== undefined && record.audio === undefined && isLibraryTrack({ artists: record.artists, audio: PLACEHOLDER_AUDIO })
+
+/** Thumbnails as YouTube reports them (see providers/youtube.ts); artwork from anywhere else is not Google's. */
+const isGoogleImage = (url: string | undefined): boolean => {
+  if (!url || !URL.canParse(url)) return false
+  return /(^|\.)(ytimg|ggpht|googleusercontent|youtube)\.com$/.test(new URL(url).hostname)
+}
 
 /** The only names cover art is ever stored under (see the importer); anything else in library.json is not served. */
 export const isCoverFileName = (fileName: string): boolean => /^cover\.(jpg|png|webp|gif)$/.test(fileName)

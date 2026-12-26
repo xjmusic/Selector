@@ -1,5 +1,6 @@
 import { net, shell } from 'electron'
 import type { SyncProvider } from '@shared/types'
+import { forgetsOnDisconnect } from '@shared/disconnect'
 import type { MainContext } from '../context'
 import { SYNC_PROVIDERS } from '../store/sanitise'
 import { asBoolean, asId, asOneOf, asString } from '../validate'
@@ -90,6 +91,7 @@ export function registerProviders(ctx: MainContext): ProviderWindows {
     beatport,
     broadcast: ctx.broadcast,
     onAccountChanged: (provider) => sync.forgetListing(provider),
+    forgetData: (provider) => (forgetsOnDisconnect(provider) ? sync.forgetData(provider) : Promise.resolve()),
     // Playlists chosen under an earlier sign-in catch up as soon as the account is back.
     onConnected: () => {
       sync.syncAllEnabled({ skipDisconnected: true }).catch((error: unknown) => {

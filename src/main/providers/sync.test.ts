@@ -410,3 +410,50 @@ describe('syncing every enabled playlist', () => {
     expect(await sync.syncAllEnabled({ skipDisconnected: false })).toEqual({ synced: 3, failed: 0 })
   })
 })
+
+describe('forgetData', () => {
+  beforeEach(() => {
+    youtube.playlists = [{ remoteId: 'yt1', name: 'Mix' }]
+    youtube.tracks.set('yt1', [track('youtube', 'v1', 'Glue', ['Bicep'])])
+  })
+
+  it('takes out what was synced, and only from that provider', async () => {
+    await sync.setSync('youtube', 'yt1', true)
+    await sync.setSync('spotify', 'sp2', true)
+    await sync.forgetData('youtube')
+    expect(library.snapshot().playlists.map((p) => p.provider)).toEqual(['spotify'])
+    expect(library.snapshot().records.map((r) => r.title).sort()).toEqual(['Opus', 'Your Mind'])
+  })
+
+  it('a sync that was running puts nothing back and reports no failure', async () => {
+    await sync.setSync('youtube', 'yt1', true)
+    youtube.playlists = [{ remoteId: 'yt1', name: 'Renamed' }]
+    let open = (): void => undefined
+    youtube.gate = new Promise((resolve) => (open = resolve))
+    const running = sync.syncNow()
+    await youtube.whenTrackCalls(2)
+    await sync.forgetData('youtube')
+    open()
+    await running
+    expect(library.snapshot().playlists).toEqual([])
+    expect(library.snapshot().records).toEqual([])
+    expect(stages()).not.toContain('error')
+  })
+
+  it('a listing that was running does not bring the playlist back', async () => {
+    await sync.setSync('youtube', 'yt1', true)
+    let open = (): void => undefined
+    const gate = new Promise<void>((resolve) => (open = resolve))
+    youtube.listPlaylists = async () => {
+      await gate
+      return [{ remoteId: 'yt1', name: 'Renamed' }]
+    }
+    const running = sync.syncNow()
+    const enabling = sync.setSync('youtube', 'yt9', true)
+    await sync.forgetData('youtube')
+    open()
+    await running
+    await expect(enabling).rejects.toThrow()
+    expect(library.snapshot().playlists).toEqual([])
+  })
+})

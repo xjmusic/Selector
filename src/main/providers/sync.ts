@@ -33,6 +33,8 @@ export class PlaylistSync {
   /** Last listing per provider, so enabling a playlist the user just saw costs no extra request. */
   private readonly listings = new Map<SyncProvider, Map<string, RemotePlaylistInfo>>()
   private startupTimer: NodeJS.Timeout | undefined
+  /** Counts `forgetData` per provider: a sync that began before it must not put anything back. */
+  private readonly forgotten = new Map<SyncProvider, number>()
   /**
    * Providers that answered "rate-limited", and until when they asked to be left
    * alone. Kept in memory only: it stops the remaining playlists of a run, and
@@ -52,15 +54,31 @@ export class PlaylistSync {
   }
 
   private async refreshListing(provider: SyncProvider): Promise<Map<string, RemotePlaylistInfo>> {
+    const epoch = this.epoch(provider)
     const listing = new Map<string, RemotePlaylistInfo>()
     for (const playlist of await this.source(provider).listPlaylists()) listing.set(playlist.remoteId, playlist)
-    this.listings.set(provider, listing)
+    if (epoch === this.epoch(provider)) this.listings.set(provider, listing)
     return listing
   }
 
   /** Forgets what was listed for an account that has been disconnected or replaced. */
   forgetListing(provider: SyncProvider): void {
     this.listings.delete(provider)
+  }
+
+  private epoch(provider: SyncProvider): number {
+    return this.forgotten.get(provider) ?? 0
+  }
+
+  /**
+   * Takes everything synced from this account out of the library. Library
+   * writes run in order, so whatever a running sync wrote before this call is
+   * removed with the rest, and the new epoch stops it from writing after.
+   */
+  async forgetData(provider: SyncProvider): Promise<void> {
+    this.forgotten.set(provider, this.epoch(provider) + 1)
+    this.forgetListing(provider)
+    await this.deps.library.forgetProvider(provider)
   }
 
   async listRemote(provider: SyncProvider): Promise<RemotePlaylist[]> {
@@ -84,8 +102,10 @@ export class PlaylistSync {
       if (existing?.syncEnabled) await library.setPlaylistSync(existing.id, false)
       return library.snapshot()
     }
+    const epoch = this.epoch(provider)
     const info = this.listings.get(provider)?.get(remoteId) ?? (await this.refreshListing(provider)).get(remoteId)
     if (!info) throw new ValidationError(`That playlist is not on the connected ${this.source(provider).label} account`)
+    if (epoch !== this.epoch(provider)) throw new ValidationError(`${this.source(provider).label} was disconnected`)
     const playlist = await this.upsert(provider, info)
     await library.setPlaylistSync(playlist.id, true)
     await this.syncPlaylist(playlist.id)
@@ -131,6 +151,7 @@ export class PlaylistSync {
     if (!playlist) throw new ValidationError(`Playlist not found: ${playlistId}`)
     if (playlist.provider === 'local' || !playlist.remoteId) throw new ValidationError('Local playlists cannot be synced')
     const provider = playlist.provider
+    const epoch = this.epoch(provider)
     try {
       this.progress({ playlistId, provider, stage: 'fetching', message: playlist.name })
       const tracks = await this.source(provider).listTracks(playlist.remoteId)
@@ -139,6 +160,11 @@ export class PlaylistSync {
       await library.markPlaylistSynced(playlistId)
       this.progress({ playlistId, provider, stage: 'done', message: playlist.name, newRecords: merged.newRecords })
     } catch (error) {
+      // Disconnected meanwhile: the playlist left with the account, so there is no failure to tell anyone about.
+      if (epoch !== this.epoch(provider)) {
+        this.progress({ playlistId, provider, stage: 'done', message: playlist.name })
+        return
+      }
       const message = messageOf(error)
       // The playlist may have been deleted while its tracks were being fetched; then there is nothing to mark.
       await library.markPlaylistSynced(playlistId, message).catch(() => undefined)
@@ -158,6 +184,7 @@ export class PlaylistSync {
       if (enabled.length === 0) continue
       if (options.skipDisconnected && !(await this.source(provider).isConnected().catch(() => false))) continue
 
+      const epoch = this.epoch(provider)
       const now = (this.deps.now ?? Date.now)()
       const block = this.blocked.get(provider)
       if (block && block.until <= now) this.blocked.delete(provider)
@@ -174,6 +201,7 @@ export class PlaylistSync {
             })
           : undefined
       for (const playlist of enabled) {
+        if (epoch !== this.epoch(provider)) break
         if (limited !== undefined) {
           result.failed++
           await this.deps.library.markPlaylistSynced(playlist.id, limited).catch(() => undefined)
@@ -183,6 +211,7 @@ export class PlaylistSync {
         const info = playlist.remoteId ? listing?.get(playlist.remoteId) : undefined
         try {
           if (info && differs(playlist, info)) await this.upsert(provider, info)
+          if (epoch !== this.epoch(provider)) break
           await this.syncPlaylist(playlist.id)
           result.synced++
         } catch (error) {

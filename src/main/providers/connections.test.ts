@@ -33,6 +33,7 @@ let authorize: Authorize
 let accountNames: Record<SyncProvider, () => Promise<string | undefined>>
 let changed: SyncProvider[]
 let connectedHook: SyncProvider[]
+let forget: (provider: SyncProvider) => Promise<void>
 
 beforeEach(() => {
   secrets = new MemorySecrets()
@@ -40,6 +41,7 @@ beforeEach(() => {
   beatport = new FakeBeatport()
   changed = []
   connectedHook = []
+  forget = async () => undefined
   authorize = async () => ({ code: 'code', codeVerifier: 'verifier', redirectUri: 'http://127.0.0.1:43821/callback' })
   accountNames = { spotify: async () => 'Nick', youtube: async () => 'Nick’s Channel' }
   const { fetch } = fakeFetch(() => jsonResponse(200, { access_token: 'access-secret-1', refresh_token: 'refresh-secret-1', expires_in: 3600 }))
@@ -53,6 +55,7 @@ beforeEach(() => {
     beatport,
     broadcast: (event) => void events.push(event),
     onAccountChanged: (provider) => void changed.push(provider),
+    forgetData: (provider) => forget(provider),
     onConnected: (provider) => void connectedHook.push(provider),
   })
 })
@@ -206,5 +209,19 @@ describe('Connections with XJ Music\'s built-in YouTube client', () => {
     const after = await withBuiltIn.connect('youtube')
     expect(after.youtube).toMatchObject({ connected: true, builtIn: true, accountName: 'XJ' })
     for (const secret of SECRET_VALUES) expect(JSON.stringify(after)).not.toContain(secret)
+  })
+
+  it('disconnect takes the data out first, and stays connected if that fails so it can be tried again', async () => {
+    await connections.configure('youtube', { clientId: 'yt-client', clientSecret: 'yt-client-secret' })
+    await connections.connect('youtube')
+    forget = async () => {
+      throw new Error('disk full')
+    }
+    await expect(connections.disconnect('youtube')).rejects.toThrow('disk full')
+    expect((await connections.get()).youtube.connected).toBe(true)
+    const forgotten: SyncProvider[] = []
+    forget = async (provider) => void forgotten.push(provider)
+    expect((await connections.disconnect('youtube')).youtube.connected).toBe(false)
+    expect(forgotten).toEqual(['youtube'])
   })
 })

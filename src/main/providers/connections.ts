@@ -22,6 +22,8 @@ export interface ConnectionsDeps {
   broadcast(event: AppEvent): void
   /** Lets the sync module drop what it cached for an account that changed. */
   onAccountChanged?(provider: SyncProvider): void
+  /** Takes what was read from the account out of the library, before the account is disconnected. */
+  forgetData?(provider: SyncProvider): Promise<void>
   /** Called after a sync provider has been connected, e.g. to start syncing. */
   onConnected?(provider: SyncProvider): void
 }
@@ -125,6 +127,8 @@ export class Connections {
       return this.publish()
     }
     this.attempts.get(provider)?.abort()
+    // First, while still connected: if the library cannot be written, Disconnect is still there to press again.
+    await this.deps.forgetData?.(provider)
     await this.deps.sync[provider].account.disconnect()
     this.errors.delete(provider)
     this.deps.onAccountChanged?.(provider)

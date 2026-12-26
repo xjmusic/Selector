@@ -1,9 +1,11 @@
 import { useEffect, useId, useState } from 'react'
+import { forgetsOnDisconnect, leavingWith, type LeavingWithProvider } from '@shared/disconnect'
 import type { ConnectionProvider, ConnectionState, SyncProvider } from '@shared/types'
 import { PROVIDER_LABEL, useLibrary } from '@renderer/state/library'
 import { attempt, toast } from '@renderer/state/toasts'
 import { Icon } from '@renderer/components/Icon'
 import { ProviderIcon } from '@renderer/components/badges'
+import { DisconnectDialog } from './DisconnectDialog'
 import { errorHint, guideFor, isUnavailable, renderStep } from './instructions'
 
 const isSyncProvider = (provider: ConnectionProvider): provider is SyncProvider => provider !== 'beatport'
@@ -29,6 +31,7 @@ export function ConnectionCard({ state }: { state: ConnectionState }) {
   const [clientId, setClientId] = useState(state.clientId ?? '')
   const [clientSecret, setClientSecret] = useState('')
   const [busy, setBusy] = useState<'connect' | 'disconnect' | null>(null)
+  const [leaving, setLeaving] = useState<LeavingWithProvider | null>(null)
   const idInput = useId()
   const secretInput = useId()
 
@@ -63,7 +66,18 @@ export function ConnectionCard({ state }: { state: ConnectionState }) {
     }
   }
 
+  /** Asks first when the library would lose something; otherwise disconnects at once. */
+  const askToDisconnect = (): void => {
+    const { library, keptDownloads } = useLibrary.getState()
+    if (isSyncProvider(provider) && forgetsOnDisconnect(provider)) {
+      const going = leavingWith(provider, library, new Set(Object.keys(keptDownloads)))
+      if (going.playlists.length + going.removed.length + going.kept.length > 0) return setLeaving(going)
+    }
+    void disconnect()
+  }
+
   const disconnect = async (): Promise<void> => {
+    setLeaving(null)
     setBusy('disconnect')
     try {
       const connections = await attempt(`Could not disconnect ${name}`, () => window.selector.connections.disconnect(provider))
@@ -171,7 +185,7 @@ export function ConnectionCard({ state }: { state: ConnectionState }) {
 
         <div className="row">
           {state.connected ? (
-            <button type="button" className="btn" onClick={() => void disconnect()} disabled={busy !== null}>
+            <button type="button" className="btn" onClick={askToDisconnect} disabled={busy !== null}>
               {busy === 'disconnect' && <span className="spinner" />} Disconnect
             </button>
           ) : (
@@ -203,6 +217,9 @@ export function ConnectionCard({ state }: { state: ConnectionState }) {
           </details>
         )}
       </div>
+      {leaving && isSyncProvider(provider) && (
+        <DisconnectDialog provider={provider} leaving={leaving} onConfirm={() => void disconnect()} onClose={() => setLeaving(null)} />
+      )}
     </section>
   )
 }
